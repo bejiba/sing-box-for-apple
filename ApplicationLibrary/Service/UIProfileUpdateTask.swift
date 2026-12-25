@@ -9,20 +9,32 @@ import Library
     public class UIProfileUpdateTask: BGAppRefreshTask {
         private static let taskSchedulerPermittedIdentifier = "\(FilePath.packageName).update_profiles"
 
+        private static let registerLock = NSLock()
+        private static var isRegistered = false
+
+        @discardableResult
+        public static func registerTask() -> Bool {
+            registerLock.lock()
+            defer { registerLock.unlock() }
+            if isRegistered {
+                return true
+            }
+            let success = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskSchedulerPermittedIdentifier, using: nil) { task in
+                NSLog("profile update task started")
+                Task {
+                    await UIProfileUpdateTask.getAndUpdateProfiles(task)
+                }
+            }
+            if success {
+                isRegistered = true
+            }
+            return success
+        }
+
         private actor Register {
-            private var registered = false
             func configure() async throws {
-                if !registered {
-                    let success = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskSchedulerPermittedIdentifier, using: nil) { task in
-                        NSLog("profile update task started")
-                        Task {
-                            await UIProfileUpdateTask.getAndUpdateProfiles(task)
-                        }
-                    }
-                    if !success {
-                        throw NSError(domain: "register failed", code: 0)
-                    }
-                    registered = true
+                if !UIProfileUpdateTask.registerTask() {
+                    throw NSError(domain: "register failed", code: 0)
                 }
                 BGTaskScheduler.shared.cancelAllTaskRequests()
                 let profiles = try await ProfileManager.listAutoUpdateEnabled()
