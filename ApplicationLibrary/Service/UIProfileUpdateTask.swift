@@ -69,22 +69,50 @@ import Library
             _ = await ProfileUpdateTask.updateProfiles(profiles)
         }
 
+        private final class TaskCompletionGuard {
+            private let lock = NSLock()
+            private var completed = false
+
+            func complete(_ task: BGTask, success: Bool) {
+                lock.lock()
+                guard !completed else {
+                    lock.unlock()
+                    return
+                }
+                completed = true
+                lock.unlock()
+                task.setTaskCompleted(success: success)
+            }
+        }
+
         private nonisolated static func getAndUpdateProfiles(_ task: BGTask) async {
-            let profiles: [Profile]
-            do {
-                profiles = try await ProfileManager.listAutoUpdateEnabled()
-            } catch {
-                return
+            let completionGuard = TaskCompletionGuard()
+            let workTask = Task { () -> Bool in
+                let profiles: [Profile]
+                do {
+                    profiles = try await ProfileManager.listAutoUpdateEnabled()
+                } catch {
+                    return false
+                }
+                if Task.isCancelled {
+                    return false
+                }
+                if profiles.isEmpty {
+                    return true
+                }
+                let success = await ProfileUpdateTask.updateProfiles(profiles)
+                if !Task.isCancelled {
+                    try? scheduleUpdate(ProfileUpdateTask.calculateEarliestBeginDate(profiles))
+                }
+                return success
             }
-            if profiles.isEmpty {
-                return
-            }
-            let success = await ProfileUpdateTask.updateProfiles(profiles)
-            try? scheduleUpdate(ProfileUpdateTask.calculateEarliestBeginDate(profiles))
-            task.setTaskCompleted(success: success)
             task.expirationHandler = {
+                workTask.cancel()
                 try? scheduleUpdate(nil)
+                completionGuard.complete(task, success: false)
             }
+            let success = await workTask.value
+            completionGuard.complete(task, success: success)
         }
 
         private static func scheduleUpdate(_ earliestBeginDate: Date?) throws {

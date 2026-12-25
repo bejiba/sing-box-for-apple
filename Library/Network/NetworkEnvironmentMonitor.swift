@@ -243,7 +243,12 @@ public final class NetworkEnvironmentMonitor {
     }
 
     deinit {
-        stop()
+        pendingWorkItem?.cancel()
+        pendingWorkItem = nil
+        monitor?.cancel()
+        monitor = nil
+        onChange = nil
+        isStarted = false
     }
 
     public func start(onChange: @escaping SnapshotHandler) {

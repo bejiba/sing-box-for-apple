@@ -221,41 +221,74 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     }
 
     private var nwMonitor: NWPathMonitor? = nil
+    private let nwMonitorLock = NSLock()
+    private var initialPathSemaphore: DispatchSemaphore? = nil
 
     public func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else {
             return
         }
         let monitor = NWPathMonitor()
-        nwMonitor = monitor
         let semaphore = DispatchSemaphore(value: 0)
-        monitor.pathUpdateHandler = { path in
+        let signalLock = NSLock()
+        var didSignal = false
+
+        nwMonitorLock.lock()
+        nwMonitor?.cancel()
+        nwMonitor = monitor
+        initialPathSemaphore = semaphore
+        nwMonitorLock.unlock()
+
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else {
+                return
+            }
             self.onUpdateDefaultInterface(listener, path)
-            semaphore.signal()
-            monitor.pathUpdateHandler = { path in
-                self.onUpdateDefaultInterface(listener, path)
+            signalLock.lock()
+            let shouldSignal = !didSignal
+            didSignal = true
+            signalLock.unlock()
+            if shouldSignal {
+                semaphore.signal()
             }
         }
         monitor.start(queue: DispatchQueue.global())
-        semaphore.wait()
+        _ = semaphore.wait(timeout: .now() + .seconds(5))
+
+        nwMonitorLock.lock()
+        if initialPathSemaphore === semaphore {
+            initialPathSemaphore = nil
+        }
+        nwMonitorLock.unlock()
     }
 
     private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath) {
-        if path.status == .unsatisfied {
+        guard path.status != .unsatisfied,
+              let defaultInterface = path.availableInterfaces.first
+        else {
             listener.updateDefaultInterface("", interfaceIndex: -1, isExpensive: false, isConstrained: false)
-        } else {
-            let defaultInterface = path.availableInterfaces.first!
-            listener.updateDefaultInterface(defaultInterface.name, interfaceIndex: Int32(defaultInterface.index), isExpensive: path.isExpensive, isConstrained: path.isConstrained)
+            return
         }
+        listener.updateDefaultInterface(defaultInterface.name, interfaceIndex: Int32(defaultInterface.index), isExpensive: path.isExpensive, isConstrained: path.isConstrained)
     }
 
     public func closeDefaultInterfaceMonitor(_: LibboxInterfaceUpdateListenerProtocol?) throws {
-        nwMonitor?.cancel()
+        nwMonitorLock.lock()
+        let monitor = nwMonitor
+        let semaphore = initialPathSemaphore
         nwMonitor = nil
+        initialPathSemaphore = nil
+        nwMonitorLock.unlock()
+
+        monitor?.cancel()
+        semaphore?.signal()
     }
 
     public func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
-        guard let nwMonitor else {
+        nwMonitorLock.lock()
+        let monitor = nwMonitor
+        nwMonitorLock.unlock()
+        guard let nwMonitor = monitor else {
             throw NSError(domain: "NWMonitor not started", code: 0)
         }
         let path = nwMonitor.currentPath
@@ -333,7 +366,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             guard let network else {
                 return nil
             }
-            return LibboxWIFIState(network.ssid, wifiBSSID: network.bssid)!
+            return LibboxWIFIState(network.ssid, wifiBSSID: network.bssid)
         #elseif os(macOS)
             guard let interface = CWWiFiClient.shared().interface() else {
                 return nil
@@ -344,7 +377,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             guard let bssid = interface.bssid() else {
                 return nil
             }
-            return LibboxWIFIState(ssid, wifiBSSID: bssid)!
+            return LibboxWIFIState(ssid, wifiBSSID: bssid)
         #else
             return nil
         #endif
@@ -420,8 +453,17 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             content.interruptionLevel = .active
             let request = UNNotificationRequest(identifier: notification.identifier, content: content, trigger: nil)
             try runBlocking {
-                try await center.requestAuthorization(options: [.alert])
-                try await center.add(request)
+                let settings = await center.notificationSettings()
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    try await center.add(request)
+                #if os(iOS)
+                case .ephemeral:
+                    try await center.add(request)
+                #endif
+                default:
+                    break
+                }
             }
         #endif
     }
