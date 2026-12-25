@@ -26,7 +26,7 @@ on:
       sing_box_ref:
         description: "Fallback SagerNet/sing-box git ref if building Libbox.xcframework from source"
         required: false
-        default: "v1.10.0"
+        default: "v1.11.0"
         type: string
 
 permissions:
@@ -53,7 +53,7 @@ jobs:
       XCODEPROJ_NAME: sing-box
       BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
       LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_XCFRAMEWORK_URL || secrets.LIBBOX_XCFRAMEWORK_URL }}
-      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.10.0' }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.11.0' }}
 
     steps:
       - name: Checkout repository
@@ -71,13 +71,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-macos-${{ env.SING_BOX_REF }}-go1.21.13-${{ hashFiles('.swift-version') }}
+          key: libbox-macos-${{ env.SING_BOX_REF }}-go1.22.7-${{ hashFiles('.swift-version') }}
 
-      - name: Set up Go 1.21 (compatible with sing-box v1.10.0 & gomobile v0.1.4)
+      - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
         uses: actions/setup-go@v5
         with:
-          go-version: "1.21.13"
+          go-version: "1.22.7"
           cache: false
 
       - name: Prepare Libbox.xcframework
