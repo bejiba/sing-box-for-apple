@@ -71,7 +71,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-macos-${{ env.SING_BOX_REF }}-${{ hashFiles('.swift-version') }}
+          key: libbox-macos-${{ env.SING_BOX_REF }}-go1.21.13-${{ hashFiles('.swift-version') }}
+
+      - name: Set up Go 1.21 (compatible with sing-box v1.9.7 & gomobile v0.1.4)
+        if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.21.13"
+          cache: false
 
       - name: Prepare Libbox.xcframework
         if: steps.cache-libbox.outputs.cache-hit != 'true'
@@ -102,12 +109,13 @@ jobs:
             mv "$FOUND" ./Libbox.xcframework
             rm -rf /tmp/libbox.archive /tmp/libbox_extract
           else
-            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF})..."
-            brew list go >/dev/null 2>&1 || brew install go
+            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.21..."
+            go version
+            export PATH="$(go env GOPATH)/bin:${PATH}"
             git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
             pushd /tmp/sing-box-core
             make lib_install
-            make lib_apple
+            make lib_ios
             popd
             FOUND=$(find /tmp/sing-box-core -maxdepth 4 -type d -name "Libbox.xcframework" | head -n 1)
             if [ -z "$FOUND" ]; then
