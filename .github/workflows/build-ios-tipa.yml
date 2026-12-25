@@ -39,7 +39,7 @@ concurrency:
 jobs:
   build-sfi:
     name: Build SFI (.tipa / .ipa)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
 
     env:
@@ -56,9 +56,8 @@ jobs:
 
       - name: Select Xcode
         run: |
-          if [ -d "/Applications/Xcode_15.4.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
-          fi
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app || true
           xcodebuild -version
           swift --version
 
