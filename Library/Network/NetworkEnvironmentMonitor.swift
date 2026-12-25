@@ -228,7 +228,7 @@ public final class NetworkEnvironmentMonitor {
     private var monitor: NWPathMonitor?
     private var pendingWorkItem: DispatchWorkItem?
     private var onChange: SnapshotHandler?
-    private var lastPath: NWPath?
+    private var lastPath: Network.NWPath?
     private var isStarted = false
 
     public init(debounceMilliseconds: Int = 400) {
@@ -292,7 +292,7 @@ public final class NetworkEnvironmentMonitor {
         return await buildSnapshot(from: currentPath)
     }
 
-    private func scheduleEvaluation(for path: NWPath) {
+    private func scheduleEvaluation(for path: Network.NWPath) {
         pendingWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
             guard let self, self.isStarted else { return }
@@ -308,7 +308,7 @@ public final class NetworkEnvironmentMonitor {
         queue.asyncAfter(deadline: .now() + debounceInterval, execute: workItem)
     }
 
-    private func buildSnapshot(from path: NWPath) async -> NetworkEnvironmentSnapshot {
+    private func buildSnapshot(from path: Network.NWPath) async -> NetworkEnvironmentSnapshot {
         let (physicalType, interfaceName) = Self.resolvePhysicalInterface(from: path)
 
         var ssid: String?
@@ -330,7 +330,7 @@ public final class NetworkEnvironmentMonitor {
     }
 
     /// Determines the active physical network type while explicitly ignoring `utun` / virtual VPN interfaces.
-    public static func resolvePhysicalInterface(from path: NWPath) -> (PhysicalNetworkType, String?) {
+    public static func resolvePhysicalInterface(from path: Network.NWPath) -> (PhysicalNetworkType, String?) {
         let physicalInterfaces = path.availableInterfaces.filter { interface in
             let name = interface.name
             if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") || name.hasPrefix("lo") {
