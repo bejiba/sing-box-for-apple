@@ -111,24 +111,27 @@ public struct ActiveDashboardView: View {
         }
     }
 
-    @ViewBuilder
-    private var content1: some View {
-        TabView(selection: $selection) {
-            ForEach(DashboardPage.enabledCases) { page in
-                page.contentView($profileList, $selectedProfileID, $systemProxyAvailable, $systemProxyEnabled)
-                    .tag(page)
+    #if os(iOS)
+        @available(iOS 16.0, *)
+        @ViewBuilder
+        private var content1: some View {
+            TabView(selection: $selection) {
+                ForEach(DashboardPage.enabledCases) { page in
+                    page.contentView($profileList, $selectedProfileID, $systemProxyAvailable, $systemProxyEnabled)
+                        .tag(page)
+                }
             }
-        }
-        .toolbar {
-            ToolbarTitleMenu {
-                Picker("Page", selection: $selection) {
-                    ForEach(DashboardPage.allCases) { page in
-                        page.label
+            .toolbar {
+                ToolbarTitleMenu {
+                    Picker("Page", selection: $selection) {
+                        ForEach(DashboardPage.allCases) { page in
+                            page.label
+                        }
                     }
                 }
             }
         }
-    }
+    #endif
 
     private func doReload() async {
         defer {
