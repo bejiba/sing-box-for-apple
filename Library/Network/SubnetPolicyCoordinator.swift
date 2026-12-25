@@ -18,6 +18,7 @@ public final class SubnetPolicyCoordinator {
 
     private var groups: [SubnetGroupConfig] = []
     private var lastAppliedSelection: [String: String] = [:]
+    private var lastEnvironmentKey: String?
     private var isActive = false
 
     public init(
@@ -42,6 +43,7 @@ public final class SubnetPolicyCoordinator {
             self.isActive = true
             self.groups = self.store.enabledGroups(for: self.profileID)
             self.lastAppliedSelection.removeAll()
+            self.lastEnvironmentKey = nil
             guard !self.groups.isEmpty else {
                 self.log("(subnet) no enabled subnet groups for profile \(self.profileID)")
                 return
@@ -67,6 +69,7 @@ public final class SubnetPolicyCoordinator {
             self.isActive = false
             self.groups.removeAll()
             self.lastAppliedSelection.removeAll()
+            self.lastEnvironmentKey = nil
         }
     }
 
@@ -109,12 +112,21 @@ public final class SubnetPolicyCoordinator {
             guard let self, self.isActive else { return }
             guard !self.groups.isEmpty else { return }
 
+            let currentEnvKey = snapshot.environmentKey
+            let environmentChanged = (self.lastEnvironmentKey != currentEnvKey)
+            self.lastEnvironmentKey = currentEnvKey
+
+            // Avoid clobbering user manual overrides when the physical network has not changed.
+            if !force && !environmentChanged {
+                return
+            }
+
             for group in self.groups {
                 let result = SubnetMatcher.evaluate(group: group, snapshot: snapshot)
                 let target = result.selectedOutbound
                 guard !target.isEmpty else { continue }
 
-                if !force, self.lastAppliedSelection[group.tag] == target {
+                if !force && !environmentChanged && self.lastAppliedSelection[group.tag] == target {
                     continue
                 }
 

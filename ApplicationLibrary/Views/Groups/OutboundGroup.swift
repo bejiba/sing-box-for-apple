@@ -2,7 +2,8 @@ import Foundation
 import Libbox
 import SwiftUI
 
-public struct OutboundGroup: Codable {
+public struct OutboundGroup: Codable, Identifiable, Equatable {
+    public var id: String { tag }
     let tag: String
     let type: String
     let icon: String

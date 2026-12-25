@@ -29,4 +29,17 @@ public extension View {
             disableAutocorrection(disable)
         }
     }
+
+    @ViewBuilder
+    func hideTabBarCompat() -> some View {
+        #if os(iOS)
+            if #available(iOS 16.0, *) {
+                toolbar(.hidden, for: .tabBar)
+            } else {
+                self
+            }
+        #else
+            self
+        #endif
+    }
 }

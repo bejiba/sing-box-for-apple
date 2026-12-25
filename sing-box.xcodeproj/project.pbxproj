@@ -176,6 +176,13 @@
 		5B02A2002C90000400AA0004 /* VisualConfigEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */; };
 		5B02A2002C90000500AA0005 /* MitMAndRewriteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */; };
 		5B02A2002C90000600AA0006 /* ExtraSettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000600AA0006 /* ExtraSettingsViews.swift */; };
+		5B03A2002C90000100AA0001 /* ConfigEditorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000100AA0001 /* ConfigEditorStore.swift */; };
+		5B03A2002C90000200AA0002 /* NodeURIParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000200AA0002 /* NodeURIParser.swift */; };
+		5B03A2002C90000300AA0003 /* VisualProxyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000300AA0003 /* VisualProxyViews.swift */; };
+		5B03A2002C90000400AA0004 /* VisualPolicyGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000400AA0004 /* VisualPolicyGroupViews.swift */; };
+		5B03A2002C90000500AA0005 /* VisualRuleSetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000500AA0005 /* VisualRuleSetViews.swift */; };
+		5B03A2002C90000600AA0006 /* OnDemandRuleModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000600AA0006 /* OnDemandRuleModels.swift */; };
+		5B03A2002C90000700AA0007 /* VisualRuleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B03A1002C90000700AA0007 /* VisualRuleViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -614,6 +621,13 @@
 		5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualConfigEditorView.swift; sourceTree = "<group>"; };
 		5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MitMAndRewriteViews.swift; sourceTree = "<group>"; };
 		5B02A1002C90000600AA0006 /* ExtraSettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraSettingsViews.swift; sourceTree = "<group>"; };
+		5B03A1002C90000100AA0001 /* ConfigEditorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigEditorStore.swift; sourceTree = "<group>"; };
+		5B03A1002C90000200AA0002 /* NodeURIParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeURIParser.swift; sourceTree = "<group>"; };
+		5B03A1002C90000300AA0003 /* VisualProxyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualProxyViews.swift; sourceTree = "<group>"; };
+		5B03A1002C90000400AA0004 /* VisualPolicyGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualPolicyGroupViews.swift; sourceTree = "<group>"; };
+		5B03A1002C90000500AA0005 /* VisualRuleSetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualRuleSetViews.swift; sourceTree = "<group>"; };
+		5B03A1002C90000600AA0006 /* OnDemandRuleModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDemandRuleModels.swift; sourceTree = "<group>"; };
+		5B03A1002C90000700AA0007 /* VisualRuleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualRuleViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -849,6 +863,10 @@
 			children = (
 				3AAB5E752A4BFB0B009757F1 /* EditProfileContentView.swift */,
 				5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */,
+				5B03A1002C90000300AA0003 /* VisualProxyViews.swift */,
+				5B03A1002C90000400AA0004 /* VisualPolicyGroupViews.swift */,
+				5B03A1002C90000500AA0005 /* VisualRuleSetViews.swift */,
+				5B03A1002C90000700AA0007 /* VisualRuleViews.swift */,
 				5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */,
 				3ADF8DF62A4AFB2C00900CC8 /* ProfileView.swift */,
 				3ADF8DF82A4AFCB400900CC8 /* NewProfileView.swift */,
@@ -992,6 +1010,9 @@
 				5B01A1002C90000400AA0004 /* NetworkEnvironmentMonitor.swift */,
 				5B01A1002C90000500AA0005 /* SubnetPolicyCoordinator.swift */,
 				5B02A1002C90000100AA0001 /* SurgeStyleModels.swift */,
+				5B03A1002C90000100AA0001 /* ConfigEditorStore.swift */,
+				5B03A1002C90000200AA0002 /* NodeURIParser.swift */,
+				5B03A1002C90000600AA0006 /* OnDemandRuleModels.swift */,
 			);
 			path = Network;
 			sourceTree = "<group>";
@@ -1605,6 +1626,10 @@
 				5B02A2002C90000400AA0004 /* VisualConfigEditorView.swift in Sources */,
 				5B02A2002C90000500AA0005 /* MitMAndRewriteViews.swift in Sources */,
 				5B02A2002C90000600AA0006 /* ExtraSettingsViews.swift in Sources */,
+				5B03A2002C90000300AA0003 /* VisualProxyViews.swift in Sources */,
+				5B03A2002C90000400AA0004 /* VisualPolicyGroupViews.swift in Sources */,
+				5B03A2002C90000500AA0005 /* VisualRuleSetViews.swift in Sources */,
+				5B03A2002C90000700AA0007 /* VisualRuleViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1691,6 +1716,9 @@
 				5B01A2002C90000400AA0004 /* NetworkEnvironmentMonitor.swift in Sources */,
 				5B01A2002C90000500AA0005 /* SubnetPolicyCoordinator.swift in Sources */,
 				5B02A2002C90000100AA0001 /* SurgeStyleModels.swift in Sources */,
+				5B03A2002C90000100AA0001 /* ConfigEditorStore.swift in Sources */,
+				5B03A2002C90000200AA0002 /* NodeURIParser.swift in Sources */,
+				5B03A2002C90000600AA0006 /* OnDemandRuleModels.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

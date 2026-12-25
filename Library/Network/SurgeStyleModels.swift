@@ -201,6 +201,89 @@ public struct VisualOutboundItem: Identifiable, Equatable {
     }
 }
 
+public struct GroupEditorMetadata: Codable, Equatable {
+    public var icon: String
+    public var includeRegex: String
+    public var excludeRegex: String
+    public var useAllProxies: Bool
+    public var selectedGroupTags: [String]
+    public var selectedProxyTags: [String]
+    public var tolerance: Int
+
+    public init(
+        icon: String = "",
+        includeRegex: String = "",
+        excludeRegex: String = "",
+        useAllProxies: Bool = false,
+        selectedGroupTags: [String] = [],
+        selectedProxyTags: [String] = [],
+        tolerance: Int = 50
+    ) {
+        self.icon = icon
+        self.includeRegex = includeRegex
+        self.excludeRegex = excludeRegex
+        self.useAllProxies = useAllProxies
+        self.selectedGroupTags = selectedGroupTags
+        self.selectedProxyTags = selectedProxyTags
+        self.tolerance = tolerance
+    }
+}
+
+public enum GroupOutboundFilterHelper {
+    public static func validateRegex(_ pattern: String) throws {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = try NSRegularExpression(pattern: trimmed)
+    }
+
+    public static func filter(
+        tags: [String],
+        includeRegex: String,
+        excludeRegex: String
+    ) throws -> [String] {
+        let includePattern = includeRegex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let excludePattern = excludeRegex.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let includeExpr = includePattern.isEmpty ? nil : try NSRegularExpression(pattern: includePattern)
+        let excludeExpr = excludePattern.isEmpty ? nil : try NSRegularExpression(pattern: excludePattern)
+
+        return tags.filter { tag in
+            let range = NSRange(tag.startIndex ..< tag.endIndex, in: tag)
+            if let includeExpr, includeExpr.firstMatch(in: tag, range: range) == nil {
+                return false
+            }
+            if let excludeExpr, excludeExpr.firstMatch(in: tag, range: range) != nil {
+                return false
+            }
+            return true
+        }
+    }
+
+    public static func resolveOutbounds(
+        metadata: GroupEditorMetadata,
+        allProxyTags: [String],
+        currentGroupTag: String
+    ) throws -> [String] {
+        let candidateProxies = metadata.useAllProxies ? allProxyTags : metadata.selectedProxyTags
+        let filteredProxies = try filter(
+            tags: candidateProxies,
+            includeRegex: metadata.includeRegex,
+            excludeRegex: metadata.excludeRegex
+        )
+
+        var seen = Set<String>()
+        var result: [String] = []
+        for tag in metadata.selectedGroupTags + filteredProxies {
+            let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != currentGroupTag else { continue }
+            if seen.insert(trimmed).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+}
+
 public struct VisualGroupItem: Identifiable, Equatable {
     public var id: String { tag }
     public var tag: String
@@ -209,7 +292,83 @@ public struct VisualGroupItem: Identifiable, Equatable {
     public var defaultOutbound: String
     public var url: String
     public var interval: String
+    public var tolerance: Int
+    public var interruptExistConnections: Bool
     public var isSubnetGroup: Bool
+    public var rawObject: [String: Any]
+
+    public init(
+        tag: String,
+        type: String,
+        outbounds: [String],
+        defaultOutbound: String = "",
+        url: String = "",
+        interval: String = "",
+        tolerance: Int = 50,
+        interruptExistConnections: Bool = false,
+        isSubnetGroup: Bool = false,
+        rawObject: [String: Any] = [:]
+    ) {
+        self.tag = tag
+        self.type = type
+        self.outbounds = outbounds
+        self.defaultOutbound = defaultOutbound
+        self.url = url
+        self.interval = interval
+        self.tolerance = tolerance
+        self.interruptExistConnections = interruptExistConnections
+        self.isSubnetGroup = isSubnetGroup
+        self.rawObject = rawObject
+    }
+
+    public static func == (lhs: VisualGroupItem, rhs: VisualGroupItem) -> Bool {
+        lhs.tag == rhs.tag &&
+            lhs.type == rhs.type &&
+            lhs.outbounds == rhs.outbounds &&
+            lhs.defaultOutbound == rhs.defaultOutbound &&
+            lhs.url == rhs.url &&
+            lhs.interval == rhs.interval &&
+            lhs.tolerance == rhs.tolerance &&
+            lhs.interruptExistConnections == rhs.interruptExistConnections &&
+            lhs.isSubnetGroup == rhs.isSubnetGroup
+    }
+}
+
+public struct RouteRuleConditionDraft: Identifiable, Equatable {
+    public var id: UUID
+    public var key: String
+    public var values: [String]
+    public var boolValue: Bool
+
+    public init(id: UUID = UUID(), key: String = "rule_set", values: [String] = [], boolValue: Bool = true) {
+        self.id = id
+        self.key = key
+        self.values = values
+        self.boolValue = boolValue
+    }
+}
+
+public enum RouteRuleConditionCatalog {
+    public static let supportedKeys: [String] = [
+        "rule_set",
+        "domain",
+        "domain_suffix",
+        "domain_keyword",
+        "domain_regex",
+        "ip_cidr",
+        "source_ip_cidr",
+        "port",
+        "source_port",
+        "process_name",
+        "protocol",
+        "network",
+        "clash_mode",
+        "ip_is_private",
+    ]
+
+    public static let booleanKeys: Set<String> = ["ip_is_private"]
+    public static let integerArrayKeys: Set<String> = ["port", "source_port"]
+    public static let scalarStringKeys: Set<String> = ["clash_mode", "network"]
 }
 
 public struct VisualRouteRuleItem: Identifiable, Equatable {
@@ -217,8 +376,37 @@ public struct VisualRouteRuleItem: Identifiable, Equatable {
     public var index: Int
     public var summaryTitle: String
     public var summarySubtitle: String
+    public var badgeText: String
     public var outbound: String
     public var rawJSON: String
+    public var rawObject: [String: Any]
+
+    public init(
+        index: Int,
+        summaryTitle: String,
+        summarySubtitle: String,
+        badgeText: String,
+        outbound: String,
+        rawJSON: String,
+        rawObject: [String: Any] = [:]
+    ) {
+        self.index = index
+        self.summaryTitle = summaryTitle
+        self.summarySubtitle = summarySubtitle
+        self.badgeText = badgeText
+        self.outbound = outbound
+        self.rawJSON = rawJSON
+        self.rawObject = rawObject
+    }
+
+    public static func == (lhs: VisualRouteRuleItem, rhs: VisualRouteRuleItem) -> Bool {
+        lhs.index == rhs.index &&
+            lhs.summaryTitle == rhs.summaryTitle &&
+            lhs.summarySubtitle == rhs.summarySubtitle &&
+            lhs.badgeText == rhs.badgeText &&
+            lhs.outbound == rhs.outbound &&
+            lhs.rawJSON == rhs.rawJSON
+    }
 }
 
 public struct VisualRuleSetItem: Identifiable, Equatable {
@@ -229,6 +417,34 @@ public struct VisualRuleSetItem: Identifiable, Equatable {
     public var pathOrURL: String
     public var downloadDetour: String
     public var updateInterval: String
+    public var rawObject: [String: Any]
+
+    public init(
+        tag: String,
+        type: String,
+        format: String,
+        pathOrURL: String,
+        downloadDetour: String = "",
+        updateInterval: String = "",
+        rawObject: [String: Any] = [:]
+    ) {
+        self.tag = tag
+        self.type = type
+        self.format = format
+        self.pathOrURL = pathOrURL
+        self.downloadDetour = downloadDetour
+        self.updateInterval = updateInterval
+        self.rawObject = rawObject
+    }
+
+    public static func == (lhs: VisualRuleSetItem, rhs: VisualRuleSetItem) -> Bool {
+        lhs.tag == rhs.tag &&
+            lhs.type == rhs.type &&
+            lhs.format == rhs.format &&
+            lhs.pathOrURL == rhs.pathOrURL &&
+            lhs.downloadDetour == rhs.downloadDetour &&
+            lhs.updateInterval == rhs.updateInterval
+    }
 }
 
 // MARK: - Profile Extension Metadata Store
@@ -238,6 +454,7 @@ private struct ProfileAdvancedBundle: Codable {
     var rewriteRules: [RewriteRuleItem] = []
     var rewriteHistory: [RewriteHistoryItem] = []
     var modules: [ModuleItem] = []
+    var groupMetadata: [String: GroupEditorMetadata] = [:]
 }
 
 private struct AdvancedRootFile: Codable {
@@ -391,6 +608,50 @@ public final class SurgeStyleStore {
         try saveRootLocked(root)
     }
 
+    // MARK: Policy Group Editor Metadata (Client-Only)
+
+    public func groupMetadata(for profileID: Int64) -> [String: GroupEditorMetadata] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadRootLocked().profiles[key(for: profileID)]?.groupMetadata ?? [:]
+    }
+
+    public func metadata(forGroup tag: String, profileID: Int64) -> GroupEditorMetadata? {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadRootLocked().profiles[key(for: profileID)]?.groupMetadata[tag]
+    }
+
+    public func saveGroupMetadata(
+        _ metadata: GroupEditorMetadata,
+        forGroup tag: String,
+        originalTag: String?,
+        profileID: Int64
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var root = loadRootLocked()
+        let k = key(for: profileID)
+        var bundle = root.profiles[k] ?? ProfileAdvancedBundle()
+        if let originalTag, originalTag != tag {
+            bundle.groupMetadata.removeValue(forKey: originalTag)
+        }
+        bundle.groupMetadata[tag] = metadata
+        root.profiles[k] = bundle
+        try saveRootLocked(root)
+    }
+
+    public func deleteGroupMetadata(forGroup tag: String, profileID: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        var root = loadRootLocked()
+        let k = key(for: profileID)
+        guard var bundle = root.profiles[k] else { return }
+        bundle.groupMetadata.removeValue(forKey: tag)
+        root.profiles[k] = bundle
+        try? saveRootLocked(root)
+    }
+
     public func deleteData(for profileID: Int64) {
         lock.lock()
         defer { lock.unlock() }
@@ -416,7 +677,11 @@ public enum ConfigJSONHelper {
     }
 
     public static func serializeRoot(_ root: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        var options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys]
+        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, *) {
+            options.insert(.withoutEscapingSlashes)
+        }
+        let data = try JSONSerialization.data(withJSONObject: root, options: options)
         guard let text = String(data: data, encoding: .utf8) else {
             throw NSError(domain: "ConfigJSONHelper", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode JSON as UTF-8."])
         }
@@ -539,7 +804,10 @@ public enum ConfigJSONHelper {
                     defaultOutbound: (dict["default"] as? String) ?? "",
                     url: (dict["url"] as? String) ?? "",
                     interval: (dict["interval"] as? String) ?? "",
-                    isSubnetGroup: false
+                    tolerance: (dict["tolerance"] as? Int) ?? 50,
+                    interruptExistConnections: (dict["interrupt_exist_connections"] as? Bool) ?? false,
+                    isSubnetGroup: false,
+                    rawObject: dict
                 ))
             }
         }
@@ -552,27 +820,55 @@ public enum ConfigJSONHelper {
                 defaultOutbound: sg.defaultOutbound,
                 url: "",
                 interval: "",
-                isSubnetGroup: true
+                tolerance: 50,
+                interruptExistConnections: sg.interruptExistConnections,
+                isSubnetGroup: true,
+                rawObject: [:]
             ))
         }
         return result
     }
 
     public static func upsertPolicyGroup(_ group: VisualGroupItem, originalTag: String?, in rawJSON: String) throws -> String {
-        var obj: [String: Any] = [
-            "type": group.type,
-            "tag": group.tag,
-            "outbounds": group.outbounds,
-        ]
-        if group.type == "selector" && !group.defaultOutbound.isEmpty {
-            obj["default"] = group.defaultOutbound
-        }
-        if group.type == "urltest" {
-            if !group.url.isEmpty {
+        var obj = group.rawObject
+        obj["type"] = group.type
+        obj["tag"] = group.tag
+        obj["outbounds"] = group.outbounds
+        if group.type == "selector" {
+            obj.removeValue(forKey: "url")
+            obj.removeValue(forKey: "interval")
+            obj.removeValue(forKey: "tolerance")
+            if group.defaultOutbound.isEmpty {
+                obj.removeValue(forKey: "default")
+            } else {
+                obj["default"] = group.defaultOutbound
+            }
+            if group.interruptExistConnections {
+                obj["interrupt_exist_connections"] = true
+            } else {
+                obj.removeValue(forKey: "interrupt_exist_connections")
+            }
+        } else if group.type == "urltest" {
+            obj.removeValue(forKey: "default")
+            if group.url.isEmpty {
+                obj.removeValue(forKey: "url")
+            } else {
                 obj["url"] = group.url
             }
-            if !group.interval.isEmpty {
+            if group.interval.isEmpty {
+                obj.removeValue(forKey: "interval")
+            } else {
                 obj["interval"] = group.interval
+            }
+            if group.tolerance > 0 {
+                obj["tolerance"] = group.tolerance
+            } else {
+                obj.removeValue(forKey: "tolerance")
+            }
+            if group.interruptExistConnections {
+                obj["interrupt_exist_connections"] = true
+            } else {
+                obj.removeValue(forKey: "interrupt_exist_connections")
             }
         }
         let encoded = try serializeRoot(obj)
@@ -588,43 +884,110 @@ public enum ConfigJSONHelper {
         else { return [] }
         return rules.enumerated().map { index, rule in
             let outbound = (rule["outbound"] as? String) ?? (rule["action"] as? String) ?? "-"
-            let title = describeRuleTitle(rule)
+            let conditions = extractRuleConditions(from: rule)
+            let title = describeRuleTitle(rule, conditions: conditions)
+            let badge = describeRuleBadge(rule, conditions: conditions)
             let subtitle = describeRuleSubtitle(rule)
             let raw = (try? serializeRoot(rule)) ?? "{}"
-            return VisualRouteRuleItem(index: index, summaryTitle: title, summarySubtitle: subtitle, outbound: outbound, rawJSON: raw)
+            return VisualRouteRuleItem(
+                index: index,
+                summaryTitle: title,
+                summarySubtitle: subtitle,
+                badgeText: badge,
+                outbound: outbound,
+                rawJSON: raw,
+                rawObject: rule
+            )
         }
     }
 
-    private static func describeRuleTitle(_ rule: [String: Any]) -> String {
-        if let ruleSet = rule["rule_set"] as? [String], !ruleSet.isEmpty {
-            return "rule_set: \(ruleSet.joined(separator: ", "))"
+    public static func routeFinal(from rawJSON: String) -> String {
+        guard let root = parseRoot(rawJSON),
+              let route = root["route"] as? [String: Any],
+              let finalTag = route["final"] as? String
+        else { return "" }
+        return finalTag
+    }
+
+    public static func extractRuleConditions(from rule: [String: Any]) -> [RouteRuleConditionDraft] {
+        var result: [RouteRuleConditionDraft] = []
+        let ignored: Set<String> = ["outbound", "action", "invert", "outboundTag"]
+        var orderedKeys: [String] = RouteRuleConditionCatalog.supportedKeys.filter { rule[$0] != nil }
+        for k in rule.keys.sorted() where !ignored.contains(k) && !orderedKeys.contains(k) {
+            orderedKeys.append(k)
         }
-        if let ruleSet = rule["rule_set"] as? String, !ruleSet.isEmpty {
-            return "rule_set: \(ruleSet)"
+
+        for key in orderedKeys {
+            guard let rawVal = rule[key] else { continue }
+            if RouteRuleConditionCatalog.booleanKeys.contains(key) {
+                let b = (rawVal as? Bool) ?? false
+                result.append(RouteRuleConditionDraft(key: key, values: b ? ["true"] : ["false"], boolValue: b))
+            } else if let strList = rawVal as? [String] {
+                result.append(RouteRuleConditionDraft(key: key, values: strList))
+            } else if let intList = rawVal as? [Int] {
+                result.append(RouteRuleConditionDraft(key: key, values: intList.map(String.init)))
+            } else if let str = rawVal as? String {
+                result.append(RouteRuleConditionDraft(key: key, values: str.isEmpty ? [] : [str]))
+            } else if let num = rawVal as? NSNumber {
+                result.append(RouteRuleConditionDraft(key: key, values: [num.stringValue]))
+            }
         }
-        if let domainSuffix = rule["domain_suffix"] as? [String], !domainSuffix.isEmpty {
-            return "domain_suffix: \(domainSuffix.prefix(2).joined(separator: ", "))"
+        return result
+    }
+
+    public static func buildRuleObject(
+        base: [String: Any],
+        conditions: [RouteRuleConditionDraft],
+        outboundTag: String
+    ) -> [String: Any] {
+        var obj = base
+        let managedKeys = Set(RouteRuleConditionCatalog.supportedKeys)
+        for key in managedKeys {
+            obj.removeValue(forKey: key)
         }
-        if let domain = rule["domain"] as? [String], !domain.isEmpty {
-            return "domain: \(domain.prefix(2).joined(separator: ", "))"
+        obj.removeValue(forKey: "action")
+
+        for cond in conditions {
+            let key = cond.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+            if RouteRuleConditionCatalog.booleanKeys.contains(key) {
+                obj[key] = cond.boolValue
+            } else if RouteRuleConditionCatalog.integerArrayKeys.contains(key) {
+                let ints = cond.values.compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                if !ints.isEmpty {
+                    obj[key] = ints
+                }
+            } else if RouteRuleConditionCatalog.scalarStringKeys.contains(key) {
+                if cond.values.count == 1 {
+                    obj[key] = cond.values[0]
+                } else if !cond.values.isEmpty {
+                    obj[key] = cond.values
+                }
+            } else if !cond.values.isEmpty {
+                obj[key] = cond.values
+            }
         }
-        if let keyword = rule["domain_keyword"] as? [String], !keyword.isEmpty {
-            return "domain_keyword: \(keyword.prefix(2).joined(separator: ", "))"
+        obj["outbound"] = outboundTag
+        return obj
+    }
+
+    private static func describeRuleBadge(_ rule: [String: Any], conditions: [RouteRuleConditionDraft]) -> String {
+        if let first = conditions.first {
+            return first.key.uppercased()
         }
-        if let cidr = rule["ip_cidr"] as? [String], !cidr.isEmpty {
-            return "ip_cidr: \(cidr.prefix(2).joined(separator: ", "))"
-        }
-        if let proto = rule["protocol"] as? String {
-            return "protocol: \(proto)"
-        }
-        if let protos = rule["protocol"] as? [String], !protos.isEmpty {
-            return "protocol: \(protos.joined(separator: ", "))"
-        }
-        if let mode = rule["clash_mode"] as? String {
-            return "clash_mode: \(mode)"
-        }
-        if (rule["ip_is_private"] as? Bool) == true {
-            return "ip_is_private"
+        let keys = rule.keys.filter { $0 != "outbound" && $0 != "action" }.sorted()
+        return keys.first?.uppercased() ?? "RULE"
+    }
+
+    private static func describeRuleTitle(_ rule: [String: Any], conditions: [RouteRuleConditionDraft]) -> String {
+        if let first = conditions.first {
+            if RouteRuleConditionCatalog.booleanKeys.contains(first.key) {
+                return first.boolValue ? "\(first.key): true" : "\(first.key): false"
+            }
+            if !first.values.isEmpty {
+                return first.values.joined(separator: ",")
+            }
+            return first.key
         }
         let keys = rule.keys.filter { $0 != "outbound" && $0 != "action" }.sorted()
         return keys.isEmpty ? String(localized: "Match Rule") : keys.joined(separator: ", ")
@@ -675,7 +1038,15 @@ public enum ConfigJSONHelper {
             let pathOrURL = (dict["url"] as? String) ?? (dict["path"] as? String) ?? ""
             let detour = (dict["download_detour"] as? String) ?? ""
             let interval = (dict["update_interval"] as? String) ?? ""
-            return VisualRuleSetItem(tag: tag, type: type, format: format, pathOrURL: pathOrURL, downloadDetour: detour, updateInterval: interval)
+            return VisualRuleSetItem(
+                tag: tag,
+                type: type,
+                format: format,
+                pathOrURL: pathOrURL,
+                downloadDetour: detour,
+                updateInterval: interval,
+                rawObject: dict
+            )
         }
     }
 
@@ -685,19 +1056,26 @@ public enum ConfigJSONHelper {
         }
         var route = (root["route"] as? [String: Any]) ?? [:]
         var list = (route["rule_set"] as? [[String: Any]]) ?? []
-        var obj: [String: Any] = [
-            "tag": item.tag,
-            "type": item.type,
-            "format": item.format,
-        ]
+        var obj = item.rawObject
+        obj["tag"] = item.tag
+        obj["type"] = item.type
+        obj["format"] = item.format
         if item.type == "local" {
             obj["path"] = item.pathOrURL
+            obj.removeValue(forKey: "url")
+            obj.removeValue(forKey: "download_detour")
+            obj.removeValue(forKey: "update_interval")
         } else {
             obj["url"] = item.pathOrURL
-            if !item.downloadDetour.isEmpty {
+            obj.removeValue(forKey: "path")
+            if item.downloadDetour.isEmpty {
+                obj.removeValue(forKey: "download_detour")
+            } else {
                 obj["download_detour"] = item.downloadDetour
             }
-            if !item.updateInterval.isEmpty {
+            if item.updateInterval.isEmpty {
+                obj.removeValue(forKey: "update_interval")
+            } else {
                 obj["update_interval"] = item.updateInterval
             }
         }

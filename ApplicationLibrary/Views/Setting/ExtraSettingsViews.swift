@@ -11,7 +11,18 @@
 
     @MainActor
     public struct GeneralSettingsView: View {
+        private static let logLevels: [(key: String, labelKey: String)] = [
+            ("trace", "Trace"),
+            ("debug", "Debug"),
+            ("info", "Info"),
+            ("warn", "Warn"),
+            ("error", "Error"),
+            ("fatal", "Fatal"),
+            ("panic", "Panic"),
+        ]
+
         @State private var isLoading = true
+        @State private var logLevel = "error"
         @State private var maxLogLines = 300
         @State private var systemProxyEnabled = true
         @State private var alert: Alert?
@@ -22,7 +33,20 @@
                 if isLoading {
                     ProgressView()
                 } else {
-                    Section("General") {
+                    Section {
+                        Picker("Log Level", selection: $logLevel) {
+                            ForEach(Self.logLevels, id: \.key) { item in
+                                Text(LocalizedStringKey(item.labelKey)).tag(item.key)
+                            }
+                        }
+                        .onChangeCompat(of: logLevel) { newValue in
+                            Task {
+                                await persistLogLevel(newValue)
+                            }
+                        }
+                    }
+
+                    Section("Advanced") {
                         Toggle("HTTP Proxy", isOn: $systemProxyEnabled)
                             .onChangeCompat(of: systemProxyEnabled) { newValue in
                                 Task {
@@ -48,6 +72,7 @@
                     Section {
                         Button(role: .destructive) {
                             Task {
+                                await SharedPreferences.logLevel.set(nil)
                                 await SharedPreferences.maxLogLines.set(nil)
                                 await SharedPreferences.systemProxyEnabled.set(nil)
                                 await load()
@@ -69,12 +94,43 @@
         }
 
         private func load() async {
+            let storedLevel = await SharedPreferences.logLevel.get()
             let lines = await SharedPreferences.maxLogLines.get()
             let proxy = await SharedPreferences.systemProxyEnabled.get()
+            var effectiveLevel = storedLevel
+            let selectedID = await SharedPreferences.selectedProfileID.get()
+            if selectedID >= 0 {
+                let store = ConfigEditorStore(profileID: selectedID)
+                if (try? await store.load()) != nil {
+                    let profileLevel = store.logLevel.lowercased()
+                    if Self.logLevels.contains(where: { $0.key == profileLevel }) {
+                        effectiveLevel = profileLevel
+                    }
+                }
+            }
             await MainActor.run {
+                logLevel = Self.logLevels.contains(where: { $0.key == effectiveLevel }) ? effectiveLevel : "error"
                 maxLogLines = lines
                 systemProxyEnabled = proxy
                 isLoading = false
+            }
+        }
+
+        private func persistLogLevel(_ newLevel: String) async {
+            await SharedPreferences.logLevel.set(newLevel)
+            let selectedID = await SharedPreferences.selectedProfileID.get()
+            guard selectedID >= 0 else { return }
+            let store = ConfigEditorStore(profileID: selectedID)
+            do {
+                try await store.load()
+                if store.logLevel != newLevel {
+                    store.logLevel = newLevel
+                    try await store.save(validateKernel: false)
+                }
+            } catch {
+                await MainActor.run {
+                    alert = Alert(error)
+                }
             }
         }
     }

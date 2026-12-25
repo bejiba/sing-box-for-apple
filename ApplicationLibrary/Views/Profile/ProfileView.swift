@@ -18,6 +18,15 @@ public struct ProfileView: View {
 
     @State private var alert: Alert?
     @State private var profileList: [ProfilePreview] = []
+    @State private var selectedProfileID: Int64 = -1
+    @State private var metadataEditProfile: Profile?
+    @State private var metadataEditPresented = false
+
+    private let relativeFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
 
     #if os(iOS) || os(tvOS)
         @State private var editMode = EditMode.inactive
@@ -28,6 +37,11 @@ public struct ProfileView: View {
     #endif
 
     public init() {}
+
+    private var selectedProfile: ProfilePreview? {
+        profileList.first(where: { $0.id == selectedProfileID }) ?? profileList.first
+    }
+
     public var body: some View {
         VStack {
             if isLoading {
@@ -43,19 +57,96 @@ public struct ProfileView: View {
                             NewProfileView(importRemoteProfileRequest)
                         }
                     }
+                    #if os(iOS)
+                        if let metadataEditProfile {
+                            NavigationDestinationCompat(isPresented: $metadataEditPresented) {
+                                EditProfileView().environmentObject(metadataEditProfile)
+                            }
+                        }
+                    #endif
                     FormView {
                         #if os(iOS)
-                            FormNavigationLink {
-                                NewProfileView()
-                            } label: {
-                                Text("New Profile").foregroundColor(.accentColor)
+                            if editMode.isEditing {
+                                Section("Profiles") {
+                                    ForEach(profileList, id: \.id) { profile in
+                                        Text(profile.name)
+                                    }
+                                    .onMove(perform: moveProfile)
+                                    .onDelete(perform: deleteProfile)
+                                }
+                            } else {
+                                Section("Profiles") {
+                                    if profileList.isEmpty {
+                                        Text("Empty profiles")
+                                            .foregroundColor(.secondary)
+                                    } else {
+                                        ForEach(profileList, id: \.id) { profile in
+                                            iOSProfileRow(profile)
+                                        }
+                                        .onDelete(perform: deleteProfile)
+                                    }
+                                }
+
+                                if let current = selectedProfile {
+                                    Section("Edit") {
+                                        FormNavigationLink {
+                                            EditProfileContentView(
+                                                EditProfileContentView.Context(profileID: current.id, readOnly: false)
+                                            )
+                                        } label: {
+                                            Label {
+                                                Text("Edit Content")
+                                                    .foregroundColor(.primary)
+                                            } icon: {
+                                                Image(systemName: "square.and.pencil")
+                                                    .foregroundColor(.accentColor)
+                                            }
+                                        }
+
+                                        FormNavigationLink {
+                                            VisualConfigEditorView(profileID: current.id)
+                                        } label: {
+                                            Label {
+                                                Text("Visual Editor")
+                                                    .foregroundColor(.primary)
+                                            } icon: {
+                                                Image(systemName: "face.smiling")
+                                                    .foregroundColor(.accentColor)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Section("Create") {
+                                    FormNavigationLink {
+                                        NewProfileView()
+                                    } label: {
+                                        Label {
+                                            Text("New Profile")
+                                                .foregroundColor(.primary)
+                                        } icon: {
+                                            Image(systemName: "plus.square")
+                                                .foregroundColor(.accentColor)
+                                        }
+                                    }
+                                }
                             }
-                            .disabled(editMode.isEditing)
                         #elseif os(macOS)
                             FormNavigationLink {
                                 NewProfileView()
                             } label: {
                                 Text("New Profile")
+                            }
+                            if profileList.isEmpty {
+                                Text("Empty profiles")
+                            } else {
+                                List {
+                                    ForEach(profileList, id: \.id) { profile in
+                                        ProfileItem(self, profile)
+                                    }
+                                    .onMove(perform: moveProfile)
+                                    .onDelete(perform: deleteProfile)
+                                }
                             }
                         #elseif os(tvOS)
                             Section {
@@ -74,28 +165,24 @@ public struct ProfileView: View {
                                     }
                                 }
                             }
-                        #endif
-                        if profileList.isEmpty {
-                            Text("Empty profiles")
-                        } else {
-                            List {
-                                ForEach(profileList, id: \.id) { profile in
-                                    viewBuilder {
-                                        #if os(iOS) || os(tvOS)
+                            if profileList.isEmpty {
+                                Text("Empty profiles")
+                            } else {
+                                List {
+                                    ForEach(profileList, id: \.id) { profile in
+                                        viewBuilder {
                                             if editMode.isEditing == true {
                                                 Text(profile.name)
                                             } else {
                                                 ProfileItem(self, profile)
                                             }
-                                        #else
-                                            ProfileItem(self, profile)
-                                        #endif
+                                        }
                                     }
+                                    .onMove(perform: moveProfile)
+                                    .onDelete(perform: deleteProfile)
                                 }
-                                .onMove(perform: moveProfile)
-                                .onDelete(perform: deleteProfile)
                             }
-                        }
+                        #endif
                     }
                 }
             }
@@ -111,6 +198,11 @@ public struct ProfileView: View {
                 importRemoteProfile.wrappedValue = nil
                 createImportRemoteProfileDialog(remoteProfile)
             }
+            if !isLoading {
+                Task {
+                    await doReload()
+                }
+            }
         }
         .onChangeCompat(of: importProfile.wrappedValue) { newValue in
             if let newValue {
@@ -125,14 +217,18 @@ public struct ProfileView: View {
             }
         }
         .onReceive(environments.profileUpdate) { _ in
-            profileList = []
-            isLoading = true
-//            not updated, but why?
-//            Task {
-//                await doReload()
-//            }
+            Task {
+                await doReload()
+            }
+        }
+        .onReceive(environments.selectedProfileUpdate) { _ in
+            Task {
+                selectedProfileID = await SharedPreferences.selectedProfileID.get()
+            }
         }
         #if os(iOS)
+        .navigationTitle("Profiles")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 EditButton().disabled(profileList.isEmpty)
@@ -158,6 +254,110 @@ public struct ProfileView: View {
         .environment(\.editMode, $editMode)
         #endif
     }
+
+    #if os(iOS)
+        @ViewBuilder
+        private func iOSProfileRow(_ item: ProfilePreview) -> some View {
+            Button {
+                selectProfile(item.id)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name)
+                            .font(.body)
+                            .foregroundColor(.primary)
+                        Text(lastEditedText(for: item))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if item.id == selectedProfileID {
+                        Image(systemName: "checkmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    metadataEditProfile = item.origin
+                    metadataEditPresented = true
+                } label: {
+                    Label("Edit Profile", systemImage: "info.circle")
+                }
+
+                ProfileShareButton($alert, item.origin) {
+                    Label("Share", systemImage: "square.and.arrow.up.fill")
+                }
+
+                if item.type == .remote {
+                    Button {
+                        isUpdating = true
+                        Task {
+                            await updateProfile(item.origin)
+                            await doReload()
+                        }
+                    } label: {
+                        Label("Update", systemImage: "arrow.clockwise")
+                    }
+                }
+
+                Button(role: .destructive) {
+                    Task {
+                        await deleteProfile(item.origin)
+                    }
+                } label: {
+                    Label("Delete", systemImage: "trash.fill")
+                }
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button {
+                    metadataEditProfile = item.origin
+                    metadataEditPresented = true
+                } label: {
+                    Label("Edit Profile", systemImage: "info.circle")
+                }
+                .tint(.accentColor)
+            }
+        }
+
+        private func selectProfile(_ newID: Int64) {
+            selectedProfileID = newID
+            Task {
+                await SharedPreferences.selectedProfileID.set(newID)
+                environments.selectedProfileUpdate.send()
+                if environments.extensionProfile?.status.isConnected == true {
+                    do {
+                        try LibboxNewStandaloneCommandClient()?.serviceReload()
+                    } catch {
+                        await MainActor.run {
+                            alert = Alert(error)
+                        }
+                    }
+                }
+            }
+        }
+
+        private func lastEditedText(for item: ProfilePreview) -> String {
+            let date: Date
+            if let lastUpdated = item.lastUpdated {
+                date = lastUpdated
+            } else {
+                let url = URL(fileURLWithPath: item.path)
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                   let modDate = attrs[.modificationDate] as? Date
+                {
+                    date = modDate
+                } else {
+                    date = Date()
+                }
+            }
+            let relative = relativeFormatter.localizedString(for: date, relativeTo: Date())
+            return String(format: NSLocalizedString("Last edited: %@", comment: ""), relative)
+        }
+    #endif
 
     private func createImportProfileDialog(_ profile: LibboxProfileContent) {
         alert = Alert(
@@ -196,12 +396,21 @@ public struct ProfileView: View {
                 ProfilePreview(Profile(id: 0, name: "profile local", type: .local, path: "")),
                 ProfilePreview(Profile(id: 1, name: "profile remote", type: .remote, path: "", lastUpdated: Date(timeIntervalSince1970: 0))),
             ]
+            selectedProfileID = 0
+            isLoading = false
         } else {
             defer {
                 isLoading = false
             }
             do {
-                profileList = try await ProfileManager.list().map { ProfilePreview($0) }
+                let list = try await ProfileManager.list().map { ProfilePreview($0) }
+                var currentID = await SharedPreferences.selectedProfileID.get()
+                if !list.isEmpty && !list.contains(where: { $0.id == currentID }) {
+                    currentID = list[0].id
+                    await SharedPreferences.selectedProfileID.set(currentID)
+                }
+                profileList = list
+                selectedProfileID = currentID
             } catch {
                 alert = Alert(error)
                 return
@@ -233,6 +442,7 @@ public struct ProfileView: View {
             return
         }
         await doReload()
+        environments.profileUpdate.send()
     }
 
     private func moveProfile(from source: IndexSet, to destination: Int) {
@@ -259,6 +469,8 @@ public struct ProfileView: View {
         Task {
             do {
                 _ = try await ProfileManager.delete(profileToDelete)
+                await doReload()
+                environments.profileUpdate.send()
             } catch {
                 alert = Alert(error)
             }
@@ -278,7 +490,7 @@ public struct ProfileView: View {
 
         public var body: some View {
             #if os(iOS) || os(macOS)
-                if #available(iOS 16.0, macOS 13.0,*) {
+                if #available(iOS 16.0, macOS 13.0, *) {
                     body0.draggable(profile.origin)
                 } else {
                     body0

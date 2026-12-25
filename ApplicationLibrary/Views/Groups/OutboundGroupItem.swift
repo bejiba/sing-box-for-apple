@@ -2,7 +2,7 @@ import Foundation
 import Libbox
 import SwiftUI
 
-public struct OutboundGroupItem: Codable {
+public struct OutboundGroupItem: Codable, Equatable {
     public let tag: String
     public let type: String
 

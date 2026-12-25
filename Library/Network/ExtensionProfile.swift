@@ -8,6 +8,7 @@ public class ExtensionProfile: ObservableObject {
     private var observer: Any?
 
     @Published public var status: NEVPNStatus
+    public private(set) var lastStopWasManual = false
 
     public init(_ manager: NEVPNManager) {
         self.manager = manager
@@ -35,7 +36,7 @@ public class ExtensionProfile: ObservableObject {
         }
     }
 
-    private func setOnDemandRules() {
+    private func setAlwaysOnDemandRules() {
         let interfaceRule = NEOnDemandRuleConnect()
         interfaceRule.interfaceTypeMatch = .any
         let probeRule = NEOnDemandRuleConnect()
@@ -43,18 +44,60 @@ public class ExtensionProfile: ObservableObject {
         manager.onDemandRules = [interfaceRule, probeRule]
     }
 
-    public func updateAlwaysOn(_ newState: Bool) async throws {
-        manager.isOnDemandEnabled = newState
-        setOnDemandRules()
+    public func applyOnDemandConfiguration() async throws {
+        try await manager.loadFromPreferences()
+        let alwaysOn = await SharedPreferences.alwaysOn.get()
+        let onDemandEnabled = await SharedPreferences.onDemandEnabled.get()
+        let disconnectOnSleep = await SharedPreferences.disconnectOnSleep.get()
+        let rulesJSON = await SharedPreferences.onDemandRulesJSON.get()
+
+        manager.protocolConfiguration?.disconnectOnSleep = disconnectOnSleep
+
+        if alwaysOn {
+            manager.isOnDemandEnabled = true
+            setAlwaysOnDemandRules()
+        } else {
+            let decoded = OnDemandRuleItem.decodeRules(from: rulesJSON) ?? OnDemandRuleItem.defaultRules
+            let neRules = decoded.map { $0.toNERule() }
+            manager.onDemandRules = neRules
+            manager.isOnDemandEnabled = onDemandEnabled && !neRules.isEmpty
+        }
+
         try await manager.saveToPreferences()
     }
 
+    public func readCurrentRulesFromManager() async -> [OnDemandRuleItem]? {
+        try? await manager.loadFromPreferences()
+        guard let neRules = manager.onDemandRules, !neRules.isEmpty else {
+            return nil
+        }
+        return neRules.map { OnDemandRuleItem.from($0) }
+    }
+
+    public func updateAlwaysOn(_ newState: Bool) async throws {
+        await SharedPreferences.alwaysOn.set(newState)
+        try await applyOnDemandConfiguration()
+    }
+
     public func start() async throws {
+        lastStopWasManual = false
         await fetchProfile()
         manager.isEnabled = true
-        if await SharedPreferences.alwaysOn.get() {
+        let alwaysOn = await SharedPreferences.alwaysOn.get()
+        let onDemandEnabled = await SharedPreferences.onDemandEnabled.get()
+        let disconnectOnSleep = await SharedPreferences.disconnectOnSleep.get()
+        let rulesJSON = await SharedPreferences.onDemandRulesJSON.get()
+
+        manager.protocolConfiguration?.disconnectOnSleep = disconnectOnSleep
+        if alwaysOn {
             manager.isOnDemandEnabled = true
-            setOnDemandRules()
+            setAlwaysOnDemandRules()
+        } else if onDemandEnabled {
+            let decoded = OnDemandRuleItem.decodeRules(from: rulesJSON) ?? OnDemandRuleItem.defaultRules
+            manager.onDemandRules = decoded.map { $0.toNERule() }
+            manager.isOnDemandEnabled = !decoded.isEmpty
+        } else {
+            manager.isOnDemandEnabled = false
         }
         #if !os(tvOS)
             if let protocolConfiguration = manager.protocolConfiguration {
@@ -88,6 +131,7 @@ public class ExtensionProfile: ObservableObject {
     }
 
     public func stop() async throws {
+        lastStopWasManual = true
         if manager.isOnDemandEnabled {
             manager.isOnDemandEnabled = false
             try await manager.saveToPreferences()

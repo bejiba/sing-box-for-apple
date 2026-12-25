@@ -145,6 +145,9 @@
             .onChangeCompat(of: selectedProfileID) { _ in
                 loadProfileMetadata()
             }
+            .onReceive(environments.profileUpdate) { _ in
+                loadProfileMetadata()
+            }
             .onReceive(clashModeClient.$clashMode) { newMode in
                 let lower = newMode.lowercased()
                 if lower.contains("direct") || lower.contains("直连") {
@@ -209,7 +212,7 @@
         private var modeSwitcherRow: some View {
             HStack(spacing: 12) {
                 modeCard(key: "rule", title: String(localized: "Rule"), icon: "arrow.triangle.branch")
-                modeCard(key: "direct", title: String(localized: "Direct"), icon: "arrow.up")
+                modeCard(key: "direct", title: String(localized: "Direct"), icon: "arrow.triangle.merge")
                 modeCard(key: "global", title: String(localized: "Global"), icon: "arrow.triangle.swap")
             }
         }
@@ -245,8 +248,8 @@
             let msg = statusClient.status
             let memoryText = (isConnected && msg != nil) ? LibboxFormatMemoryBytes(msg!.memory) : "0 B"
             let proxyDownloadText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.downlinkTotal) : "0 B"
-            let uplinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.uplink) : "0 B"
-            let downlinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.downlink) : "0 B"
+            let uplinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.uplinkTotal) : "0 B"
+            let downlinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.downlinkTotal) : "0 B"
 
             return HStack(spacing: 12) {
                 metricCard(

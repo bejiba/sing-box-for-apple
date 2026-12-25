@@ -1,5 +1,6 @@
 import Libbox
 import Library
+import NetworkExtension
 import SwiftUI
 
 @MainActor
@@ -86,16 +87,26 @@ public struct DashboardView: View {
         @EnvironmentObject private var environments: ExtensionEnvironments
         @EnvironmentObject private var profile: ExtensionProfile
         @State private var alert: Alert?
+        @State private var previousStatus: NEVPNStatus = .invalid
 
         var body: some View {
             VStack {
                 ActiveDashboardView()
             }
             .alertBinding($alert)
+            .onAppear {
+                previousStatus = profile.status
+            }
             .onChangeCompat(of: profile.status) { newValue in
+                let oldStatus = previousStatus
+                previousStatus = newValue
                 if newValue == .disconnecting || newValue == .connected {
                     Task {
                         await checkServiceError()
+                    }
+                } else if newValue == .disconnected && (oldStatus == .connected || oldStatus == .reasserting) {
+                    Task {
+                        await handleDisconnectNotice()
                     }
                 }
             }
@@ -109,6 +120,28 @@ public struct DashboardView: View {
             }
             await MainActor.run {
                 alert = Alert(title: Text("Service Error"), message: Text(message))
+            }
+        }
+
+        private nonisolated func handleDisconnectNotice() async {
+            var error: NSError?
+            let serviceError = LibboxReadServiceError(&error)
+            if error == nil, !serviceError.isEmpty {
+                await MainActor.run {
+                    alert = Alert(title: Text("Service Error"), message: Text(serviceError))
+                }
+                return
+            }
+            let showNotice = await SharedPreferences.showDisconnectMessage.get()
+            let wasManual = profile.lastStopWasManual
+            if showNotice && !wasManual {
+                await MainActor.run {
+                    alert = Alert(
+                        title: Text("VPN Disconnected"),
+                        message: Text("The VPN tunnel has disconnected."),
+                        dismissButton: .default(Text("OK"))
+                    )
+                }
             }
         }
     }

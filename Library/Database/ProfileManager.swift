@@ -27,6 +27,7 @@ public enum ProfileManager {
         }
         if let profileID = profile.id {
             SubnetPolicyStore.shared.deleteAll(for: profileID)
+            SurgeStyleStore.shared.deleteData(for: profileID)
         }
     }
 
@@ -35,6 +36,7 @@ public enum ProfileManager {
             try Profile.deleteOne(db, id: id)
         }
         SubnetPolicyStore.shared.deleteAll(for: id)
+        SurgeStyleStore.shared.deleteData(for: id)
     }
 
     public nonisolated static func delete(_ profileList: [Profile]) async throws -> Int {
@@ -46,6 +48,7 @@ public enum ProfileManager {
         for profile in profileList {
             if let profileID = profile.id {
                 SubnetPolicyStore.shared.deleteAll(for: profileID)
+                SurgeStyleStore.shared.deleteData(for: profileID)
             }
         }
         return deleted
@@ -57,6 +60,7 @@ public enum ProfileManager {
         }
         for profileID in id {
             SubnetPolicyStore.shared.deleteAll(for: profileID)
+            SurgeStyleStore.shared.deleteData(for: profileID)
         }
         return deleted
     }

@@ -58,6 +58,12 @@ public struct EditProfileView: View {
                 #if os(iOS) || os(macOS)
                     if let profileID = profile.id {
                         FormNavigationLink {
+                            VisualConfigEditorView(profileID: profileID)
+                        } label: {
+                            Label("Visual Editor", systemImage: "face.smiling")
+                                .foregroundColor(.accentColor)
+                        }
+                        FormNavigationLink {
                             SubnetGroupListView(profileID: profileID)
                         } label: {
                             Label("Subnet Policy Groups", systemImage: "wifi.router.fill")
@@ -129,6 +135,7 @@ public struct EditProfileView: View {
                 }
             }
         #elseif os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Save") {

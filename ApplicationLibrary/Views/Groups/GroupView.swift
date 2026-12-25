@@ -4,112 +4,109 @@ import SwiftUI
 
 @MainActor
 public struct GroupView: View {
-    @State private var group: OutboundGroup
+    @Binding private var group: OutboundGroup
     @State private var geometryWidth: CGFloat = 300
     @State private var alert: Alert?
     @State private var iconIsScaledDown = false
 
-    public init(_ group: OutboundGroup) {
-        _group = State(initialValue: group)
+    public init(_ group: Binding<OutboundGroup>) {
+        _group = group
     }
 
     private var title: some View {
-        HStack {
-            if !group.icon.isEmpty, let iconURL = URL(string: group.icon) {
-                AsyncImage(url: iconURL) { image in
-                    image.resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .scaleEffect(iconIsScaledDown ? 0.9 : 1.0)
-                        .animation(.easeInOut(duration: 0.2), value: iconIsScaledDown)
-                        .onTapGesture {
-                            Task {
-                                await doURLTest()
-                            }
-                            withAnimation {
-                                iconIsScaledDown = true
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                withAnimation {
-                                    iconIsScaledDown = false
-                                }
-                            }
-                        }
-                } placeholder: {
-                    ProgressView()
-                }
-                .frame(width: 40, height: 40)
-            } else {
-                Image(systemName: group.isSubnetGroup ? "wifi.router.fill" : "network")
-                    .font(.title2)
-                    .foregroundColor(.accentColor)
-                    .scaleEffect(iconIsScaledDown ? 0.9 : 1.0)
-                    .animation(.easeInOut(duration: 0.2), value: iconIsScaledDown)
-                    .frame(width: 40, height: 40)
-                    .onTapGesture {
-                        Task {
-                            await doURLTest()
-                        }
-                        withAnimation {
-                            iconIsScaledDown = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                            withAnimation {
-                                iconIsScaledDown = false
-                            }
-                        }
-                    }
+        HStack(spacing: 8) {
+            if !group.icon.isEmpty {
+                GroupIconView(icon: group.icon, size: 28)
             }
 
-            VStack{
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(group.tag)
                     .font(.title3)
                     .fontWeight(.bold)
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 6) {
-                    Text(group.displayType)
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.leading)
-                    if group.isSubnetGroup {
-                        Text("Subnet")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.accentColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.14))
-                            .cornerRadius(4)
-                    }
-                }
-            }
-            .frame(height: 40)
-            .padding(EdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 4))
-            .onTapGesture {
-                group.isExpand = !group.isExpand
-                Task {
-                    await setGroupExpand()
+
+                Text(group.displayType)
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.leading)
+
+                if group.isSubnetGroup {
+                    Text("Subnet")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.14))
+                        .cornerRadius(4)
                 }
             }
 
-            VStack{
-                Spacer()
+            Button {
+                toggleExpand()
+            } label: {
                 Text("\(group.items.count)")
-                    .font(.headline)
-                    .padding(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
-                    .background(Color.gray.opacity(0.5))
-                    .cornerRadius(4)
-                    .onTapGesture {
-                        group.isExpand = !group.isExpand
-                        Task {
-                            await setGroupExpand()
-                        }
-                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.gray.opacity(0.35))
+                    .cornerRadius(5)
             }
-            #if os(macOS) || os(tvOS)
             .buttonStyle(.plain)
-            #endif
+
+            Button {
+                toggleExpand()
+            } label: {
+                Image(systemName: group.isExpand ? "arrow.up" : "arrow.down")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                triggerURLTest()
+            } label: {
+                Image(systemName: "bolt.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .scaleEffect(iconIsScaledDown ? 0.85 : 1.0)
+                    .animation(.easeInOut(duration: 0.15), value: iconIsScaledDown)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
         }
         .alertBinding($alert)
         .padding([.top, .bottom], 8)
+    }
+
+    private func toggleExpand() {
+        group.isExpand = !group.isExpand
+        let tag = group.tag
+        let expanded = group.isExpand
+        Task {
+            await setGroupExpand(tag: tag, isExpand: expanded)
+        }
+    }
+
+    private func triggerURLTest() {
+        let tag = group.tag
+        Task {
+            await doURLTest(tag: tag)
+        }
+        withAnimation {
+            iconIsScaledDown = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            withAnimation {
+                iconIsScaledDown = false
+            }
+        }
     }
 
     public var body: some View {
@@ -198,9 +195,9 @@ public struct GroupView: View {
         #endif
     }
 
-    private nonisolated func doURLTest() async {
+    private nonisolated func doURLTest(tag: String) async {
         do {
-            try await LibboxNewStandaloneCommandClient()!.urlTest(group.tag)
+            try await LibboxNewStandaloneCommandClient()!.urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = Alert(error)
@@ -208,13 +205,42 @@ public struct GroupView: View {
         }
     }
 
-    private nonisolated func setGroupExpand() async {
+    private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
         do {
-            try await LibboxNewStandaloneCommandClient()!.setGroupExpand(group.tag, isExpand: group.isExpand)
+            try await LibboxNewStandaloneCommandClient()!.setGroupExpand(tag, isExpand: isExpand)
         } catch {
             await MainActor.run {
                 alert = Alert(error)
             }
+        }
+    }
+}
+
+struct GroupIconView: View {
+    let icon: String
+    var size: CGFloat = 28
+    var fallbackSymbol: String?
+
+    var body: some View {
+        if !icon.isEmpty {
+            if let iconURL = URL(string: icon), icon.lowercased().hasPrefix("http") {
+                AsyncImage(url: iconURL) { image in
+                    image.resizable()
+                        .aspectRatio(contentMode: .fit)
+                } placeholder: {
+                    ProgressView()
+                }
+                .frame(width: size, height: size)
+            } else {
+                Text(icon)
+                    .font(.system(size: size * 0.78))
+                    .frame(width: size, height: size)
+            }
+        } else if let fallbackSymbol {
+            Image(systemName: fallbackSymbol)
+                .font(.system(size: size * 0.65, weight: .semibold))
+                .foregroundColor(.accentColor)
+                .frame(width: size, height: size)
         }
     }
 }

@@ -93,6 +93,7 @@
         public init(
             profileID: Int64,
             existingGroup: SubnetGroupConfig?,
+            initialTag: String = "Auto-Subnet",
             availableOutbounds: [String],
             onSaved: @escaping (SubnetSaveOutcome) -> Void
         ) {
@@ -101,7 +102,7 @@
             self.availableOutbounds = availableOutbounds
             self.onSaved = onSaved
 
-            _tag = State(initialValue: existingGroup?.tag ?? "Auto-Subnet")
+            _tag = State(initialValue: existingGroup?.tag ?? initialTag)
             _enabled = State(initialValue: existingGroup?.enabled ?? true)
             _interruptExistConnections = State(initialValue: existingGroup?.interruptExistConnections ?? true)
             _defaultOutbound = State(initialValue: existingGroup?.defaultOutbound ?? availableOutbounds.first ?? "")

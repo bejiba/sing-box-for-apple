@@ -38,6 +38,7 @@ public enum SharedPreferences {
     }
 
     public static let maxLogLines = Preference<Int>("max_log_lines", defaultValue: 300)
+    public static let logLevel = Preference<String>("log_level", defaultValue: "error")
 
     #if os(macOS)
         public static let showMenuBarExtra = Preference<Bool>("show_menu_bar_extra", defaultValue: true)
@@ -76,9 +77,21 @@ public enum SharedPreferences {
     // On Demand Rules
 
     public static let alwaysOn = Preference<Bool>("always_on", defaultValue: false)
+    public static let onDemandEnabled = Preference<Bool>("on_demand_enabled", defaultValue: false)
+    public static let disconnectOnSleep = Preference<Bool>("disconnect_on_sleep", defaultValue: false)
+    public static let showDisconnectMessage = Preference<Bool>("show_disconnect_message", defaultValue: false)
+    public static let onDemandRulesJSON = Preference<String>("on_demand_rules_json", defaultValue: "")
+
+    // Groups View Mode
+
+    public static let groupCardViewEnabled = Preference<Bool>("group_card_view_enabled", defaultValue: false)
 
     public static func resetOnDemandRules() async {
         await alwaysOn.set(nil)
+        await onDemandEnabled.set(nil)
+        await disconnectOnSleep.set(nil)
+        await showDisconnectMessage.set(nil)
+        await onDemandRulesJSON.set(nil)
     }
 
     #if DEBUG

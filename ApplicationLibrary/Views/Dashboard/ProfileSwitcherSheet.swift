@@ -120,6 +120,11 @@
                     }
                 }
                 .navigationTitle("Profiles")
+                .onReceive(environments.profileUpdate) { _ in
+                    Task {
+                        await refreshProfiles()
+                    }
+                }
                 #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -138,6 +143,22 @@
                         }
                     }
                 #endif
+            }
+        }
+
+        private func refreshProfiles() async {
+            guard !ApplicationLibrary.inPreview else { return }
+            if let list = try? await ProfileManager.list().map({ ProfilePreview($0) }) {
+                let currentID = await SharedPreferences.selectedProfileID.get()
+                await MainActor.run {
+                    profileList = list
+                    if list.contains(where: { $0.id == currentID }) {
+                        selectedProfileID = currentID
+                    } else if let first = list.first {
+                        selectedProfileID = first.id
+                    }
+                    environments.emptyProfiles = list.isEmpty
+                }
             }
         }
 

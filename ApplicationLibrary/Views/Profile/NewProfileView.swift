@@ -110,6 +110,9 @@ public struct NewProfileView: View {
             }
         }
         .navigationTitle("New Profile")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+        #endif
         .alertBinding($alert)
         #if os(iOS) || os(macOS)
             .fileImporter(
@@ -134,11 +137,13 @@ public struct NewProfileView: View {
         defer {
             isSaving = false
         }
-        if profileName.isEmpty {
+        let trimmedName = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty {
             alert = Alert(errorMessage: String(localized: "Missing profile name"))
             return
         }
-        if remotePath.isEmpty {
+        let trimmedRemote = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedRemote.isEmpty {
             if profileType == .icloud {
                 alert = Alert(errorMessage: String(localized: "Missing path"))
                 return
@@ -147,6 +152,8 @@ public struct NewProfileView: View {
                 return
             }
         }
+        profileName = trimmedName
+        remotePath = trimmedRemote
         do {
             try await createProfileBackground()
         } catch {
@@ -173,7 +180,7 @@ public struct NewProfileView: View {
 
         var savePath = ""
         var remoteURL: String? = nil
-        var lastUpdated: Date? = nil
+        var lastUpdated: Date? = Date()
 
         let profileName = await profileName
         let profileType = await profileType
@@ -189,20 +196,24 @@ public struct NewProfileView: View {
             let profileConfig = profileConfigDirectory.appendingPathComponent("config_\(nextProfileID).json")
             if fileImport {
                 guard let fileURL else {
-                    throw NSError(domain: "Missing file", code: 0)
+                    throw NSError(domain: "NewProfileView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing file")])
                 }
                 if !fileURL.startAccessingSecurityScopedResource() {
-                    throw NSError(domain: "Missing access to selected file", code: 0)
+                    throw NSError(domain: "NewProfileView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
                 }
                 defer {
                     fileURL.stopAccessingSecurityScopedResource()
                 }
                 let rawContent = try String(contentsOf: fileURL)
+                let parsed = try ConfigEditorStore.parse(rawContent)
+                let formatted = try ConfigEditorStore.serialize(parsed)
                 let extracted = SubnetConfigPreprocessor.extractAndNormalize(
-                    rawJSON: rawContent,
+                    rawJSON: formatted,
                     profileID: nextProfileID
                 )
-                try extracted.sanitizedJSON.write(to: profileConfig, atomically: true, encoding: .utf8)
+                let finalParsed = try ConfigEditorStore.parse(extracted.sanitizedJSON)
+                let finalJSON = try ConfigEditorStore.serialize(finalParsed)
+                try finalJSON.write(to: profileConfig, atomically: true, encoding: .utf8)
             } else {
                 try "{}".write(to: profileConfig, atomically: true, encoding: .utf8)
             }
@@ -224,24 +235,24 @@ public struct NewProfileView: View {
             savePath = remotePath
         } else if profileType == .remote {
             let remoteContent = try HTTPClient().getString(remotePath)
+            let parsed = try ConfigEditorStore.parse(remoteContent)
+            let formatted = try ConfigEditorStore.serialize(parsed)
             let extracted = SubnetConfigPreprocessor.extractAndNormalize(
-                rawJSON: remoteContent,
+                rawJSON: formatted,
                 profileID: nextProfileID
             )
-            var error: NSError?
-            LibboxCheckConfig(extracted.sanitizedJSON, &error)
-            if let error {
-                throw error
-            }
+            let finalParsed = try ConfigEditorStore.parse(extracted.sanitizedJSON)
+            let finalJSON = try ConfigEditorStore.serialize(finalParsed)
+            try ConfigEditorStore.validateKernelConfig(finalJSON, profileID: nextProfileID)
             let profileConfigDirectory = FilePath.sharedDirectory.appendingPathComponent("configs", isDirectory: true)
             try FileManager.default.createDirectory(at: profileConfigDirectory, withIntermediateDirectories: true)
             let profileConfig = profileConfigDirectory.appendingPathComponent("config_\(nextProfileID).json")
-            try extracted.sanitizedJSON.write(to: profileConfig, atomically: true, encoding: .utf8)
+            try finalJSON.write(to: profileConfig, atomically: true, encoding: .utf8)
             savePath = profileConfig.relativePath
             remoteURL = remotePath
             lastUpdated = .now
         }
-        try await ProfileManager.create(Profile(
+        let createdProfile = Profile(
             name: profileName,
             type: profileType,
             path: savePath,
@@ -249,7 +260,15 @@ public struct NewProfileView: View {
             autoUpdate: autoUpdate,
             autoUpdateInterval: autoUpdateInterval,
             lastUpdated: lastUpdated
-        ))
+        )
+        try await ProfileManager.create(createdProfile)
+        let currentSelected = await SharedPreferences.selectedProfileID.get()
+        if currentSelected < 0, let newID = createdProfile.id {
+            await SharedPreferences.selectedProfileID.set(newID)
+            await MainActor.run {
+                environments.selectedProfileUpdate.send()
+            }
+        }
         if profileType == .remote {
             #if os(iOS) || os(tvOS)
                 try await UIProfileUpdateTask.configure()
