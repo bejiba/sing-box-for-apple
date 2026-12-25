@@ -338,7 +338,7 @@
                 } else {
                     TextField(placeholder(for: rule.wrappedValue.type), text: rule.pattern)
                         .font(.system(.body, design: .monospaced))
-                        .autocorrectionDisabled(true)
+                        .autocorrectionDisabledCompat(true)
                     #if os(iOS)
                         .textInputAutocapitalization(.never)
                     #endif

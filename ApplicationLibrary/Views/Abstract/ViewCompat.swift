@@ -20,4 +20,13 @@ public extension View {
         onChange(of: value, perform: action)
 //        }
     }
+
+    @ViewBuilder
+    func autocorrectionDisabledCompat(_ disable: Bool = true) -> some View {
+        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
+            autocorrectionDisabled(disable)
+        } else {
+            disableAutocorrection(disable)
+        }
+    }
 }

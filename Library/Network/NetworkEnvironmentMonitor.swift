@@ -69,13 +69,13 @@ public enum DefaultGatewayReader {
                 // 4: u_short rtm_index
                 // 8: int     rtm_flags
                 // 12: int    rtm_addrs
-                let msgLen = Int(msgPtr.loadUnaligned(fromByteOffset: 0, as: UInt16.self))
+                let msgLen = Int(readUnaligned(msgPtr, fromByteOffset: 0, as: UInt16.self))
                 guard msgLen >= RouteABI.rtmHeaderMinSize, offset + msgLen <= totalBytes else {
                     break
                 }
-                let rtmIndex = UInt32(msgPtr.loadUnaligned(fromByteOffset: 4, as: UInt16.self))
-                let rtmFlags = msgPtr.loadUnaligned(fromByteOffset: 8, as: Int32.self)
-                let rtmAddrs = msgPtr.loadUnaligned(fromByteOffset: 12, as: Int32.self)
+                let rtmIndex = UInt32(readUnaligned(msgPtr, fromByteOffset: 4, as: UInt16.self))
+                let rtmFlags = readUnaligned(msgPtr, fromByteOffset: 8, as: Int32.self)
+                let rtmAddrs = readUnaligned(msgPtr, fromByteOffset: 12, as: Int32.self)
 
                 let nextOffset = offset + msgLen
                 defer { offset = nextOffset }
@@ -108,8 +108,8 @@ public enum DefaultGatewayReader {
                         break
                     }
                     let saPtr = base.advanced(by: saOffset)
-                    let saLen = Int(saPtr.loadUnaligned(fromByteOffset: 0, as: UInt8.self))
-                    let saFamily = saPtr.loadUnaligned(fromByteOffset: 1, as: UInt8.self)
+                    let saLen = Int(readUnaligned(saPtr, fromByteOffset: 0, as: UInt8.self))
+                    let saFamily = readUnaligned(saPtr, fromByteOffset: 1, as: UInt8.self)
                     let step = alignedSockAddrSize(saLen)
                     guard saOffset + step <= nextOffset else {
                         break
@@ -151,15 +151,22 @@ public enum DefaultGatewayReader {
         return 1 + ((saLen - 1) | (align - 1))
     }
 
+    private static func readUnaligned<T>(_ ptr: UnsafeRawPointer, fromByteOffset offset: Int, as _: T.Type) -> T {
+        let value = UnsafeMutablePointer<T>.allocate(capacity: 1)
+        defer { value.deallocate() }
+        memcpy(value, ptr.advanced(by: offset), MemoryLayout<T>.size)
+        return value.pointee
+    }
+
     private static func isUnspecifiedAddress(ptr: UnsafeRawPointer, length: Int, family: UInt8) -> Bool {
         if family == UInt8(AF_INET) {
             guard length >= 8 else { return false }
-            let addr = ptr.loadUnaligned(fromByteOffset: 4, as: UInt32.self)
+            let addr = readUnaligned(ptr, fromByteOffset: 4, as: UInt32.self)
             return addr == 0
         } else if family == UInt8(AF_INET6) {
             guard length >= 24 else { return false }
             for i in 8 ..< 24 {
-                if ptr.loadUnaligned(fromByteOffset: i, as: UInt8.self) != 0 {
+                if readUnaligned(ptr, fromByteOffset: i, as: UInt8.self) != 0 {
                     return false
                 }
             }
@@ -176,7 +183,7 @@ public enum DefaultGatewayReader {
         if family == 0 || family == UInt8(AF_INET) {
             let maxCheck = min(rawLen, length)
             for i in 4 ..< maxCheck {
-                if ptr.loadUnaligned(fromByteOffset: i, as: UInt8.self) != 0 {
+                if readUnaligned(ptr, fromByteOffset: i, as: UInt8.self) != 0 {
                     return false
                 }
             }
@@ -184,7 +191,7 @@ public enum DefaultGatewayReader {
         } else if family == UInt8(AF_INET6) {
             let maxCheck = min(rawLen, length)
             for i in 8 ..< maxCheck {
-                if ptr.loadUnaligned(fromByteOffset: i, as: UInt8.self) != 0 {
+                if readUnaligned(ptr, fromByteOffset: i, as: UInt8.self) != 0 {
                     return false
                 }
             }
