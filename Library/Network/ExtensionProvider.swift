@@ -32,7 +32,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             return
         }
 
-        var error: NSError?
+        error = nil
         LibboxRedirectStderr(FilePath.cacheDirectory.appendingPathComponent("stderr.log").relativePath, &error)
         if let error {
             writeFatalError("(packet-tunnel) redirect stderr error: \(error.localizedDescription)")
