@@ -148,8 +148,8 @@ jobs:
       - name: Build and install SFI (unsigned arm64)
         run: |
           set -euo pipefail
-          rm -rf packages
-          xcodebuild \
+          rm -rf packages /tmp/xcodebuild-ios.log
+          if ! xcodebuild \
             -project "${XCODEPROJ_NAME}.xcodeproj" \
             -scheme "${SCHEME_NAME}" \
             -destination "generic/platform=iOS" \
@@ -161,7 +161,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=NO \
             ENABLE_BITCODE=NO \
-            DSTROOT="$(pwd)/packages/"
+            DSTROOT="$(pwd)/packages/" 2>&1 | tee /tmp/xcodebuild-ios.log; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -nE "error:|fatal error:|BUILD FAILED" /tmp/xcodebuild-ios.log | tail -n 80 || true
+            exit 65
+          fi
 
       - name: Sign binaries with ldid and package .tipa / .ipa
         run: |

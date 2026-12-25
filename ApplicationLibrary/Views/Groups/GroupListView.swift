@@ -76,7 +76,7 @@ public struct GroupListView: View {
                 let goItem = itemIterator.next()!
                 items.append(OutboundGroupItem(tag: goItem.tag, type: goItem.type, urlTestTime: Date(timeIntervalSince1970: Double(goItem.urlTestTime)), urlTestDelay: UInt16(goItem.urlTestDelay)))
             }
-            groups.append(OutboundGroup(tag: goGroup.tag, type: goGroup.type, icon: goGroup.icon, selected: goGroup.selected,
+            groups.append(OutboundGroup(tag: goGroup.tag, type: goGroup.type, icon: "", selected: goGroup.selected,
                                         selectable: goGroup.selectable, isExpand: goGroup.isExpand, items: items,
                                         isSubnetGroup: subnetTags.contains(goGroup.tag)))
         }

@@ -55,10 +55,6 @@ public struct ExtensionStatusView: View {
                             StatusLine(String(localized: "Uplink"), LibboxFormatBytes(message.uplinkTotal))
                             StatusLine(String(localized: "Downlink"), LibboxFormatBytes(message.downlinkTotal))
                         }
-                        StatusItem(String(localized: "Proxy Traffic Total")) {
-                            StatusLine(String(localized: "Proxy Uplink"), LibboxFormatBytes(message.proxyUplinkTotal))
-                            StatusLine(String(localized: "Proxy Downlink"), LibboxFormatBytes(message.proxyDownlinkTotal))
-                        }
                     } else {
                         StatusItem(String(localized: "Status")) {
                             StatusLine(String(localized: "Memory"), "...")

@@ -15,28 +15,50 @@ public struct GroupView: View {
 
     private var title: some View {
         HStack {
-            AsyncImage(url: URL(string: group.icon)) { image in
-                image.resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .scaleEffect(iconIsScaledDown ? 0.9 : 1.0) // 0.8 表示缩小到原来的 80%
-                    .animation(.easeInOut(duration: 0.2), value: iconIsScaledDown) // 动画效果
+            if !group.icon.isEmpty, let iconURL = URL(string: group.icon) {
+                AsyncImage(url: iconURL) { image in
+                    image.resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .scaleEffect(iconIsScaledDown ? 0.9 : 1.0)
+                        .animation(.easeInOut(duration: 0.2), value: iconIsScaledDown)
+                        .onTapGesture {
+                            Task {
+                                await doURLTest()
+                            }
+                            withAnimation {
+                                iconIsScaledDown = true
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                                withAnimation {
+                                    iconIsScaledDown = false
+                                }
+                            }
+                        }
+                } placeholder: {
+                    ProgressView()
+                }
+                .frame(width: 40, height: 40)
+            } else {
+                Image(systemName: group.isSubnetGroup ? "wifi.router.fill" : "network")
+                    .font(.title2)
+                    .foregroundColor(.accentColor)
+                    .scaleEffect(iconIsScaledDown ? 0.9 : 1.0)
+                    .animation(.easeInOut(duration: 0.2), value: iconIsScaledDown)
+                    .frame(width: 40, height: 40)
                     .onTapGesture {
                         Task {
                             await doURLTest()
                         }
                         withAnimation {
-                            iconIsScaledDown = true // 先缩小
+                            iconIsScaledDown = true
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                             withAnimation {
-                                iconIsScaledDown = false // 再恢复原状
+                                iconIsScaledDown = false
                             }
                         }
                     }
-            } placeholder: {
-                ProgressView()
             }
-            .frame(width: 40, height: 40)
 
             VStack{
                 Text(group.tag)

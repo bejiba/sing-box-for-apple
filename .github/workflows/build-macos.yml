@@ -137,8 +137,8 @@ jobs:
       - name: Build ${{ matrix.scheme }}
         run: |
           set -euo pipefail
-          rm -rf build/macos
-          xcodebuild \
+          rm -rf build/macos /tmp/xcodebuild-macos.log
+          if ! xcodebuild \
             -project "${XCODEPROJ_NAME}.xcodeproj" \
             -scheme "${{ matrix.scheme }}" \
             -destination "generic/platform=macOS" \
@@ -146,7 +146,11 @@ jobs:
             -derivedDataPath build/derived \
             CODE_SIGNING_ALLOWED=NO \
             ARCHS=arm64 \
-            build
+            build 2>&1 | tee /tmp/xcodebuild-macos.log; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -nE "error:|fatal error:|BUILD FAILED" /tmp/xcodebuild-macos.log | tail -n 80 || true
+            exit 65
+          fi
 
           APP_DIR=$(find "build/derived/Build/Products/${BUILD_CONFIGURATION}" -maxdepth 2 -type d -name "*.app" | head -n 1)
           if [ -z "$APP_DIR" ]; then
