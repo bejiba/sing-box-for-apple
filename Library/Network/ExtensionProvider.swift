@@ -15,19 +15,21 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     override open func startTunnel(options _: [String: NSObject]?) async throws {
         LibboxClearServiceError()
 
+        let setupOptions = LibboxSetupOptions()
+        setupOptions.basePath = FilePath.sharedDirectory.relativePath
+        setupOptions.workingPath = FilePath.workingDirectory.relativePath
+        setupOptions.tempPath = FilePath.cacheDirectory.relativePath
+        var error: NSError?
+        #if os(tvOS)
+            setupOptions.isTVOS = true
+        #endif
         if let username {
-            var error: NSError?
-            LibboxSetupWithUsername(FilePath.sharedDirectory.relativePath, FilePath.workingDirectory.relativePath, FilePath.cacheDirectory.relativePath, username, &error)
-            if let error {
-                writeFatalError("(packet-tunnel) error: setup service: \(error.localizedDescription)")
-                return
-            }
-        } else {
-            var isTVOS = false
-            #if os(tvOS)
-                isTVOS = true
-            #endif
-            LibboxSetup(FilePath.sharedDirectory.relativePath, FilePath.workingDirectory.relativePath, FilePath.cacheDirectory.relativePath, isTVOS)
+            setupOptions.username = username
+        }
+        LibboxSetup(setupOptions, &error)
+        if let error {
+            writeFatalError("(packet-tunnel) error: setup service: \(error.localizedDescription)")
+            return
         }
 
         var error: NSError?
