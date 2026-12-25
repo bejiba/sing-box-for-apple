@@ -8,6 +8,7 @@ public struct GroupListView: View {
     @StateObject private var commandClient = CommandClient(.groups)
     @State private var groups: [OutboundGroup] = []
     @State private var subnetTags: Set<String> = []
+    @State private var activeProfileID: Int64 = -1
 
     public init() {}
     public var body: some View {
@@ -24,8 +25,22 @@ public struct GroupListView: View {
                 }
             } else {
                 Text("Empty groups")
+                    .foregroundColor(.secondary)
             }
         }
+        #if os(iOS) || os(macOS)
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
+                if activeProfileID >= 0 {
+                    NavigationLink {
+                        SubnetGroupListView(profileID: activeProfileID)
+                    } label: {
+                        Label("Subnet", systemImage: "wifi.router")
+                    }
+                }
+            }
+        }
+        #endif
         .onAppear {
             refreshSubnetTags()
             connect()
@@ -35,6 +50,7 @@ public struct GroupListView: View {
         }
         .onChangeCompat(of: scenePhase) { newValue in
             if newValue == .active {
+                refreshSubnetTags()
                 commandClient.connect()
             } else {
                 commandClient.disconnect()
@@ -89,6 +105,7 @@ public struct GroupListView: View {
             let profileID = Int64(await SharedPreferences.selectedProfileID.get())
             let tags = SubnetPolicyStore.shared.enabledGroupTags(for: profileID)
             await MainActor.run {
+                activeProfileID = profileID
                 subnetTags = tags
             }
         }

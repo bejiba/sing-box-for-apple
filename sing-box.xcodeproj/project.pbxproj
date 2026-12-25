@@ -170,6 +170,12 @@
 		5B01A2002C90000500AA0005 /* SubnetPolicyCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B01A1002C90000500AA0005 /* SubnetPolicyCoordinator.swift */; };
 		5B01A2002C90000600AA0006 /* SubnetGroupListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B01A1002C90000600AA0006 /* SubnetGroupListView.swift */; };
 		5B01A2002C90000700AA0007 /* SubnetGroupEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B01A1002C90000700AA0007 /* SubnetGroupEditorView.swift */; };
+		5B02A2002C90000100AA0001 /* SurgeStyleModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000100AA0001 /* SurgeStyleModels.swift */; };
+		5B02A2002C90000200AA0002 /* SurgeDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000200AA0002 /* SurgeDashboardView.swift */; };
+		5B02A2002C90000300AA0003 /* ProfileSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000300AA0003 /* ProfileSwitcherSheet.swift */; };
+		5B02A2002C90000400AA0004 /* VisualConfigEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */; };
+		5B02A2002C90000500AA0005 /* MitMAndRewriteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */; };
+		5B02A2002C90000600AA0006 /* ExtraSettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B02A1002C90000600AA0006 /* ExtraSettingsViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -602,6 +608,12 @@
 		5B01A1002C90000500AA0005 /* SubnetPolicyCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubnetPolicyCoordinator.swift; sourceTree = "<group>"; };
 		5B01A1002C90000600AA0006 /* SubnetGroupListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubnetGroupListView.swift; sourceTree = "<group>"; };
 		5B01A1002C90000700AA0007 /* SubnetGroupEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubnetGroupEditorView.swift; sourceTree = "<group>"; };
+		5B02A1002C90000100AA0001 /* SurgeStyleModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurgeStyleModels.swift; sourceTree = "<group>"; };
+		5B02A1002C90000200AA0002 /* SurgeDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurgeDashboardView.swift; sourceTree = "<group>"; };
+		5B02A1002C90000300AA0003 /* ProfileSwitcherSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSwitcherSheet.swift; sourceTree = "<group>"; };
+		5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualConfigEditorView.swift; sourceTree = "<group>"; };
+		5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MitMAndRewriteViews.swift; sourceTree = "<group>"; };
+		5B02A1002C90000600AA0006 /* ExtraSettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraSettingsViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -800,6 +812,7 @@
 				3AAB5E732A4BF90B009757F1 /* ServiceLogView.swift */,
 				3A79044F2B6E7BAC006C08D5 /* SponsorsView.swift */,
 				3AF5E3E62B6F90640058B9E8 /* ProfileOverrideView.swift */,
+				5B02A1002C90000600AA0006 /* ExtraSettingsViews.swift */,
 				3A60CC262B70880100D2D682 /* PacketTunnelView.swift */,
 				3A60CC2A2B70AD6700D2D682 /* SettingView.swift */,
 				3A3AB2A62B70C146001815AE /* CoreView.swift */,
@@ -835,6 +848,8 @@
 			isa = PBXGroup;
 			children = (
 				3AAB5E752A4BFB0B009757F1 /* EditProfileContentView.swift */,
+				5B02A1002C90000400AA0004 /* VisualConfigEditorView.swift */,
+				5B02A1002C90000500AA0005 /* MitMAndRewriteViews.swift */,
 				3ADF8DF62A4AFB2C00900CC8 /* ProfileView.swift */,
 				3ADF8DF82A4AFCB400900CC8 /* NewProfileView.swift */,
 				3ADF8E002A4B0F6300900CC8 /* EditProfileView.swift */,
@@ -976,6 +991,7 @@
 				5B01A1002C90000300AA0003 /* SubnetConfigPreprocessor.swift */,
 				5B01A1002C90000400AA0004 /* NetworkEnvironmentMonitor.swift */,
 				5B01A1002C90000500AA0005 /* SubnetPolicyCoordinator.swift */,
+				5B02A1002C90000100AA0001 /* SurgeStyleModels.swift */,
 			);
 			path = Network;
 			sourceTree = "<group>";
@@ -1051,6 +1067,8 @@
 				3AF342A22A4A9B9B002B34AC /* InstallProfileButton.swift */,
 				3AF342D02A4AACC4002B34AC /* ExtensionStatusView.swift */,
 				3ADF8DF12A4AF59900900CC8 /* ActiveDashboardView.swift */,
+				5B02A1002C90000200AA0002 /* SurgeDashboardView.swift */,
+				5B02A1002C90000300AA0003 /* ProfileSwitcherSheet.swift */,
 				3AF342CC2A4AA88C002B34AC /* StartStopButton.swift */,
 				3ADF8DF32A4AF9B500900CC8 /* DashboardView.swift */,
 				3AE4D0C02A6E4852009FEA9E /* InstallSystemExtensionButton.swift */,
@@ -1582,6 +1600,11 @@
 				3A3AB2A92B70C5F1001815AE /* RequestReviewButton.swift in Sources */,
 				5B01A2002C90000600AA0006 /* SubnetGroupListView.swift in Sources */,
 				5B01A2002C90000700AA0007 /* SubnetGroupEditorView.swift in Sources */,
+				5B02A2002C90000200AA0002 /* SurgeDashboardView.swift in Sources */,
+				5B02A2002C90000300AA0003 /* ProfileSwitcherSheet.swift in Sources */,
+				5B02A2002C90000400AA0004 /* VisualConfigEditorView.swift in Sources */,
+				5B02A2002C90000500AA0005 /* MitMAndRewriteViews.swift in Sources */,
+				5B02A2002C90000600AA0006 /* ExtraSettingsViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1667,6 +1690,7 @@
 				5B01A2002C90000300AA0003 /* SubnetConfigPreprocessor.swift in Sources */,
 				5B01A2002C90000400AA0004 /* NetworkEnvironmentMonitor.swift in Sources */,
 				5B01A2002C90000500AA0005 /* SubnetPolicyCoordinator.swift in Sources */,
+				5B02A2002C90000100AA0001 /* SurgeStyleModels.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

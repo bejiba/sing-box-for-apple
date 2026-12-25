@@ -48,26 +48,20 @@ public struct ActiveDashboardView: View {
 
     private var body1: some View {
         VStack {
-            #if os(iOS) || os(tvOS)
+            #if os(iOS)
+                SurgeDashboardView(
+                    profileList: $profileList,
+                    selectedProfileID: $selectedProfileID,
+                    systemProxyAvailable: $systemProxyAvailable,
+                    systemProxyEnabled: $systemProxyEnabled
+                )
+            #elseif os(tvOS)
                 if ApplicationLibrary.inPreview || profile.status.isConnectedStrict {
-                    viewBuilder {
-                        #if os(iOS)
-                            if #available(iOS 16.0, *) {
-                                content1
-                            } else {
-                                content0
-                            }
-                        #else
-                            content0
-                        #endif
-                    }
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .onAppear {
-                        UIScrollView.appearance().isScrollEnabled = false
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    content0
+                        .onAppear {
+                            UIScrollView.appearance().isScrollEnabled = false
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
                 } else {
                     OverviewView($profileList, $selectedProfileID, $systemProxyAvailable, $systemProxyEnabled)
                 }

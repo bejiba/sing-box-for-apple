@@ -97,50 +97,114 @@ public struct SettingView: View {
 
     public init() {}
     public var body: some View {
-        FormView {
-            #if os(macOS)
-                Tabs.app.navigationLink
-            #endif
-            ForEach([Tabs.core, Tabs.packetTunnel, Tabs.onDemandRules, Tabs.profileOverride]) { it in
-                it.navigationLink
-            }
-            #if !os(tvOS)
+        #if os(iOS)
+            FormView {
+                Section("Configuration") {
+                    FormNavigationLink {
+                        ProfileView()
+                    } label: {
+                        Label("Profiles", systemImage: "list.bullet.rectangle.fill")
+                    }
+
+                    FormNavigationLink {
+                        GeneralSettingsView()
+                    } label: {
+                        Label("General Settings", systemImage: "list.bullet")
+                    }
+
+                    FormNavigationLink {
+                        LogView()
+                    } label: {
+                        Label("Logs", systemImage: "doc.text.fill")
+                    }
+                }
+
+                Section("Settings") {
+                    Tabs.packetTunnel.navigationLink
+                    Tabs.onDemandRules.navigationLink
+
+                    FormNavigationLink {
+                        ProfileReloadView()
+                    } label: {
+                        Label("Profile Reload", systemImage: "square.dashed.inset.filled")
+                    }
+                }
+
+                Section("Tools") {
+                    FormNavigationLink {
+                        ExternalControllerView()
+                    } label: {
+                        Label("External Controller", systemImage: "puzzlepiece.extension.fill")
+                    }
+                }
+
                 Section("About") {
+                    Tabs.core.navigationLink
+
                     Link(destination: URL(string: String(localized: "https://sing-box.sagernet.org/"))!) {
-                        Label("Documentation", systemImage: "doc.on.doc.fill")
+                        Label("View Documentation", systemImage: "doc.on.doc.fill")
                     }
                     .buttonStyle(.plain)
-                    .foregroundColor(.accentColor)
-//                    RequestReviewButton {
-//                        Label("Rate on the App Store", systemImage: "text.bubble.fill")
-//                    }
-                    #if os(macOS)
-                        if Variant.useSystemExtension {
-                            Tabs.sponsors.navigationLink
-                        }
-                    #endif
+                    .foregroundColor(.primary)
+
+                    Link(destination: URL(string: "https://t.me/singbox_community")!) {
+                        Label("Join Community", systemImage: "bubble.left.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.primary)
                 }
-            #endif
-            Section("Debug") {
-                FormNavigationLink {
-                    ServiceLogView()
-                } label: {
-                    Label("Service Log", systemImage: "doc.on.clipboard")
-                }
-                FormTextItem("Taiwan Flag Available", "touchid") {
-                    if isLoading {
-                        Text("Loading...")
-                            .onAppear {
-                                Task.detached {
-                                    taiwanFlagAvailable = !DeviceCensorship.isChinaDevice()
-                                    isLoading = false
-                                }
-                            }
-                    } else {
-                        Text(taiwanFlagAvailable.description)
+
+                Section("Debug") {
+                    FormNavigationLink {
+                        ServiceLogView()
+                    } label: {
+                        Label("Service Log", systemImage: "doc.on.clipboard")
                     }
                 }
             }
-        }
+        #else
+            FormView {
+                #if os(macOS)
+                    Tabs.app.navigationLink
+                #endif
+                ForEach([Tabs.core, Tabs.packetTunnel, Tabs.onDemandRules, Tabs.profileOverride]) { it in
+                    it.navigationLink
+                }
+                #if !os(tvOS)
+                    Section("About") {
+                        Link(destination: URL(string: String(localized: "https://sing-box.sagernet.org/"))!) {
+                            Label("Documentation", systemImage: "doc.on.doc.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundColor(.accentColor)
+                        #if os(macOS)
+                            if Variant.useSystemExtension {
+                                Tabs.sponsors.navigationLink
+                            }
+                        #endif
+                    }
+                #endif
+                Section("Debug") {
+                    FormNavigationLink {
+                        ServiceLogView()
+                    } label: {
+                        Label("Service Log", systemImage: "doc.on.clipboard")
+                    }
+                    FormTextItem("Taiwan Flag Available", "touchid") {
+                        if isLoading {
+                            Text("Loading...")
+                                .onAppear {
+                                    Task.detached {
+                                        taiwanFlagAvailable = !DeviceCensorship.isChinaDevice()
+                                        isLoading = false
+                                    }
+                                }
+                        } else {
+                            Text(taiwanFlagAvailable.description)
+                        }
+                    }
+                }
+            }
+        #endif
     }
 }

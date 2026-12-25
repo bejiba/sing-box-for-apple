@@ -8,8 +8,10 @@ public enum NavigationPage: Int, CaseIterable, Identifiable {
     }
 
     case dashboard
-    #if os(macOS)
+    #if os(iOS) || os(macOS)
         case groups
+    #endif
+    #if os(macOS)
         case connections
     #endif
     case logs
@@ -18,6 +20,12 @@ public enum NavigationPage: Int, CaseIterable, Identifiable {
 }
 
 public extension NavigationPage {
+    #if os(iOS)
+        static var iosPages: [NavigationPage] {
+            [.dashboard, .groups, .settings]
+        }
+    #endif
+
     #if os(macOS)
         static var macosDefaultPages: [NavigationPage] {
             [.logs, .profiles, .settings]
@@ -33,9 +41,11 @@ public extension NavigationPage {
         switch self {
         case .dashboard:
             return String(localized: "Dashboard")
-        #if os(macOS)
+        #if os(iOS) || os(macOS)
             case .groups:
                 return String(localized: "Groups")
+        #endif
+        #if os(macOS)
             case .connections:
                 return String(localized: "Connections")
         #endif
@@ -52,9 +62,11 @@ public extension NavigationPage {
         switch self {
         case .dashboard:
             return "text.and.command.macwindow"
-        #if os(macOS)
+        #if os(iOS) || os(macOS)
             case .groups:
                 return "rectangle.3.group.fill"
+        #endif
+        #if os(macOS)
             case .connections:
                 return "list.bullet.rectangle.portrait.fill"
         #endif
@@ -63,7 +75,7 @@ public extension NavigationPage {
         case .profiles:
             return "list.bullet.rectangle.fill"
         case .settings:
-            return "gear.circle.fill"
+            return "gear"
         }
     }
 
@@ -73,9 +85,11 @@ public extension NavigationPage {
             switch self {
             case .dashboard:
                 DashboardView()
-            #if os(macOS)
+            #if os(iOS) || os(macOS)
                 case .groups:
                     GroupListView()
+            #endif
+            #if os(macOS)
                 case .connections:
                     ConnectionListView()
             #endif

@@ -1,0 +1,259 @@
+#if os(iOS) || os(macOS)
+    import Foundation
+    import Libbox
+    import Library
+    import SwiftUI
+    #if os(iOS)
+        import UIKit
+    #endif
+
+    // MARK: - General Settings (通用设置)
+
+    @MainActor
+    public struct GeneralSettingsView: View {
+        @State private var isLoading = true
+        @State private var maxLogLines = 300
+        @State private var systemProxyEnabled = true
+        @State private var alert: Alert?
+
+        public init() {}
+        public var body: some View {
+            Form {
+                if isLoading {
+                    ProgressView()
+                } else {
+                    Section("General") {
+                        Toggle("HTTP Proxy", isOn: $systemProxyEnabled)
+                            .onChangeCompat(of: systemProxyEnabled) { newValue in
+                                Task {
+                                    await SharedPreferences.systemProxyEnabled.set(newValue)
+                                }
+                            }
+
+                        Stepper(value: $maxLogLines, in: 100 ... 2000, step: 100) {
+                            HStack {
+                                Text("Max Log Lines")
+                                Spacer()
+                                Text("\(maxLogLines)")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .onChangeCompat(of: maxLogLines) { newValue in
+                            Task {
+                                await SharedPreferences.maxLogLines.set(newValue)
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button(role: .destructive) {
+                            Task {
+                                await SharedPreferences.maxLogLines.set(nil)
+                                await SharedPreferences.systemProxyEnabled.set(nil)
+                                await load()
+                            }
+                        } label: {
+                            Label("Reset", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("General Settings")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .alertBinding($alert)
+            .onAppear {
+                Task { await load() }
+            }
+        }
+
+        private func load() async {
+            let lines = await SharedPreferences.maxLogLines.get()
+            let proxy = await SharedPreferences.systemProxyEnabled.get()
+            await MainActor.run {
+                maxLogLines = lines
+                systemProxyEnabled = proxy
+                isLoading = false
+            }
+        }
+    }
+
+    // MARK: - External Controller (外部控制器)
+
+    @MainActor
+    public struct ExternalControllerView: View {
+        @EnvironmentObject private var environments: ExtensionEnvironments
+
+        @State private var isLoading = true
+        @State private var profileID: Int64 = -1
+        @State private var rawJSON = ""
+        @State private var config = ExternalControllerConfig()
+        @State private var message: String?
+        @State private var alert: Alert?
+
+        public init() {}
+        public var body: some View {
+            Form {
+                if isLoading {
+                    ProgressView()
+                } else if profileID < 0 {
+                    Text("No profile selected.")
+                        .foregroundColor(.secondary)
+                } else {
+                    Section {
+                        Toggle("Enable External Controller", isOn: $config.enabled)
+                        TextField("Address (e.g. 127.0.0.1:9090)", text: $config.address)
+                            .autocorrectionDisabledCompat(true)
+                            #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .keyboardType(.URL)
+                            #endif
+                            .disabled(!config.enabled)
+                        TextField("Secret (Optional)", text: $config.secret)
+                            .autocorrectionDisabledCompat(true)
+                            #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                            #endif
+                            .disabled(!config.enabled)
+                        TextField("External UI Path (Optional)", text: $config.externalUI)
+                            .autocorrectionDisabledCompat(true)
+                            #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                            #endif
+                            .disabled(!config.enabled)
+                    } header: {
+                        Text("Clash API")
+                    } footer: {
+                        Text("Writes experimental.clash_api into the currently selected profile. Reload or restart the VPN for changes to take effect.")
+                    }
+
+                    Section {
+                        Button("Save") {
+                            save()
+                        }
+                        #if os(iOS)
+                            if config.enabled && !config.address.isEmpty {
+                                Button("Copy Address") {
+                                    UIPasteboard.general.string = "http://\(config.address)"
+                                    message = String(localized: "Copied to clipboard.")
+                                }
+                            }
+                        #endif
+                    }
+
+                    if let message {
+                        Section {
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("External Controller")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .alertBinding($alert)
+            .onAppear {
+                Task { await load() }
+            }
+        }
+
+        private func load() async {
+            let selectedID = await SharedPreferences.selectedProfileID.get()
+            guard selectedID >= 0, let profile = try? await ProfileManager.get(selectedID),
+                  let raw = try? profile.read()
+            else {
+                await MainActor.run {
+                    profileID = -1
+                    isLoading = false
+                }
+                return
+            }
+            let parsed = ConfigJSONHelper.externalController(from: raw)
+            await MainActor.run {
+                profileID = selectedID
+                rawJSON = raw
+                config = parsed
+                isLoading = false
+            }
+        }
+
+        private func save() {
+            Task {
+                do {
+                    guard let profile = try await ProfileManager.get(profileID) else { return }
+                    let updated = try ConfigJSONHelper.saveExternalController(config, in: rawJSON)
+                    try profile.write(updated)
+                    await MainActor.run {
+                        rawJSON = updated
+                        message = String(localized: "Saved. Reload profile to apply.")
+                    }
+                } catch {
+                    await MainActor.run { alert = Alert(error) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Profile Reload & Override (配置重载)
+
+    @MainActor
+    public struct ProfileReloadView: View {
+        @EnvironmentObject private var environments: ExtensionEnvironments
+        @State private var message: String?
+        @State private var alert: Alert?
+
+        public init() {}
+        public var body: some View {
+            Form {
+                Section {
+                    Button {
+                        reloadService()
+                    } label: {
+                        Label("Reload Current Profile", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(environments.extensionProfile?.status.isConnectedStrict != true)
+
+                    if let message {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                } footer: {
+                    Text("Triggers the running sing-box service to reload the active profile configuration.")
+                }
+
+                Section {
+                    NavigationLink {
+                        ProfileOverrideView()
+                    } label: {
+                        Label("Profile Override", systemImage: "square.dashed.inset.filled")
+                    }
+                }
+            }
+            .navigationTitle("Profile Reload")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .alertBinding($alert)
+        }
+
+        private func reloadService() {
+            Task {
+                do {
+                    try LibboxNewStandaloneCommandClient()?.serviceReload()
+                    await MainActor.run {
+                        message = String(localized: "Profile reloaded successfully.")
+                    }
+                } catch {
+                    await MainActor.run {
+                        alert = Alert(error)
+                    }
+                }
+            }
+        }
+    }
+#endif

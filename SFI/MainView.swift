@@ -10,6 +10,7 @@ struct MainView: View {
     @State private var selection = NavigationPage.dashboard
     @State private var importProfile: LibboxProfileContent?
     @State private var importRemoteProfile: LibboxImportRemoteProfile?
+    @State private var showImportProfileSheet = false
     @State private var alert: Alert?
 
     var body: some View {
@@ -22,14 +23,27 @@ struct MainView: View {
 
     var body1: some View {
         TabView(selection: $selection) {
-            ForEach(NavigationPage.allCases, id: \.self) { page in
+            ForEach(NavigationPage.iosPages, id: \.self) { page in
                 NavigationStackCompat {
-                    page.contentView
-                        .navigationTitle(page.title)
+                    if page == .dashboard {
+                        page.contentView
+                    } else {
+                        page.contentView
+                            .navigationTitle(page.title)
+                    }
                 }
                 .tag(page)
                 .tabItem { page.label }
             }
+        }
+        .sheet(isPresented: $showImportProfileSheet) {
+            NavigationStackCompat {
+                ProfileView()
+                    .navigationTitle("Profiles")
+            }
+            .environment(\.importProfile, $importProfile)
+            .environment(\.importRemoteProfile, $importRemoteProfile)
+            .environmentObject(environments)
         }
         .onAppear {
             environments.postReload()
@@ -38,11 +52,6 @@ struct MainView: View {
         .onChangeCompat(of: scenePhase) { newValue in
             if newValue == .active {
                 environments.postReload()
-            }
-        }
-        .onChangeCompat(of: selection) { newValue in
-            if newValue == .logs {
-                environments.connectLog()
             }
         }
         .environment(\.selection, $selection)
@@ -60,9 +69,7 @@ struct MainView: View {
                 alert = Alert(error)
                 return
             }
-            if selection != .profiles {
-                selection = .profiles
-            }
+            showImportProfileSheet = true
         } else if url.pathExtension == "bpf" {
             do {
                 _ = url.startAccessingSecurityScopedResource()
@@ -72,9 +79,7 @@ struct MainView: View {
                 alert = Alert(error)
                 return
             }
-            if selection != .profiles {
-                selection = .profiles
-            }
+            showImportProfileSheet = true
         } else {
             alert = Alert(errorMessage: String(localized: "Handled unknown URL \(url.absoluteString)"))
         }
