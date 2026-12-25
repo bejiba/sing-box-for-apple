@@ -1,0 +1,161 @@
+import Foundation
+
+/// Thread-safe JSON store persisting Subnet policy groups per profileID inside the
+/// shared App Group container (`FilePath.sharedDirectory`), so both the main app and
+/// the PacketTunnelProvider / SystemExtension read and write the exact same file.
+public final class SubnetPolicyStore {
+    public static let shared = SubnetPolicyStore()
+    public static let storageFileName = "subnet_policies.json"
+
+    private let lock = NSLock()
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    public init() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        self.encoder = encoder
+        self.decoder = JSONDecoder()
+    }
+
+    private var fileURL: URL {
+        FilePath.sharedDirectory.appendingPathComponent(Self.storageFileName)
+    }
+
+    private func readAllLocked() -> [String: [SubnetGroupConfig]] {
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return [:]
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            return [:]
+        }
+        return (try? decoder.decode([String: [SubnetGroupConfig]].self, from: data)) ?? [:]
+    }
+
+    private func writeAllLocked(_ payload: [String: [SubnetGroupConfig]]) throws {
+        let url = fileURL
+        let directory = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let data = try encoder.encode(payload)
+        try data.write(to: url, options: .atomic)
+    }
+
+    public func groups(for profileID: Int64) -> [SubnetGroupConfig] {
+        lock.lock()
+        defer { lock.unlock() }
+        return readAllLocked()[String(profileID)] ?? []
+    }
+
+    public func enabledGroups(for profileID: Int64) -> [SubnetGroupConfig] {
+        groups(for: profileID).filter(\.enabled)
+    }
+
+    public func enabledGroupTags(for profileID: Int64) -> Set<String> {
+        Set(enabledGroups(for: profileID).map(\.tag))
+    }
+
+    public func saveGroups(_ groups: [SubnetGroupConfig], for profileID: Int64) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        if groups.isEmpty {
+            all.removeValue(forKey: key)
+        } else {
+            all[key] = groups
+        }
+        try writeAllLocked(all)
+    }
+
+    public func upsertGroup(_ group: SubnetGroupConfig, for profileID: Int64) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        var list = all[key] ?? []
+        if let idx = list.firstIndex(where: { $0.tag == group.tag }) {
+            list[idx] = group
+        } else {
+            list.append(group)
+        }
+        all[key] = list
+        try writeAllLocked(all)
+    }
+
+    public func deleteGroup(tag: String, for profileID: Int64) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        guard var list = all[key] else {
+            return
+        }
+        list.removeAll { $0.tag == tag }
+        if list.isEmpty {
+            all.removeValue(forKey: key)
+        } else {
+            all[key] = list
+        }
+        try writeAllLocked(all)
+    }
+
+    public func deleteAll(for profileID: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        guard all.removeValue(forKey: key) != nil else {
+            return
+        }
+        try? writeAllLocked(all)
+    }
+
+    public func clone(from sourceProfileID: Int64, to destinationProfileID: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        guard let existing = all[String(sourceProfileID)], !existing.isEmpty else {
+            return
+        }
+        all[String(destinationProfileID)] = existing
+        try? writeAllLocked(all)
+    }
+
+    /// Returns true if every candidate outbound tag required by the updated group
+    /// was already pre-installed in the previously active selector outbound list.
+    /// When false, the tunnel must be restarted so Libbox initializes the new outbounds.
+    public static func canHotReload(
+        previousCandidates: [String],
+        updatedGroup: SubnetGroupConfig
+    ) -> Bool {
+        let installed = Set(previousCandidates)
+        let needed = Set(updatedGroup.allCandidateOutbounds)
+        return needed.isSubset(of: installed)
+    }
+
+    /// Convenience helper comparing an old group snapshot with the updated group.
+    public static func requiresTunnelRestart(
+        previousGroup: SubnetGroupConfig?,
+        updatedGroup: SubnetGroupConfig
+    ) -> Bool {
+        guard let previousGroup else {
+            return true
+        }
+        if previousGroup.tag != updatedGroup.tag {
+            return true
+        }
+        if previousGroup.enabled != updatedGroup.enabled {
+            return true
+        }
+        if previousGroup.interruptExistConnections != updatedGroup.interruptExistConnections {
+            return true
+        }
+        return !canHotReload(
+            previousCandidates: previousGroup.allCandidateOutbounds,
+            updatedGroup: updatedGroup
+        )
+    }
+}

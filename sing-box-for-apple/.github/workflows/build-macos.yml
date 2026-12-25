@@ -1,0 +1,159 @@
+name: Build macOS (SFM / SFM.System)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+      libbox_url:
+        description: "Optional direct URL to a zipped Libbox.xcframework (overrides LIBBOX_XCFRAMEWORK_URL var/secret)"
+        required: false
+        default: ""
+        type: string
+      sing_box_ref:
+        description: "Fallback SagerNet/sing-box git ref if building Libbox.xcframework from source"
+        required: false
+        default: "v1.9.7"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build ${{ matrix.scheme }} (macOS)
+    runs-on: macos-14
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme:
+          - SFM
+          - SFM.System
+
+    env:
+      XCODEPROJ_NAME: sing-box
+      BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
+      LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_XCFRAMEWORK_URL || secrets.LIBBOX_XCFRAMEWORK_URL }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.9.7' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          if [ -d "/Applications/Xcode_15.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_15.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Libbox.xcframework
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: Libbox.xcframework
+          key: libbox-macos-${{ env.SING_BOX_REF }}-${{ hashFiles('.swift-version') }}
+
+      - name: Prepare Libbox.xcframework
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if [ -d "Libbox.xcframework" ]; then
+            echo "Libbox.xcframework already present in workspace."
+            exit 0
+          fi
+
+          if [ -n "${LIBBOX_URL:-}" ]; then
+            echo "Downloading Libbox.xcframework from configured URL..."
+            curl -fSL "$LIBBOX_URL" -o /tmp/libbox.archive
+            mkdir -p /tmp/libbox_extract
+            case "$LIBBOX_URL" in
+              *.tar.gz|*.tgz)
+                tar -xzf /tmp/libbox.archive -C /tmp/libbox_extract
+                ;;
+              *)
+                unzip -q /tmp/libbox.archive -d /tmp/libbox_extract
+                ;;
+            esac
+            FOUND=$(find /tmp/libbox_extract -maxdepth 4 -type d -name "Libbox.xcframework" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "::error::Archive did not contain Libbox.xcframework"
+              exit 1
+            fi
+            mv "$FOUND" ./Libbox.xcframework
+            rm -rf /tmp/libbox.archive /tmp/libbox_extract
+          else
+            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF})..."
+            brew list go >/dev/null 2>&1 || brew install go
+            git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
+            pushd /tmp/sing-box-core
+            make lib_install
+            make lib_apple
+            popd
+            FOUND=$(find /tmp/sing-box-core -maxdepth 4 -type d -name "Libbox.xcframework" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "::error::Failed to locate built Libbox.xcframework"
+              exit 1
+            fi
+            cp -R "$FOUND" ./Libbox.xcframework
+            rm -rf /tmp/sing-box-core
+          fi
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: spm-macos-${{ hashFiles('sing-box.xcodeproj/project.pbxproj', 'sing-box.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-macos-
+
+      - name: Build ${{ matrix.scheme }}
+        run: |
+          set -euo pipefail
+          rm -rf build/macos
+          xcodebuild \
+            -project "${XCODEPROJ_NAME}.xcodeproj" \
+            -scheme "${{ matrix.scheme }}" \
+            -destination "generic/platform=macOS" \
+            -configuration "${BUILD_CONFIGURATION}" \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 \
+            build
+
+          APP_DIR=$(find "build/derived/Build/Products/${BUILD_CONFIGURATION}" -maxdepth 2 -type d -name "*.app" | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Built macOS .app not found"
+            exit 1
+          fi
+          mkdir -p build/macos
+          ARTIFACT_ZIP="build/macos/${{ matrix.scheme }}-macOS-${BUILD_CONFIGURATION}.zip"
+          ditto -c -k --keepParent "$APP_DIR" "$ARTIFACT_ZIP"
+          ls -lh "$ARTIFACT_ZIP"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.scheme }}-macOS-${{ env.BUILD_CONFIGURATION }}
+          path: build/macos/*.zip
+          retention-days: 30
