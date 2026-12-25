@@ -1,0 +1,23 @@
+# --- Original sing-box-for-apple ignores ---
+/.idea/
+/Libbox.xcframework/
+xcuserdata/
+.DS_Store
+/build/
+/sing-box.xcodeproj/project.pbxproj.back
+/packages/
+
+# --- Ignore AI Studio workbench files (do not push to GitHub) ---
+/.aistudio/
+/.env*
+/.playwright-cli/
+/bun.lock
+/dist/
+/index.html
+/metadata.json
+/node_modules/
+/package.json
+/public/
+/src/
+/tsconfig.json
+/vite.config.ts
