@@ -196,6 +196,14 @@ public struct VisualOutboundItem: Identifiable, Equatable {
     public var serverPort: Int
     public var rawObject: [String: Any]
 
+    public init(tag: String, type: String, server: String, serverPort: Int, rawObject: [String: Any]) {
+        self.tag = tag
+        self.type = type
+        self.server = server
+        self.serverPort = serverPort
+        self.rawObject = rawObject
+    }
+
     public static func == (lhs: VisualOutboundItem, rhs: VisualOutboundItem) -> Bool {
         lhs.tag == rhs.tag && lhs.type == rhs.type && lhs.server == rhs.server && lhs.serverPort == rhs.serverPort
     }

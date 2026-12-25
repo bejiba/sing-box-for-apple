@@ -22,7 +22,7 @@ public final class ConfigEditorStore: ObservableObject {
 
     // MARK: - Formatting & Parsing
 
-    public static func parse(_ rawJSON: String) throws -> [String: Any] {
+    public nonisolated static func parse(_ rawJSON: String) throws -> [String: Any] {
         let trimmed = rawJSON.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return [:]
@@ -37,7 +37,7 @@ public final class ConfigEditorStore: ObservableObject {
         return dict
     }
 
-    public static func serialize(_ object: [String: Any]) throws -> String {
+    public nonisolated static func serialize(_ object: [String: Any]) throws -> String {
         guard JSONSerialization.isValidJSONObject(object) else {
             throw NSError(domain: "ConfigEditorStore", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid JSON structure.")])
         }
@@ -52,7 +52,7 @@ public final class ConfigEditorStore: ObservableObject {
         return text
     }
 
-    public static func validateKernelConfig(_ rawJSON: String, profileID: Int64?) throws {
+    public nonisolated static func validateKernelConfig(_ rawJSON: String, profileID: Int64?) throws {
         let prepared: String
         if let profileID {
             prepared = SubnetConfigPreprocessor.prepareConfigForKernel(
