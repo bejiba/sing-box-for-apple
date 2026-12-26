@@ -278,6 +278,7 @@
                 try store.upsertOutbound(dict, originalTag: originalTag)
                 try await store.save(validateKernel: true)
             } catch {
+                store.discardPendingOutboundChanges()
                 store.rootObject["outbounds"] = previousOutbounds
                 if let previousRoute { store.rootObject["route"] = previousRoute } else { store.rootObject.removeValue(forKey: "route") }
                 if let previousDNS { store.rootObject["dns"] = previousDNS } else { store.rootObject.removeValue(forKey: "dns") }
@@ -599,6 +600,8 @@
         @State private var muxEnabled = false
         @State private var muxProtocol = "h2mux"
         @State private var muxMaxConnections = 4
+        @State private var muxUseMaxConnections = true
+        @State private var muxHasExistingStreams = false
         @State private var muxPadding = false
 
         // Raw JSON fallback
@@ -606,6 +609,7 @@
         @State private var rawJSONDraft = ""
         @State private var rawJSONBaseline = ""
         @State private var rawJSONDirty = false
+        @State private var formSnapshotAtRawDirty = ""
         @State private var rawJSONError: String?
 
         @State private var isSaving = false
@@ -626,6 +630,7 @@
                     NavigationLink {
                         VisualProxyTypePickerView(
                             selectedType: $type,
+                            originalType: (rawObject["type"] as? String) ?? "",
                             supportedTypes: Self.standardProtocols
                         )
                     } label: {
@@ -692,9 +697,14 @@
                                     #endif
                             }
                             Toggle("uTLS", isOn: $utlsEnabled)
+                                .onChangeCompat(of: utlsEnabled) { enabled in
+                                    if !enabled && realityEnabled {
+                                        realityEnabled = false
+                                    }
+                                }
                             if utlsEnabled {
                                 Picker(String(localized: "Fingerprint"), selection: $utlsFingerprint) {
-                                    ForEach(["chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized"], id: \.self) { fp in
+                                    ForEach(fingerprintOptions, id: \.self) { fp in
                                         Text(fp).tag(fp)
                                     }
                                 }
@@ -772,13 +782,22 @@
                                 Text("smux").tag("smux")
                                 Text("yamux").tag("yamux")
                             }
-                            Stepper(value: $muxMaxConnections, in: 1 ... 16) {
-                                HStack {
-                                    Text(String(localized: "Max Connections"))
-                                    Spacer()
-                                    Text("\(muxMaxConnections)")
-                                        .foregroundColor(.secondary)
+                            if muxHasExistingStreams {
+                                Toggle(String(localized: "Use Max Connections"), isOn: $muxUseMaxConnections)
+                            }
+                            if muxUseMaxConnections {
+                                Stepper(value: $muxMaxConnections, in: 1 ... 16) {
+                                    HStack {
+                                        Text(String(localized: "Max Connections"))
+                                        Spacer()
+                                        Text("\(muxMaxConnections)")
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
+                            } else {
+                                Text(String(localized: "Preserving existing min_streams / max_streams settings."))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
                             Toggle(String(localized: "Padding"), isOn: $muxPadding)
                         }
@@ -800,7 +819,10 @@
                             applyRawDraftToForm()
                         }
                         if rawJSONDirty {
-                            Text(String(localized: "Unapplied Raw JSON edits will be used when saving."))
+                            Button(String(localized: "Discard Raw JSON Edits"), role: .destructive) {
+                                discardRawDraft()
+                            }
+                            Text(String(localized: "Unapplied Raw JSON edits exist. Storing will ask before overriding form changes."))
                                 .font(.caption)
                                 .foregroundColor(.orange)
                         }
@@ -811,18 +833,17 @@
                         }
                     }
                     .onChangeCompat(of: rawJSONDraft) { newValue in
-                        if newValue != rawJSONBaseline {
-                            rawJSONDirty = true
+                        let isNowDirty = (newValue != rawJSONBaseline)
+                        if isNowDirty && !rawJSONDirty {
+                            formSnapshotAtRawDirty = Self.canonicalJSON(buildMergedDictionary())
+                        } else if !isNowDirty {
+                            formSnapshotAtRawDirty = ""
                         }
+                        rawJSONDirty = isNowDirty
                     }
                     .onChangeCompat(of: rawExpanded) { expanded in
                         if expanded && !rawJSONDirty {
-                            let built = buildMergedDictionary()
-                            if let formatted = try? ConfigEditorStore.serialize(built) {
-                                rawJSONBaseline = formatted
-                                rawJSONDraft = formatted
-                                rawJSONError = nil
-                            }
+                            syncRawDraftFromForm()
                         }
                     }
                 }
@@ -916,7 +937,7 @@
                         #endif
                 }
                 Picker(String(localized: "Security"), selection: $vmessSecurity) {
-                    ForEach(["auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"], id: \.self) { sec in
+                    ForEach(vmessSecurityOptions, id: \.self) { sec in
                         Text(sec).tag(sec)
                     }
                 }
@@ -1032,12 +1053,16 @@
                         #endif
                 }
                 FormRowField(title: String(localized: "Hop Interval")) {
-                    TextField(String(localized: "Hop Interval"), text: $hy2HopInterval, prompt: Text("30s"))
-                        .multilineTextAlignment(.trailing)
-                        .autocorrectionDisabledCompat(true)
-                        #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                        #endif
+                    TextField(
+                        String(localized: "Hop Interval"),
+                        text: $hy2HopInterval,
+                        prompt: Text(isHy2PortHoppingActive ? "30s" : String(localized: "Requires Server Ports"))
+                    )
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabledCompat(true)
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                    #endif
                 }
                 Picker("Obfs", selection: $hy2ObfsType) {
                     Text(String(localized: "None")).tag("none")
@@ -1082,12 +1107,18 @@
             let parsedHy2Ports = Self.parseStoredServerPorts(dict["server_ports"])
             hy2ServerPorts = parsedHy2Ports.joined(separator: ", ")
             hy2HopInterval = (dict["hop_interval"] as? String) ?? ""
-            if let parsedPort = (dict["server_port"] as? Int) ?? (dict["server_port"] as? NSNumber)?.intValue, parsedPort > 0 {
+            if let parsedPort = (dict["server_port"] as? Int)
+                ?? (dict["server_port"] as? NSNumber)?.intValue
+                ?? (dict["server_port"] as? String).flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+                parsedPort > 0
+            {
                 serverPortText = "\(parsedPort)"
             } else if parsedType.lowercased() == "hysteria2" && !parsedHy2Ports.isEmpty {
                 serverPortText = ""
-            } else {
+            } else if Self.standardProtocols.contains(parsedType.lowercased()) {
                 serverPortText = "443"
+            } else {
+                serverPortText = ""
             }
 
             // Shared password
@@ -1111,11 +1142,15 @@
             hyAuthStr = (dict["auth_str"] as? String) ?? ""
             if let up = (dict["up_mbps"] as? Int) ?? (dict["up_mbps"] as? NSNumber)?.intValue {
                 upMbps = "\(up)"
+            } else if let upStr = dict["up"] as? String, let parsed = Self.parseMbpsString(upStr) {
+                upMbps = "\(parsed)"
             } else {
                 upMbps = ""
             }
             if let down = (dict["down_mbps"] as? Int) ?? (dict["down_mbps"] as? NSNumber)?.intValue {
                 downMbps = "\(down)"
+            } else if let downStr = dict["down"] as? String, let parsed = Self.parseMbpsString(downStr) {
+                downMbps = "\(parsed)"
             } else {
                 downMbps = ""
             }
@@ -1140,6 +1175,8 @@
                 tlsInsecure = (tls["insecure"] as? Bool) ?? false
                 if let alpn = tls["alpn"] as? [String] {
                     tlsALPN = alpn.joined(separator: ",")
+                } else if let alpnStr = tls["alpn"] as? String {
+                    tlsALPN = alpnStr
                 } else {
                     tlsALPN = ""
                 }
@@ -1176,7 +1213,10 @@
                 transportType = (transport["type"] as? String) ?? ""
                 transportPath = (transport["path"] as? String) ?? ""
                 transportServiceName = (transport["service_name"] as? String) ?? ""
-                if let headers = transport["headers"] as? [String: Any], let h = headers["Host"] as? String {
+                if let headers = transport["headers"] as? [String: Any],
+                   let hostEntry = headers.first(where: { $0.key.lowercased() == "host" }),
+                   let h = hostEntry.value as? String
+                {
                     transportHost = h
                 } else if let h = transport["host"] as? String {
                     transportHost = h
@@ -1196,11 +1236,17 @@
             if let mux = dict["multiplex"] as? [String: Any] {
                 muxEnabled = (mux["enabled"] as? Bool) ?? false
                 muxProtocol = (mux["protocol"] as? String) ?? "h2mux"
+                let hasMaxConnections = mux["max_connections"] != nil
+                let hasStreams = mux["min_streams"] != nil || mux["max_streams"] != nil
+                muxHasExistingStreams = hasStreams
+                muxUseMaxConnections = hasMaxConnections || !hasStreams
                 muxMaxConnections = (mux["max_connections"] as? Int) ?? (mux["max_connections"] as? NSNumber)?.intValue ?? 4
                 muxPadding = (mux["padding"] as? Bool) ?? false
             } else {
                 muxEnabled = false
                 muxProtocol = "h2mux"
+                muxHasExistingStreams = false
+                muxUseMaxConnections = true
                 muxMaxConnections = 4
                 muxPadding = false
             }
@@ -1209,6 +1255,22 @@
             rawJSONBaseline = serialized
             rawJSONDraft = serialized
             rawJSONDirty = false
+            formSnapshotAtRawDirty = ""
+        }
+
+        private func syncRawDraftFromForm() {
+            let built = buildMergedDictionary()
+            if let formatted = try? ConfigEditorStore.serialize(built) {
+                rawJSONBaseline = formatted
+                rawJSONDraft = formatted
+                rawJSONDirty = false
+                formSnapshotAtRawDirty = ""
+                rawJSONError = nil
+            }
+        }
+
+        private func discardRawDraft() {
+            syncRawDraftFromForm()
         }
 
         private func applyRawDraftToForm() {
@@ -1230,9 +1292,11 @@
                 // Remove stale protocol-specific fields when switching protocols
                 let protocolKeys = [
                     "method", "password", "plugin", "plugin_opts",
-                    "uuid", "security", "alter_id", "flow", "packet_encoding",
-                    "protocol", "auth_str", "up_mbps", "down_mbps", "obfs",
+                    "uuid", "security", "alter_id", "flow", "packet_encoding", "global_padding", "authenticated_length",
+                    "protocol", "auth", "auth_str", "up", "down", "up_mbps", "down_mbps", "obfs",
+                    "recv_window_conn", "recv_window", "disable_mtu_discovery", "brutal_debug", "masquerade",
                     "server_ports", "hop_interval",
+                    "udp_over_tcp", "network", "version", "username",
                 ]
                 for key in protocolKeys {
                     obj.removeValue(forKey: key)
@@ -1242,12 +1306,16 @@
             obj["tag"] = tag.trimmingCharacters(in: .whitespacesAndNewlines)
             obj["type"] = lowerType
             let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedServer.isEmpty {
+            if trimmedServer.isEmpty {
+                obj.removeValue(forKey: "server")
+            } else {
                 obj["server"] = trimmedServer
             }
             let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
             if let parsedPort = Int(trimmedPort), parsedPort > 0 {
                 obj["server_port"] = parsedPort
+            } else {
+                obj.removeValue(forKey: "server_port")
             }
 
             switch lowerType {
@@ -1289,16 +1357,23 @@
 
             case "hysteria":
                 obj["protocol"] = hyProtocol
-                setOptionalString(&obj, key: "auth_str", value: hyAuthStr)
-                setOptionalInt(&obj, key: "up_mbps", raw: upMbps)
-                setOptionalInt(&obj, key: "down_mbps", raw: downMbps)
+                let trimmedAuth = hyAuthStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedAuth.isEmpty {
+                    obj.removeValue(forKey: "auth_str")
+                } else {
+                    obj["auth_str"] = trimmedAuth
+                    obj.removeValue(forKey: "auth")
+                }
+                setOptionalBandwidthMbps(&obj, mbpsKey: "up_mbps", stringKey: "up", raw: upMbps)
+                setOptionalBandwidthMbps(&obj, mbpsKey: "down_mbps", stringKey: "down", raw: downMbps)
                 setOptionalString(&obj, key: "obfs", value: hyObfs)
 
             case "hysteria2":
                 obj["password"] = password
-                setOptionalInt(&obj, key: "up_mbps", raw: upMbps)
-                setOptionalInt(&obj, key: "down_mbps", raw: downMbps)
-                let portHopTokens = Self.splitPortTokens(hy2ServerPorts)
+                setOptionalBandwidthMbps(&obj, mbpsKey: "up_mbps", stringKey: "up", raw: upMbps)
+                setOptionalBandwidthMbps(&obj, mbpsKey: "down_mbps", stringKey: "down", raw: downMbps)
+                let portHopResult = Self.parseServerPortsInput(hy2ServerPorts)
+                let portHopTokens = portHopResult.error == nil ? portHopResult.ports : Self.splitPortTokens(hy2ServerPorts)
                 if !portHopTokens.isEmpty {
                     obj["server_ports"] = portHopTokens
                     obj.removeValue(forKey: "server_port")
@@ -1330,10 +1405,7 @@
                 } else {
                     tls.removeValue(forKey: "insecure")
                 }
-                let alpnList = tlsALPN
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
+                let alpnList = Self.splitCommaList(tlsALPN)
                 if alpnList.isEmpty {
                     tls.removeValue(forKey: "alpn")
                 } else {
@@ -1357,6 +1429,9 @@
                     tls.removeValue(forKey: "reality")
                 }
                 obj["tls"] = tls
+            } else if var existingTLS = obj["tls"] as? [String: Any] {
+                existingTLS["enabled"] = false
+                obj["tls"] = existingTLS
             } else {
                 obj.removeValue(forKey: "tls")
             }
@@ -1368,29 +1443,37 @@
                 if transportType == "ws" {
                     transport.removeValue(forKey: "host")
                     transport.removeValue(forKey: "service_name")
+                    transport.removeValue(forKey: "method")
+                    transport.removeValue(forKey: "idle_timeout")
+                    transport.removeValue(forKey: "ping_timeout")
+                    transport.removeValue(forKey: "permit_without_stream")
                     setOptionalString(&transport, key: "path", value: transportPath)
                     let hostTrimmed = transportHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if hostTrimmed.isEmpty {
-                        if var headers = transport["headers"] as? [String: Any] {
-                            headers.removeValue(forKey: "Host")
-                            if headers.isEmpty { transport.removeValue(forKey: "headers") } else { transport["headers"] = headers }
+                    if var headers = transport["headers"] as? [String: Any] {
+                        for key in headers.keys where key.lowercased() == "host" {
+                            headers.removeValue(forKey: key)
                         }
-                    } else {
-                        var headers = (transport["headers"] as? [String: Any]) ?? [:]
-                        headers["Host"] = hostTrimmed
-                        transport["headers"] = headers
+                        if !hostTrimmed.isEmpty {
+                            headers["Host"] = hostTrimmed
+                        }
+                        if headers.isEmpty {
+                            transport.removeValue(forKey: "headers")
+                        } else {
+                            transport["headers"] = headers
+                        }
+                    } else if !hostTrimmed.isEmpty {
+                        transport["headers"] = ["Host": hostTrimmed]
                     }
                 } else if transportType == "http" {
                     transport.removeValue(forKey: "service_name")
-                    if var headers = transport["headers"] as? [String: Any] {
-                        headers.removeValue(forKey: "Host")
-                        if headers.isEmpty { transport.removeValue(forKey: "headers") } else { transport["headers"] = headers }
-                    }
+                    transport.removeValue(forKey: "early_data_header_name")
+                    transport.removeValue(forKey: "max_early_data")
+                    transport.removeValue(forKey: "idle_timeout")
+                    transport.removeValue(forKey: "ping_timeout")
+                    transport.removeValue(forKey: "permit_without_stream")
+                    Self.stripHostHeader(&transport)
                     setOptionalString(&transport, key: "path", value: transportPath)
-                    let hosts = transportHost
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
+                    let hosts = Self.splitCommaList(transportHost)
                     if hosts.isEmpty {
                         transport.removeValue(forKey: "host")
                     } else {
@@ -1398,22 +1481,34 @@
                     }
                 } else if transportType == "httpupgrade" {
                     transport.removeValue(forKey: "service_name")
-                    if var headers = transport["headers"] as? [String: Any] {
-                        headers.removeValue(forKey: "Host")
-                        if headers.isEmpty { transport.removeValue(forKey: "headers") } else { transport["headers"] = headers }
-                    }
+                    transport.removeValue(forKey: "early_data_header_name")
+                    transport.removeValue(forKey: "max_early_data")
+                    transport.removeValue(forKey: "method")
+                    transport.removeValue(forKey: "idle_timeout")
+                    transport.removeValue(forKey: "ping_timeout")
+                    transport.removeValue(forKey: "permit_without_stream")
+                    Self.stripHostHeader(&transport)
                     setOptionalString(&transport, key: "path", value: transportPath)
                     setOptionalString(&transport, key: "host", value: transportHost)
                 } else if transportType == "grpc" {
                     transport.removeValue(forKey: "path")
                     transport.removeValue(forKey: "host")
                     transport.removeValue(forKey: "headers")
+                    transport.removeValue(forKey: "early_data_header_name")
+                    transport.removeValue(forKey: "max_early_data")
+                    transport.removeValue(forKey: "method")
                     setOptionalString(&transport, key: "service_name", value: transportServiceName)
                 } else {
                     transport.removeValue(forKey: "path")
                     transport.removeValue(forKey: "host")
                     transport.removeValue(forKey: "headers")
                     transport.removeValue(forKey: "service_name")
+                    transport.removeValue(forKey: "early_data_header_name")
+                    transport.removeValue(forKey: "max_early_data")
+                    transport.removeValue(forKey: "method")
+                    transport.removeValue(forKey: "idle_timeout")
+                    transport.removeValue(forKey: "ping_timeout")
+                    transport.removeValue(forKey: "permit_without_stream")
                 }
                 obj["transport"] = transport
             } else {
@@ -1425,7 +1520,13 @@
                 var mux = (obj["multiplex"] as? [String: Any]) ?? [:]
                 mux["enabled"] = true
                 mux["protocol"] = muxProtocol
-                mux["max_connections"] = muxMaxConnections
+                if muxUseMaxConnections {
+                    mux["max_connections"] = muxMaxConnections
+                    mux.removeValue(forKey: "min_streams")
+                    mux.removeValue(forKey: "max_streams")
+                } else {
+                    mux.removeValue(forKey: "max_connections")
+                }
                 if muxPadding {
                     mux["padding"] = true
                 } else {
@@ -1539,102 +1640,202 @@
             }
         }
 
-        private func setOptionalInt(_ dict: inout [String: Any], key: String, raw: String) {
+        private var fingerprintOptions: [String] {
+            var base = ["chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"]
+            if !utlsFingerprint.isEmpty && !base.contains(utlsFingerprint) {
+                base.insert(utlsFingerprint, at: 0)
+            }
+            return base
+        }
+
+        private var vmessSecurityOptions: [String] {
+            var base = ["auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero", "aes-128-cfb"]
+            if !vmessSecurity.isEmpty && !base.contains(vmessSecurity) {
+                base.insert(vmessSecurity, at: 0)
+            }
+            return base
+        }
+
+        private static func splitCommaList(_ raw: String) -> [String] {
+            raw
+                .components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        private static func parseMbpsString(_ raw: String) -> Int? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pattern = #"^(\d+)\s*(?:mbps)?$"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+                return nil
+            }
+            let range = NSRange(trimmed.startIndex ..< trimmed.endIndex, in: trimmed)
+            guard let match = regex.firstMatch(in: trimmed, range: range),
+                  match.numberOfRanges > 1,
+                  let digitRange = Range(match.range(at: 1), in: trimmed)
+            else {
+                return nil
+            }
+            return Int(trimmed[digitRange])
+        }
+
+        private static func stripHostHeader(_ transport: inout [String: Any]) {
+            guard var headers = transport["headers"] as? [String: Any] else { return }
+            for key in headers.keys where key.lowercased() == "host" {
+                headers.removeValue(forKey: key)
+            }
+            if headers.isEmpty {
+                transport.removeValue(forKey: "headers")
+            } else {
+                transport["headers"] = headers
+            }
+        }
+
+        private static func canonicalJSON(_ dict: [String: Any]) -> String {
+            (try? ConfigEditorStore.serialize(dict)) ?? ""
+        }
+
+        private func setOptionalBandwidthMbps(_ dict: inout [String: Any], mbpsKey: String, stringKey: String, raw: String) {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if let num = Int(trimmed), num > 0 {
-                dict[key] = num
+                dict[mbpsKey] = num
+                dict.removeValue(forKey: stringKey)
             } else {
-                dict.removeValue(forKey: key)
+                dict.removeValue(forKey: mbpsKey)
+                // Only clear string form if it was already an integer Mbps value we surfaced in the field.
+                if let existing = dict[stringKey] as? String, Self.parseMbpsString(existing) != nil {
+                    dict.removeValue(forKey: stringKey)
+                }
             }
         }
 
         private func save() {
-            let merged: [String: Any]
             if rawJSONDirty {
-                do {
-                    let parsed = try ConfigEditorStore.parse(rawJSONDraft)
-                    let parsedTag = ((parsed["tag"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !parsedTag.isEmpty else {
-                        alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
-                        return
-                    }
-                    var sanitized = parsed
-                    sanitized["tag"] = parsedTag
-                    merged = sanitized
-                    rawJSONError = nil
-                } catch {
-                    rawJSONError = error.localizedDescription
-                    alert = Alert(error)
+                let currentFormSnapshot = Self.canonicalJSON(buildMergedDictionary())
+                if !formSnapshotAtRawDirty.isEmpty && currentFormSnapshot != formSnapshotAtRawDirty {
+                    alert = Alert(
+                        title: Text(String(localized: "Conflicting Edits")),
+                        message: Text(String(localized: "Both form fields and Raw JSON were modified. Choose which version to store.")),
+                        primaryButton: .default(Text(String(localized: "Use Form"))) {
+                            Task { @MainActor in
+                                saveFormIgnoringRawDraft()
+                            }
+                        },
+                        secondaryButton: .destructive(Text(String(localized: "Use Raw JSON"))) {
+                            Task { @MainActor in
+                                saveRawDraft()
+                            }
+                        }
+                    )
                     return
                 }
-            } else {
-                let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedTag.isEmpty else {
+                saveRawDraft()
+                return
+            }
+            saveFormIgnoringRawDraft()
+        }
+
+        private func saveRawDraft() {
+            do {
+                let parsed = try ConfigEditorStore.parse(rawJSONDraft)
+                let parsedTag = ((parsed["tag"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !parsedTag.isEmpty else {
                     alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
                     return
                 }
-                let lowerType = type.lowercased()
-                let hy2PortsResult = lowerType == "hysteria2"
-                    ? Self.parseServerPortsInput(hy2ServerPorts)
-                    : (ports: [String](), error: nil as String?)
-                if let portHopError = hy2PortsResult.error {
-                    alert = Alert(errorMessage: portHopError)
+                var sanitized = parsed
+                sanitized["tag"] = parsedTag
+                rawJSONError = nil
+                commitSave(sanitized)
+            } catch {
+                rawJSONError = error.localizedDescription
+                alert = Alert(error)
+            }
+        }
+
+        private func saveFormIgnoringRawDraft() {
+            let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTag.isEmpty else {
+                alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
+                return
+            }
+            let lowerType = type.lowercased()
+            let hy2PortsResult = lowerType == "hysteria2"
+                ? Self.parseServerPortsInput(hy2ServerPorts)
+                : (ports: [String](), error: nil as String?)
+            if let portHopError = hy2PortsResult.error {
+                alert = Alert(errorMessage: portHopError)
+                return
+            }
+            let hasHy2ServerPorts = lowerType == "hysteria2" && !hy2PortsResult.ports.isEmpty
+            if Self.standardProtocols.contains(lowerType) {
+                let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedServer.isEmpty else {
+                    alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
                     return
                 }
-                let hasHy2ServerPorts = lowerType == "hysteria2" && !hy2PortsResult.ports.isEmpty
-                if Self.standardProtocols.contains(lowerType) {
-                    let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmedServer.isEmpty else {
-                        alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
+                if !hasHy2ServerPorts {
+                    let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let parsedPort = Int(trimmedPort), (1 ... 65535).contains(parsedPort) else {
+                        alert = Alert(errorMessage: String(localized: "Port must be a number between 1 and 65535."))
                         return
                     }
-                    if !hasHy2ServerPorts {
-                        let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard let parsedPort = Int(trimmedPort), (1 ... 65535).contains(parsedPort) else {
-                            alert = Alert(errorMessage: String(localized: "Port must be a number between 1 and 65535."))
-                            return
-                        }
+                }
+            }
+            if lowerType == "vmess" {
+                let trimmedAlterID = vmessAlterIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedAlterID.isEmpty {
+                    guard let parsedAlter = Int(trimmedAlterID), parsedAlter >= 0 else {
+                        alert = Alert(errorMessage: String(localized: "Alter ID must be a non-negative integer."))
+                        return
                     }
                 }
-                if lowerType == "vmess" {
-                    let trimmedAlterID = vmessAlterIDText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedAlterID.isEmpty {
-                        guard let parsedAlter = Int(trimmedAlterID), parsedAlter >= 0 else {
-                            alert = Alert(errorMessage: String(localized: "Alter ID must be a non-negative integer."))
-                            return
-                        }
+            }
+            if lowerType == "hysteria" || lowerType == "hysteria2" {
+                let trimmedUp = upMbps.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedUp.isEmpty {
+                    guard let v = Int(trimmedUp), v > 0 else {
+                        alert = Alert(errorMessage: String(localized: "Up (Mbps) must be a positive integer."))
+                        return
                     }
                 }
-                if lowerType == "hysteria" || lowerType == "hysteria2" {
-                    let trimmedUp = upMbps.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedUp.isEmpty {
-                        guard let v = Int(trimmedUp), v > 0 else {
-                            alert = Alert(errorMessage: String(localized: "Up (Mbps) must be a positive integer."))
-                            return
-                        }
-                    }
-                    let trimmedDown = downMbps.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedDown.isEmpty {
-                        guard let v = Int(trimmedDown), v > 0 else {
-                            alert = Alert(errorMessage: String(localized: "Down (Mbps) must be a positive integer."))
-                            return
-                        }
+                let trimmedDown = downMbps.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedDown.isEmpty {
+                    guard let v = Int(trimmedDown), v > 0 else {
+                        alert = Alert(errorMessage: String(localized: "Down (Mbps) must be a positive integer."))
+                        return
                     }
                 }
-                if lowerType == "hysteria2" {
-                    let trimmedHopInterval = hy2HopInterval.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedHopInterval.isEmpty && !Self.isValidGoDuration(trimmedHopInterval) {
+            }
+            if lowerType == "hysteria2" {
+                let trimmedHopInterval = hy2HopInterval.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedHopInterval.isEmpty {
+                    guard hasHy2ServerPorts else {
+                        alert = Alert(errorMessage: String(localized: "Hop Interval requires Server Ports to be set."))
+                        return
+                    }
+                    guard Self.isValidGoDuration(trimmedHopInterval) else {
                         alert = Alert(errorMessage: String(localized: "Hop Interval must be a positive duration such as 30s or 1m."))
                         return
                     }
                 }
-                if tlsEnabled && realityEnabled && !utlsEnabled {
-                    alert = Alert(errorMessage: String(localized: "Reality requires uTLS to be enabled."))
+                if hy2ObfsType == "salamander" && hy2ObfsPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    alert = Alert(errorMessage: String(localized: "Obfs Password cannot be empty when salamander is enabled."))
                     return
                 }
-                merged = buildMergedDictionary()
             }
+            if transportType == "httpupgrade" && Self.splitCommaList(transportHost).count > 1 {
+                alert = Alert(errorMessage: String(localized: "httpupgrade Host accepts only a single hostname."))
+                return
+            }
+            if tlsEnabled && realityEnabled && !utlsEnabled {
+                alert = Alert(errorMessage: String(localized: "Reality requires uTLS to be enabled."))
+                return
+            }
+            commitSave(buildMergedDictionary())
+        }
 
+        private func commitSave(_ merged: [String: Any]) {
             isSaving = true
             Task {
                 do {
@@ -1658,11 +1859,23 @@
     private struct VisualProxyTypePickerView: View {
         @Environment(\.dismiss) private var dismiss
         @Binding var selectedType: String
+        let originalType: String
         let supportedTypes: [String]
+
+        private var displayTypes: [String] {
+            var list = supportedTypes
+            for candidate in [originalType, selectedType] {
+                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !trimmed.isEmpty && !list.contains(trimmed) {
+                    list.insert(trimmed, at: 0)
+                }
+            }
+            return list
+        }
 
         var body: some View {
             List {
-                ForEach(supportedTypes, id: \.self) { proto in
+                ForEach(displayTypes, id: \.self) { proto in
                     Button {
                         selectedType = proto
                         dismiss()

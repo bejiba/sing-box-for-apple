@@ -205,7 +205,16 @@ public struct VisualOutboundItem: Identifiable, Equatable {
     }
 
     public static func == (lhs: VisualOutboundItem, rhs: VisualOutboundItem) -> Bool {
-        lhs.tag == rhs.tag && lhs.type == rhs.type && lhs.server == rhs.server && lhs.serverPort == rhs.serverPort
+        lhs.tag == rhs.tag
+            && lhs.type == rhs.type
+            && lhs.server == rhs.server
+            && lhs.serverPort == rhs.serverPort
+            && canonicalData(lhs.rawObject) == canonicalData(rhs.rawObject)
+    }
+
+    private static func canonicalData(_ dict: [String: Any]) -> Data? {
+        guard JSONSerialization.isValidJSONObject(dict) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
     }
 }
 

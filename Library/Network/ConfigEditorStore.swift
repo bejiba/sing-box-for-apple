@@ -183,6 +183,11 @@ public final class ConfigEditorStore: ObservableObject {
         }
     }
 
+    public func discardPendingOutboundChanges() {
+        pendingOutboundRenames.removeAll()
+        pendingOutboundRemovals.removeAll()
+    }
+
     // MARK: - Outbounds (Lossless)
 
     public var outbounds: [[String: Any]] {
