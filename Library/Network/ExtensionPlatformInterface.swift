@@ -221,7 +221,9 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     }
 
     private var nwMonitor: NWPathMonitor? = nil
+    private var latestPath: Network.NWPath? = nil
     private let nwMonitorLock = NSLock()
+    private let nwMonitorQueue = DispatchQueue(label: "com.zsheep.box.default-interface-monitor", qos: .utility)
     private var initialPathSemaphore: DispatchSemaphore? = nil
 
     public func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
@@ -236,13 +238,24 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         nwMonitorLock.lock()
         nwMonitor?.cancel()
         nwMonitor = monitor
+        latestPath = nil
         initialPathSemaphore = semaphore
         nwMonitorLock.unlock()
 
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard let self else {
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let self, let monitor else {
                 return
             }
+            self.nwMonitorLock.lock()
+            let isCurrent = (self.nwMonitor === monitor)
+            if isCurrent {
+                self.latestPath = path
+            }
+            self.nwMonitorLock.unlock()
+            guard isCurrent else {
+                return
+            }
+
             self.onUpdateDefaultInterface(listener, path)
             signalLock.lock()
             let shouldSignal = !didSignal
@@ -252,7 +265,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                 semaphore.signal()
             }
         }
-        monitor.start(queue: DispatchQueue.global())
+        monitor.start(queue: nwMonitorQueue)
         _ = semaphore.wait(timeout: .now() + .seconds(5))
 
         nwMonitorLock.lock()
@@ -262,9 +275,53 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         nwMonitorLock.unlock()
     }
 
+    private static func isPhysicalInterface(_ interface: Network.NWInterface) -> Bool {
+        if interface.type == .loopback {
+            return false
+        }
+        let name = interface.name
+        if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") || name.hasPrefix("lo") {
+            return false
+        }
+        return true
+    }
+
+    private static func selectDefaultInterface(from path: Network.NWPath) -> Network.NWInterface? {
+        let physical = path.availableInterfaces.filter(isPhysicalInterface)
+        let candidates = physical.isEmpty ? path.availableInterfaces : physical
+        guard !candidates.isEmpty else {
+            return nil
+        }
+        if path.usesInterfaceType(.wiredEthernet),
+           let wired = candidates.first(where: { $0.type == .wiredEthernet })
+        {
+            return wired
+        }
+        if path.usesInterfaceType(.wifi),
+           let wifi = candidates.first(where: { $0.type == .wifi })
+        {
+            return wifi
+        }
+        if path.usesInterfaceType(.cellular),
+           let cellular = candidates.first(where: { $0.type == .cellular })
+        {
+            return cellular
+        }
+        if let wired = candidates.first(where: { $0.type == .wiredEthernet }) {
+            return wired
+        }
+        if let wifi = candidates.first(where: { $0.type == .wifi }) {
+            return wifi
+        }
+        if let cellular = candidates.first(where: { $0.type == .cellular }) {
+            return cellular
+        }
+        return candidates.first
+    }
+
     private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath) {
         guard path.status != .unsatisfied,
-              let defaultInterface = path.availableInterfaces.first
+              let defaultInterface = Self.selectDefaultInterface(from: path)
         else {
             listener.updateDefaultInterface("", interfaceIndex: -1, isExpensive: false, isConstrained: false)
             return
@@ -277,6 +334,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         let monitor = nwMonitor
         let semaphore = initialPathSemaphore
         nwMonitor = nil
+        latestPath = nil
         initialPathSemaphore = nil
         nwMonitorLock.unlock()
 
@@ -287,16 +345,19 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     public func getInterfaces() throws -> LibboxNetworkInterfaceIteratorProtocol {
         nwMonitorLock.lock()
         let monitor = nwMonitor
+        let cachedPath = latestPath
         nwMonitorLock.unlock()
         guard let nwMonitor = monitor else {
             throw NSError(domain: "NWMonitor not started", code: 0)
         }
-        let path = nwMonitor.currentPath
+        let path = cachedPath ?? nwMonitor.currentPath
         if path.status == .unsatisfied {
             return networkInterfaceArray([])
         }
+        let physical = path.availableInterfaces.filter(Self.isPhysicalInterface)
+        let sourceInterfaces = physical.isEmpty ? path.availableInterfaces : physical
         var interfaces: [LibboxNetworkInterface] = []
-        for it in path.availableInterfaces {
+        for it in sourceInterfaces {
             let interface = LibboxNetworkInterface()
             interface.name = it.name
             interface.index = Int32(it.index)
