@@ -713,6 +713,22 @@
         }
       }
     },
+    "Goroutine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goroutine"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goroutine"
+          }
+        }
+      }
+    },
     "Goroutines": {
       "extractionState": "stale",
       "localizations": {

@@ -223,22 +223,32 @@
             .buttonStyle(.plain)
         }
 
-        // MARK: - Status & Traffic Row
+        // MARK: - Status, Speed & Traffic Row
 
         private var metricsRow: some View {
-            let msg = statusClient.status
-            let memoryText = (isConnected && msg != nil) ? LibboxFormatMemoryBytes(msg!.memory) : "0 B"
-            let proxyDownloadText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.downlinkTotal) : "0 B"
-            let uplinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.uplinkTotal) : "0 B"
-            let downlinkText = (isConnected && msg != nil) ? LibboxFormatBytes(msg!.downlinkTotal) : "0 B"
+            let msg = isConnected ? statusClient.status : nil
+            let hasTraffic = msg?.trafficAvailable ?? false
+            let memoryText = msg.map { LibboxFormatMemoryBytes($0.memory) } ?? "0 B"
+            let goroutinesText = msg.map { "\($0.goroutines)" } ?? "0"
+            let proxyUploadSpeedText = isConnected ? "\(LibboxFormatBytes(connectionsClient.proxyUplinkSpeed))/s" : "0 B/s"
+            let proxyDownloadSpeedText = isConnected ? "\(LibboxFormatBytes(connectionsClient.proxyDownlinkSpeed))/s" : "0 B/s"
+            let uplinkText = (hasTraffic ? msg.map { LibboxFormatBytes($0.uplinkTotal) } : nil) ?? "0 B"
+            let downlinkText = (hasTraffic ? msg.map { LibboxFormatBytes($0.downlinkTotal) } : nil) ?? "0 B"
 
-            return HStack(spacing: 12) {
+            return HStack(spacing: 8) {
                 metricCard(
                     title: String(localized: "Status"),
                     row1Label: String(localized: "Memory"),
                     row1Value: memoryText,
-                    row2Label: String(localized: "Proxy Download"),
-                    row2Value: proxyDownloadText
+                    row2Label: String(localized: "Goroutine"),
+                    row2Value: goroutinesText
+                )
+                metricCard(
+                    title: String(localized: "Traffic"),
+                    row1Label: String(localized: "Uplink"),
+                    row1Value: proxyUploadSpeedText,
+                    row2Label: String(localized: "Downlink"),
+                    row2Value: proxyDownloadSpeedText
                 )
                 metricCard(
                     title: String(localized: "Traffic Total"),
@@ -248,6 +258,7 @@
                     row2Value: downlinkText
                 )
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
 
         private func metricCard(
@@ -257,38 +268,46 @@
             row2Label: String,
             row2Value: String
         ) -> some View {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.primary)
+                    .lineLimit(1)
 
                 VStack(spacing: 6) {
-                    HStack {
+                    HStack(spacing: 4) {
                         Text(row1Label)
-                            .font(.system(size: 14))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Spacer(minLength: 2)
                         Text(row1Value)
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.primary)
                             .monospacedDigit()
                             .lineLimit(1)
+                            .minimumScaleFactor(0.65)
                     }
-                    HStack {
+                    HStack(spacing: 4) {
                         Text(row2Label)
-                            .font(.system(size: 14))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Spacer(minLength: 2)
                         Text(row2Value)
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundColor(.primary)
                             .monospacedDigit()
                             .lineLimit(1)
+                            .minimumScaleFactor(0.65)
                     }
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(cardBackground)

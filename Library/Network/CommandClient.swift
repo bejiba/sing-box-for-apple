@@ -37,6 +37,8 @@ public class CommandClient: ObservableObject {
     @Published public var connectionSort = ConnectionSort.byDate
     @Published public var connections: [LibboxConnection]?
     @Published public var activeConnectionCount: Int = 0
+    @Published public var proxyUplinkSpeed: Int64 = 0
+    @Published public var proxyDownlinkSpeed: Int64 = 0
     @Published public var dnsCacheRecords: [DNSCacheRecord] = []
     public var rawConnections: LibboxConnections?
     private var dnsCacheMap: [String: DNSCacheRecord] = [:]
@@ -81,8 +83,12 @@ public class CommandClient: ObservableObject {
             self.commandClient = nil
         }
         isConnected = false
-        if connectionType == .connections {
+        if connectionType == .status {
+            status = nil
+        } else if connectionType == .connections {
             activeConnectionCount = 0
+            proxyUplinkSpeed = 0
+            proxyDownlinkSpeed = 0
         }
     }
 
@@ -122,22 +128,43 @@ public class CommandClient: ObservableObject {
 
     private struct ConnectionObservationSnapshot {
         let activeNonDNSCount: Int
+        let proxyUplinkSpeed: Int64
+        let proxyDownlinkSpeed: Int64
         let observedDNS: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)]
     }
 
     private func extractObservations(_ message: LibboxConnections) -> ConnectionObservationSnapshot {
         message.filterState(Int32(ConnectionStateFilter.all.rawValue))
         guard let iterator = message.iterator() else {
-            return ConnectionObservationSnapshot(activeNonDNSCount: 0, observedDNS: [])
+            return ConnectionObservationSnapshot(
+                activeNonDNSCount: 0,
+                proxyUplinkSpeed: 0,
+                proxyDownlinkSpeed: 0,
+                observedDNS: []
+            )
         }
         var activeCount = 0
+        var proxyUplink: Int64 = 0
+        var proxyDownlink: Int64 = 0
         var dnsItems: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)] = []
         while iterator.hasNext() {
             guard let conn = iterator.next() else {
                 continue
             }
-            if conn.closedAt == 0 && conn.outboundType != "dns" {
-                activeCount += 1
+            if conn.closedAt == 0 {
+                let outboundType = conn.outboundType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let outboundName = conn.outbound.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if outboundType != "dns" {
+                    activeCount += 1
+                }
+                let isNonProxy = outboundType == "direct"
+                    || outboundType == "block"
+                    || outboundType == "dns"
+                    || (outboundType.isEmpty && (outboundName == "direct" || outboundName == "block" || outboundName == "dns"))
+                if !isNonProxy {
+                    proxyUplink += max(0, conn.uplink)
+                    proxyDownlink += max(0, conn.downlink)
+                }
             }
             let domain = conn.domain.trimmingCharacters(in: .whitespacesAndNewlines)
             if !domain.isEmpty {
@@ -155,7 +182,12 @@ public class CommandClient: ObservableObject {
                 ))
             }
         }
-        return ConnectionObservationSnapshot(activeNonDNSCount: activeCount, observedDNS: dnsItems)
+        return ConnectionObservationSnapshot(
+            activeNonDNSCount: activeCount,
+            proxyUplinkSpeed: proxyUplink,
+            proxyDownlinkSpeed: proxyDownlink,
+            observedDNS: dnsItems
+        )
     }
 
     private static func extractTargetAddress(from destination: String) -> String {
@@ -286,8 +318,12 @@ public class CommandClient: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let commandClient = self?.commandClient else { return }
                 commandClient.isConnected = false
-                if commandClient.connectionType == .connections {
+                if commandClient.connectionType == .status {
+                    commandClient.status = nil
+                } else if commandClient.connectionType == .connections {
                     commandClient.activeConnectionCount = 0
+                    commandClient.proxyUplinkSpeed = 0
+                    commandClient.proxyDownlinkSpeed = 0
                 }
             }
             if let message {
@@ -373,6 +409,8 @@ public class CommandClient: ObservableObject {
                 guard let commandClient = self?.commandClient else { return }
                 commandClient.rawConnections = message
                 commandClient.activeConnectionCount = observations.activeNonDNSCount
+                commandClient.proxyUplinkSpeed = observations.proxyUplinkSpeed
+                commandClient.proxyDownlinkSpeed = observations.proxyDownlinkSpeed
                 commandClient.mergeObservedDNS(observations.observedDNS)
                 commandClient.connections = connections
             }
