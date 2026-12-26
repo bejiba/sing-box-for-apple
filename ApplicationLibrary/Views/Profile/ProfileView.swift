@@ -478,6 +478,7 @@ public struct ProfileView: View {
                 await doReload()
                 environments.profileUpdate.send()
             } catch {
+                await doReload()
                 alert = Alert(error)
             }
         }
@@ -555,7 +556,7 @@ public struct ProfileView: View {
                                 Text(profile.name)
                                 if profile.type == .remote {
                                     Spacer(minLength: 4)
-                                    Text("Last Updated: \(profile.origin.lastUpdated!.myFormat)").font(.caption)
+                                    Text("Last Updated: \(profile.origin.lastUpdated?.myFormat ?? String(localized: "Never"))").font(.caption)
                                 }
                             }
                             HStack {
@@ -633,7 +634,7 @@ public struct ProfileView: View {
 
         private var shareLinkView0: some View {
             QRCodeViewUI(
-                content: LibboxGenerateRemoteProfileImportLink(profile.name, profile.remoteURL!),
+                content: LibboxGenerateRemoteProfileImportLink(profile.name, profile.remoteURL ?? ""),
                 errorCorrection: .low,
                 foregroundColor: foregroundColor,
                 backgroundColor: CGColor(gray: 1.0, alpha: 0.0)

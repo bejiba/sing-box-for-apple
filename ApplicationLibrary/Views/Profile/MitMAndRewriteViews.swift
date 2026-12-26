@@ -102,16 +102,22 @@
 
         private func generateCA() {
             isGenerating = true
+            let currentSettings = settings
+            let profileID = self.profileID
             Task {
                 do {
-                    let generated = try MitMCACertificateGenerator.generate()
-                    var updated = settings
+                    let generated = try await Task.detached(priority: .userInitiated) {
+                        try MitMCACertificateGenerator.generate()
+                    }.value
+                    var updated = currentSettings
                     updated.caCommonName = "sing-box Local CA"
                     updated.caFingerprint = generated.fingerprint
                     updated.caCreatedAt = generated.createdAt
                     updated.caCertPEM = generated.certPEM
                     updated.caKeyPEM = generated.keyPEM
-                    try SurgeStyleStore.shared.saveMitMSettings(updated, for: profileID)
+                    try await Task.detached(priority: .userInitiated) {
+                        try SurgeStyleStore.shared.saveMitMSettings(updated, for: profileID)
+                    }.value
                     await MainActor.run {
                         settings = updated
                         isGenerating = false

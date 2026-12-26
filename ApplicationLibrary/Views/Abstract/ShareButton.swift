@@ -88,9 +88,23 @@ public struct ShareButtonCompat<Label>: View where Label: View {
         }
 
         private func shareItem1(_ item: URL) {
-            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-                windowScene.keyWindow?.rootViewController?.present(UIActivityViewController(activityItems: [item], applicationActivities: nil), animated: true, completion: nil)
+            guard let windowScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }) ?? UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                var presenter = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController ?? windowScene.keyWindow?.rootViewController
+            else {
+                return
             }
+            while let presented = presenter.presentedViewController {
+                presenter = presented
+            }
+            let activityVC = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+            if let popover = activityVC.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+                popover.permittedArrowDirections = []
+            }
+            presenter.present(activityVC, animated: true, completion: nil)
         }
     #endif
 }
@@ -113,15 +127,20 @@ public struct ShareButtonCompat<Label>: View where Label: View {
         }
 
         func updateNSView(_ nsView: NSView, context: Context) {
-            if isPresented {
+            if isPresented, !context.coordinator.isShowing {
                 do {
                     let picker = try NSSharingServicePicker(items: [item()])
                     picker.delegate = context.coordinator
+                    context.coordinator.isShowing = true
                     DispatchQueue.main.async {
                         picker.show(relativeTo: .zero, of: nsView, preferredEdge: .minY)
                     }
                 } catch {
-                    alert = Alert(error)
+                    let capturedError = error
+                    DispatchQueue.main.async {
+                        isPresented = false
+                        alert = Alert(capturedError)
+                    }
                 }
             }
         }
@@ -132,6 +151,7 @@ public struct ShareButtonCompat<Label>: View where Label: View {
 
         class Coordinator: NSObject, NSSharingServicePickerDelegate {
             private let parent: SharingServicePicker
+            var isShowing = false
 
             init(_ parent: SharingServicePicker) {
                 self.parent = parent
@@ -139,6 +159,7 @@ public struct ShareButtonCompat<Label>: View where Label: View {
 
             func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose _: NSSharingService?) {
                 sharingServicePicker.delegate = nil
+                isShowing = false
                 parent.isPresented = false
             }
         }

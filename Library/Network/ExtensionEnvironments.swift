@@ -27,11 +27,13 @@ public class ExtensionEnvironments: ObservableObject {
     public func reload() async {
         if let newProfile = try? await ExtensionProfile.load() {
             if extensionProfile == nil || extensionProfile?.status == .invalid {
+                extensionProfile?.unregister()
                 newProfile.register()
                 extensionProfile = newProfile
                 extensionProfileLoading = false
             }
         } else {
+            extensionProfile?.unregister()
             extensionProfile = nil
             extensionProfileLoading = false
         }
@@ -41,7 +43,7 @@ public class ExtensionEnvironments: ObservableObject {
         guard let profile = extensionProfile else {
             return
         }
-        if profile.status.isConnected, !logClient.isConnected {
+        if profile.status.isConnectedStrict, !logClient.isConnected {
             logClient.connect()
         }
     }

@@ -61,16 +61,11 @@ public struct LogView: View {
                             ForEach(Array(logClient.logList.enumerated()), id: \.offset) { it in
                                 Text(it.element)
                                     .font(logFont)
+                                    .padding(.bottom, 8)
+                                    .id(it.offset)
                                 #if os(tvOS)
                                     .focusable()
                                 #endif
-                                Spacer(minLength: 8)
-                            }
-
-                            .onChangeCompat(of: logClient.logList.count) { newCount in
-                                withAnimation {
-                                    reader.scrollTo(newCount - 1)
-                                }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -80,8 +75,16 @@ public struct LogView: View {
                     .focusEffectDisabled()
                     .focusSection()
                     #endif
+                    .onChangeCompat(of: logClient.logList.count) { newCount in
+                        guard newCount > 0 else { return }
+                        withAnimation {
+                            reader.scrollTo(newCount - 1)
+                        }
+                    }
                     .onAppear {
-                        reader.scrollTo(logClient.logList.count - 1)
+                        let count = logClient.logList.count
+                        guard count > 0 else { return }
+                        reader.scrollTo(count - 1)
                     }
                 }
             }

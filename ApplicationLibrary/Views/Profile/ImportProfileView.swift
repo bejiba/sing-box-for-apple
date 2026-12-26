@@ -98,25 +98,32 @@
                 do {
                     message = try connection.read()
                 } catch {
-                    throw NSError(domain: "read from connection: \(error.localizedDescription)", code: 0)
+                    throw NSError(domain: "ImportProfileView", code: 0, userInfo: [NSLocalizedDescriptionKey: "read from connection: \(error.localizedDescription)"])
+                }
+                guard let messageTypeByte = message.first else {
+                    throw NSError(domain: "ImportProfileView", code: 1, userInfo: [NSLocalizedDescriptionKey: "Received empty message from peer."])
                 }
                 var error: NSError?
-                switch Int64(message[0]) {
+                switch Int64(messageTypeByte) {
                 case LibboxMessageTypeError:
                     let message = LibboxDecodeErrorMessage(message, &error)
                     if let error {
                         throw error
                     }
                     if let message {
-                        throw NSError(domain: "remote error: \(message.message)", code: 0)
+                        throw NSError(domain: "ImportProfileView", code: 2, userInfo: [NSLocalizedDescriptionKey: "remote error: \(message.message)"])
                     }
                 case LibboxMessageTypeProfileList:
                     let decoder = LibboxProfileDecoder()
                     try decoder.decode(message)
-                    let iterator = decoder.iterator()!
+                    guard let iterator = decoder.iterator() else {
+                        throw NSError(domain: "ImportProfileView", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to read profile list."])
+                    }
                     var profiles = [LibboxProfilePreview]()
                     while iterator.hasNext() {
-                        let profile = iterator.next()!
+                        guard let profile = iterator.next() else {
+                            break
+                        }
                         if profile.type == LibboxProfileTypeiCloud {
                             // not supported on tvOS
                             continue
@@ -132,9 +139,12 @@
                     if let error {
                         throw error
                     }
-                    try await importProfile(content!)
+                    guard let content else {
+                        throw NSError(domain: "ImportProfileView", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to decode profile content."])
+                    }
+                    try await importProfile(content)
                 default:
-                    throw NSError(domain: "unknown message type \(message[0])", code: 0)
+                    throw NSError(domain: "ImportProfileView", code: 5, userInfo: [NSLocalizedDescriptionKey: "unknown message type \(messageTypeByte)"])
                 }
             }
         }

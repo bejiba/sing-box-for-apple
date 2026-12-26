@@ -54,6 +54,9 @@
         }
 
         public func activation() throws -> OSSystemExtensionRequest.Result? {
+            if Thread.isMainThread {
+                throw NSError(domain: "SystemExtension", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot block main thread waiting for system extension activation."])
+            }
             let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: FilePath.packageName + ".system", queue: .main)
             request.delegate = self
             OSSystemExtensionManager.shared.submitRequest(request)
@@ -65,6 +68,9 @@
         }
 
         public func deactivation() throws -> OSSystemExtensionRequest.Result? {
+            if Thread.isMainThread {
+                throw NSError(domain: "SystemExtension", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot block main thread waiting for system extension deactivation."])
+            }
             let request = OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: FilePath.packageName + ".system", queue: .main)
             request.delegate = self
             OSSystemExtensionManager.shared.submitRequest(request)
@@ -76,6 +82,9 @@
         }
 
         public func getProperties() throws -> [OSSystemExtensionProperties] {
+            if Thread.isMainThread {
+                throw NSError(domain: "SystemExtension", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot block main thread waiting for system extension properties."])
+            }
             let request = OSSystemExtensionRequest.propertiesRequest(forExtensionWithIdentifier: FilePath.packageName + ".system", queue: .main)
             request.delegate = self
             OSSystemExtensionManager.shared.submitRequest(request)
@@ -83,7 +92,7 @@
             if let error {
                 throw error
             }
-            return properties!
+            return properties ?? []
         }
 
         public static func isInstalled() async -> Bool {

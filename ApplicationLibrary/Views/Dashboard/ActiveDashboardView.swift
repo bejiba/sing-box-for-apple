@@ -57,11 +57,14 @@ public struct ActiveDashboardView: View {
                 )
             #elseif os(tvOS)
                 if ApplicationLibrary.inPreview || profile.status.isConnectedStrict {
-                    content0
-                        .onAppear {
-                            UIScrollView.appearance().isScrollEnabled = false
-                        }
-                        .tabViewStyle(.page(indexDisplayMode: .never))
+                    if #available(tvOS 16.0, *) {
+                        content0
+                            .scrollDisabled(true)
+                            .tabViewStyle(.page(indexDisplayMode: .never))
+                    } else {
+                        content0
+                            .tabViewStyle(.page(indexDisplayMode: .never))
+                    }
                 } else {
                     OverviewView($profileList, $selectedProfileID, $systemProxyAvailable, $systemProxyEnabled)
                 }
@@ -165,7 +168,11 @@ public struct ActiveDashboardView: View {
 
     private nonisolated func doReloadSystemProxy() async {
         do {
-            let status = try LibboxNewStandaloneCommandClient()!.getSystemProxyStatus()
+            guard let client = LibboxNewStandaloneCommandClient(),
+                  let status = try client.getSystemProxyStatus()
+            else {
+                return
+            }
             await MainActor.run {
                 systemProxyAvailable = status.available
                 systemProxyEnabled = status.enabled

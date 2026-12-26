@@ -117,7 +117,11 @@ jobs:
             git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
             pushd /tmp/sing-box-core
             SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
-            if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ] && [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
+            if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
+              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
+                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
+                exit 1
+              fi
               echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
               git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
               git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"

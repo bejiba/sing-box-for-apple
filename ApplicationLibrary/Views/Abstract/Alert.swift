@@ -29,7 +29,7 @@ public extension View {
                 binding.wrappedValue = nil
             }
         })) {
-            binding.wrappedValue!
+            binding.wrappedValue ?? Alert(title: Text("Error"))
         }
     }
 
@@ -41,7 +41,7 @@ public extension View {
                 binding.wrappedValue = nil
             }
         })) {
-            binding.wrappedValue!
+            binding.wrappedValue ?? Alert(title: Text("Error"))
         }
     }
 }

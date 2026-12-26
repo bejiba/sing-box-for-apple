@@ -100,9 +100,14 @@
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
-                        if !ruleSets.isEmpty || editMode == .active {
-                            EditButton()
+                        Button(editMode == .active ? String(localized: "Done") : String(localized: "Edit")) {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                editMode = editMode == .active ? .inactive : .active
+                            }
                         }
+                        .disabled(ruleSets.isEmpty && editMode != .active)
                         Button { isCreating = true } label: { Image(systemName: "plus") }
                             .disabled(isLoading)
                     }
@@ -193,6 +198,7 @@
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .opacity(editMode.isEditing ? 0 : 1)
+                        .animation(nil, value: editMode)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)

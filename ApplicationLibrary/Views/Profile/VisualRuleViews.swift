@@ -111,9 +111,14 @@
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
-                        if !rules.isEmpty || editMode == .active {
-                            EditButton()
+                        Button(editMode == .active ? String(localized: "Done") : String(localized: "Edit")) {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                editMode = editMode == .active ? .inactive : .active
+                            }
                         }
+                        .disabled(rules.isEmpty && editMode != .active)
                         Button {
                             isCreating = true
                         } label: {
@@ -240,6 +245,7 @@
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .opacity(editMode.isEditing ? 0 : 1)
+                        .animation(nil, value: editMode)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)
@@ -885,9 +891,14 @@
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        if !condition.values.isEmpty && !isSingleValueKey {
-                            EditButton()
+                        Button(editMode == .active ? String(localized: "Done") : String(localized: "Edit")) {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                editMode = editMode == .active ? .inactive : .active
+                            }
                         }
+                        .disabled(condition.values.isEmpty || isSingleValueKey)
                     }
                 }
                 .environment(\.editMode, $editMode)

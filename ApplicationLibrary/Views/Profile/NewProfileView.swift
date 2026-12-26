@@ -222,7 +222,15 @@ public struct NewProfileView: View {
             if !FileManager.default.fileExists(atPath: FilePath.iCloudDirectory.path) {
                 try FileManager.default.createDirectory(at: FilePath.iCloudDirectory, withIntermediateDirectories: true)
             }
-            let saveURL = FilePath.iCloudDirectory.appendingPathComponent(remotePath, isDirectory: false)
+            if remotePath.hasPrefix("/") || remotePath.contains("\\") || remotePath.split(separator: "/").contains("..") {
+                throw NSError(domain: "NewProfileView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid iCloud path.")])
+            }
+            let baseURL = FilePath.iCloudDirectory.standardizedFileURL
+            let saveURL = baseURL.appendingPathComponent(remotePath, isDirectory: false).standardizedFileURL
+            let basePrefix = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
+            guard saveURL.path.hasPrefix(basePrefix) else {
+                throw NSError(domain: "NewProfileView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Invalid iCloud path.")])
+            }
             _ = saveURL.startAccessingSecurityScopedResource()
             defer {
                 saveURL.stopAccessingSecurityScopedResource()
@@ -250,7 +258,7 @@ public struct NewProfileView: View {
             try finalJSON.write(to: profileConfig, atomically: true, encoding: .utf8)
             savePath = profileConfig.relativePath
             remoteURL = remotePath
-            lastUpdated = .now
+            lastUpdated = Date()
         }
         let createdProfile = Profile(
             name: profileName,

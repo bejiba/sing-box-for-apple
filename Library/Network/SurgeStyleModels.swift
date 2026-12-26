@@ -488,6 +488,57 @@ private struct AdvancedRootFile: Codable {
     var globalMitM: MitMSettings = MitMSettings()
 }
 
+private enum MitMKeychainStorage {
+    private static let service = "com.zsheep.box.mitm"
+    private static let account = "global-ca-key-pem"
+
+    private static var baseQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    static func loadKeyPEM() -> String? {
+        var query = baseQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func saveKeyPEM(_ keyPEM: String) -> OSStatus {
+        guard let data = keyPEM.data(using: .utf8) else {
+            return errSecParam
+        }
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return errSecSuccess
+        }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = baseQuery
+            for (k, v) in attributes {
+                addQuery[k] = v
+            }
+            return SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        return updateStatus
+    }
+
+    static func deleteKeyPEM() {
+        SecItemDelete(baseQuery as CFDictionary)
+    }
+}
+
 public final class SurgeStyleStore {
     public static let shared = SurgeStyleStore()
 
@@ -515,7 +566,13 @@ public final class SurgeStyleStore {
     // MARK: Persistence
 
     private func loadRootLocked() -> AdvancedRootFile {
-        guard let data = try? Data(contentsOf: fileURL),
+        var loadedData: Data?
+        var coordinatorError: NSError?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: fileURL, options: [], error: &coordinatorError) { url in
+            loadedData = try? Data(contentsOf: url)
+        }
+        guard let data = loadedData ?? (try? Data(contentsOf: fileURL)),
               let root = try? decoder.decode(AdvancedRootFile.self, from: data)
         else {
             return AdvancedRootFile()
@@ -525,8 +582,32 @@ public final class SurgeStyleStore {
 
     private func saveRootLocked(_ root: AdvancedRootFile) throws {
         try FileManager.default.createDirectory(at: FilePath.sharedDirectory, withIntermediateDirectories: true)
-        let data = try encoder.encode(root)
-        try data.write(to: fileURL, options: .atomic)
+        var sanitized = root
+        sanitized.globalMitM.caKeyPEM = nil
+        for key in sanitized.profiles.keys {
+            sanitized.profiles[key]?.mitm.caKeyPEM = nil
+        }
+        let data = try encoder.encode(sanitized)
+        var coordinatorError: NSError?
+        var writeError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordinatorError) { url in
+            do {
+                try data.write(to: url, options: .atomic)
+                var mutableURL = url
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? mutableURL.setResourceValues(values)
+            } catch {
+                writeError = error
+            }
+        }
+        if let writeError {
+            throw writeError
+        }
+        if let coordinatorError {
+            throw coordinatorError
+        }
     }
 
     private func key(for profileID: Int64) -> String {
@@ -538,14 +619,30 @@ public final class SurgeStyleStore {
     public func mitmSettings(for profileID: Int64) -> MitMSettings {
         lock.lock()
         defer { lock.unlock() }
-        let root = loadRootLocked()
+        var root = loadRootLocked()
         var settings = root.profiles[key(for: profileID)]?.mitm ?? MitMSettings()
+        let legacyKey = settings.caKeyPEM ?? root.globalMitM.caKeyPEM
         if !settings.hasCertificate && root.globalMitM.hasCertificate {
             settings.caCommonName = root.globalMitM.caCommonName
             settings.caFingerprint = root.globalMitM.caFingerprint
             settings.caCreatedAt = root.globalMitM.caCreatedAt
             settings.caCertPEM = root.globalMitM.caCertPEM
-            settings.caKeyPEM = root.globalMitM.caKeyPEM
+        }
+        if settings.hasCertificate {
+            if let keychainKey = MitMKeychainStorage.loadKeyPEM(), !keychainKey.isEmpty {
+                settings.caKeyPEM = keychainKey
+            } else if let legacyKey, !legacyKey.isEmpty {
+                if MitMKeychainStorage.saveKeyPEM(legacyKey) == errSecSuccess {
+                    root.globalMitM.caKeyPEM = nil
+                    for k in root.profiles.keys {
+                        root.profiles[k]?.mitm.caKeyPEM = nil
+                    }
+                    try? saveRootLocked(root)
+                }
+                settings.caKeyPEM = legacyKey
+            }
+        } else {
+            settings.caKeyPEM = nil
         }
         return settings
     }
@@ -556,13 +653,33 @@ public final class SurgeStyleStore {
         var root = loadRootLocked()
         let k = key(for: profileID)
         var bundle = root.profiles[k] ?? ProfileAdvancedBundle()
-        bundle.mitm = settings
+        var storedSettings = settings
+
+        if let keyPEM = settings.caKeyPEM, !keyPEM.isEmpty {
+            let status = MitMKeychainStorage.saveKeyPEM(keyPEM)
+            guard status == errSecSuccess else {
+                throw NSError(
+                    domain: "SurgeStyleStore",
+                    code: Int(status),
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to save CA private key to Keychain (OSStatus \(status))."]
+                )
+            }
+            storedSettings.caKeyPEM = nil
+        } else if !settings.hasCertificate && settings.caFingerprint.isEmpty {
+            MitMKeychainStorage.deleteKeyPEM()
+            storedSettings.caKeyPEM = nil
+        }
+
+        bundle.mitm = storedSettings
         root.profiles[k] = bundle
-        root.globalMitM.caCommonName = settings.caCommonName
-        root.globalMitM.caFingerprint = settings.caFingerprint
-        root.globalMitM.caCreatedAt = settings.caCreatedAt
-        root.globalMitM.caCertPEM = settings.caCertPEM
-        root.globalMitM.caKeyPEM = settings.caKeyPEM
+
+        if storedSettings.hasCertificate || (settings.caFingerprint.isEmpty && settings.caCertPEM == nil && settings.caKeyPEM == nil) {
+            root.globalMitM.caCommonName = storedSettings.caCommonName
+            root.globalMitM.caFingerprint = storedSettings.caFingerprint
+            root.globalMitM.caCreatedAt = storedSettings.caCreatedAt
+            root.globalMitM.caCertPEM = storedSettings.caCertPEM
+            root.globalMitM.caKeyPEM = nil
+        }
         try saveRootLocked(root)
     }
 

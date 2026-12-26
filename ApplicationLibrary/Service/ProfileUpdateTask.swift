@@ -8,30 +8,34 @@ public enum ProfileUpdateTask {
     private static var timer: Timer?
 
     public static func configure() async throws {
-        timer?.invalidate()
-        timer = nil
+        await MainActor.run {
+            timer?.invalidate()
+            timer = nil
+        }
         let profiles = try await ProfileManager.listAutoUpdateEnabled()
-        if profiles.isEmpty {
+        guard let minInterval = profiles.map(\.autoUpdateIntervalOrDefault).min() else {
             return
         }
-        var updateInterval = profiles.map { it in
-            it.autoUpdateIntervalOrDefault
-        }.min()!
-        if updateInterval < minUpdateInterval {
-            updateInterval = minUpdateInterval
-        }
-        timer = Timer(fire: calculateEarliestBeginDate(profiles), interval: updateInterval, repeats: true) { _ in
-            Task {
-                await getAndupdateProfiles()
+        let updateInterval = max(minInterval, minUpdateInterval)
+        let fireDate = calculateEarliestBeginDate(profiles)
+        await MainActor.run {
+            let newTimer = Timer(fire: fireDate, interval: updateInterval, repeats: true) { _ in
+                Task {
+                    await getAndupdateProfiles()
+                }
             }
+            RunLoop.main.add(newTimer, forMode: .common)
+            timer = newTimer
         }
     }
 
     static func calculateEarliestBeginDate(_ profiles: [Profile]) -> Date {
-        let nowTime = Date.now
-        var earliestBeginDate = profiles.map { it in
-            it.lastUpdated!.addingTimeInterval(it.autoUpdateIntervalOrDefault)
-        }.min()!
+        let nowTime = Date()
+        guard var earliestBeginDate = profiles.map({ it in
+            (it.lastUpdated ?? .distantPast).addingTimeInterval(it.autoUpdateIntervalOrDefault)
+        }).min() else {
+            return nowTime
+        }
         if earliestBeginDate <= nowTime {
             earliestBeginDate = nowTime
         }
@@ -50,7 +54,9 @@ public enum ProfileUpdateTask {
     static func updateProfiles(_ profiles: [Profile]) async -> Bool {
         var success = true
         for profile in profiles {
-            if profile.lastUpdated! > Date(timeIntervalSinceNow: -profile.autoUpdateIntervalOrDefault) {
+            if let lastUpdated = profile.lastUpdated,
+               lastUpdated > Date(timeIntervalSinceNow: -profile.autoUpdateIntervalOrDefault)
+            {
                 continue
             }
             do {

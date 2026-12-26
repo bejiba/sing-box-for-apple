@@ -104,9 +104,14 @@
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
-                        if !proxies.isEmpty || editMode == .active {
-                            EditButton()
+                        Button(editMode == .active ? String(localized: "Done") : String(localized: "Edit")) {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                editMode = editMode == .active ? .inactive : .active
+                            }
                         }
+                        .disabled(proxies.isEmpty && editMode != .active)
                         Button {
                             isImporting = true
                         } label: {
@@ -204,6 +209,7 @@
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .opacity(editMode.isEditing ? 0 : 1)
+                        .animation(nil, value: editMode)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)
@@ -426,11 +432,19 @@
                             let tag = (node["tag"] as? String) ?? "-"
                             let type = (node["type"] as? String) ?? "-"
                             let server = (node["server"] as? String) ?? ""
-                            let port = (node["server_port"] as? Int) ?? 0
+                            let endpointText: String = {
+                                if let port = node["server_port"] as? Int, port > 0 {
+                                    return "\(server):\(port)"
+                                }
+                                if let ports = node["server_ports"] as? [String], !ports.isEmpty {
+                                    return "\(server):\(ports.joined(separator: ","))"
+                                }
+                                return server
+                            }()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(tag)
                                     .font(.subheadline.weight(.medium))
-                                Text("\(type) · \(server):\(port)")
+                                Text("\(type) · \(endpointText)")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }

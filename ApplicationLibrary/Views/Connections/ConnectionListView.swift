@@ -4,15 +4,19 @@ import SwiftUI
 
 @MainActor
 public struct ConnectionListView: View {
+    private let initialStateFilter: ConnectionStateFilter?
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLoading = true
-    @StateObject private var commandClient = CommandClient(.connections)
+    @StateObject private var commandClient: CommandClient
     @State private var connections: [Connection] = []
     @State private var selection: ConnectionListPage = .active
     @State private var searchText = ""
     @State private var alert: Alert?
 
-    public init() {}
+    public init(initialStateFilter: ConnectionStateFilter? = nil) {
+        self.initialStateFilter = initialStateFilter
+        _commandClient = StateObject(wrappedValue: CommandClient(.connections, initialStateFilter: initialStateFilter))
+    }
     public var body: some View {
         VStack {
             if isLoading {
@@ -25,7 +29,7 @@ public struct ConnectionListView: View {
                         LazyVGrid(columns: [GridItem(.flexible())], alignment: .leading) {
                             ForEach(connections.filter { it in
                                 searchText == "" || it.performSearch(searchText)
-                            }, id: \.hashValue) { it in
+                            }, id: \.id) { it in
                                 ConnectionView(it)
                             }
                         }
@@ -51,7 +55,10 @@ public struct ConnectionListView: View {
 
                     Button("Close All Connections", role: .destructive) {
                         do {
-                            try LibboxNewStandaloneCommandClient()!.closeConnections()
+                            guard let client = LibboxNewStandaloneCommandClient() else {
+                                return
+                            }
+                            try client.closeConnections()
                         } catch {
                             alert = Alert(error)
                         }
@@ -78,8 +85,10 @@ public struct ConnectionListView: View {
         }
         .onChangeCompat(of: commandClient.connectionStateFilter) { it in
             commandClient.filterConnectionsNow()
-            Task {
-                await SharedPreferences.connectionStateFilter.set(it.rawValue)
+            if initialStateFilter == nil {
+                Task {
+                    await SharedPreferences.connectionStateFilter.set(it.rawValue)
+                }
             }
         }
         .onChangeCompat(of: commandClient.connectionSort) { it in
@@ -150,7 +159,7 @@ public struct ConnectionListView: View {
                 rule: goConnection.rule,
                 outbound: goConnection.outbound,
                 outboundType: goConnection.outboundType,
-                chain: goConnection.chain()!.toArray()
+                chain: goConnection.chain()?.toArray() ?? []
             ))
         }
         return connections

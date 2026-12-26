@@ -5248,6 +5248,106 @@
           }
         }
       }
+    },
+    "Flush System DNS Cache": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新系统 DNS 缓存"
+          }
+        }
+      }
+    },
+    "Reload Core & Clear All": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重载内核并清空全部缓存"
+          }
+        }
+      }
+    },
+    "Flushing system DNS refreshes Apple tunnel DNS immediately. Reloading the core clears sing-box internal DNS cache and resets tracked entries.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新系统 DNS 会立即重置系统隧道 DNS 缓存；重载内核将同时清空 sing-box 内核 DNS 缓存与已记录域名。"
+          }
+        }
+      }
+    },
+    "No DNS cache records yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无 DNS 解析缓存记录。"
+          }
+        }
+      }
+    },
+    "Copy Domain": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制域名"
+          }
+        }
+      }
+    },
+    "Copy IP": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 IP"
+          }
+        }
+      }
+    },
+    "Observed DNS Resolutions (%d)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已记录域名解析（%d）"
+          }
+        }
+      }
+    },
+    "Search domain or IP": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索域名或 IP"
+          }
+        }
+      }
+    },
+    "System DNS cache flushed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已刷新系统 DNS 缓存。"
+          }
+        }
+      }
+    },
+    "Core reloaded and DNS cache cleared.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重载内核并清空 DNS 缓存。"
+          }
+        }
+      }
     }
   },
   "version": "1.10.4"

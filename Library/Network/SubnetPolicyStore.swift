@@ -24,10 +24,16 @@ public final class SubnetPolicyStore {
 
     private func readAllLocked() -> [String: [SubnetGroupConfig]] {
         let url = fileURL
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return [:]
+        var loadedData: Data?
+        var coordinatorError: NSError?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinatorError) { coordinatedURL in
+            guard FileManager.default.fileExists(atPath: coordinatedURL.path) else {
+                return
+            }
+            loadedData = try? Data(contentsOf: coordinatedURL)
         }
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = loadedData ?? (try? Data(contentsOf: url)) else {
             return [:]
         }
         return (try? decoder.decode([String: [SubnetGroupConfig]].self, from: data)) ?? [:]
@@ -40,7 +46,22 @@ public final class SubnetPolicyStore {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         let data = try encoder.encode(payload)
-        try data.write(to: url, options: .atomic)
+        var coordinatorError: NSError?
+        var writeError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinatorError) { coordinatedURL in
+            do {
+                try data.write(to: coordinatedURL, options: .atomic)
+            } catch {
+                writeError = error
+            }
+        }
+        if let writeError {
+            throw writeError
+        }
+        if let coordinatorError {
+            throw coordinatorError
+        }
     }
 
     public func groups(for profileID: Int64) -> [SubnetGroupConfig] {

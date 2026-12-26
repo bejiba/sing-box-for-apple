@@ -13,6 +13,7 @@ public struct EditProfileView: View {
     @State private var alert: Alert?
     @State private var shareLinkPresented = false
     @State private var shareLinkText: String?
+    @State private var showDeleteConfirmation = false
 
     public init() {}
     public var body: some View {
@@ -51,7 +52,7 @@ public struct EditProfileView: View {
             }
             if profile.type == .remote {
                 Section("Status") {
-                    FormTextItem("Last Updated", profile.lastUpdated!.myFormat)
+                    FormTextItem("Last Updated", profile.lastUpdated?.myFormat ?? String(localized: "Never"))
                 }
             }
             Section {
@@ -73,20 +74,24 @@ public struct EditProfileView: View {
                 #endif
                 if profile.type != .remote {
                     #if os(iOS) || os(macOS)
-                        FormNavigationLink {
-                            EditProfileContentView(EditProfileContentView.Context(profileID: profile.id!, readOnly: false))
-                        } label: {
-                            Label("Edit Content", systemImage: "pencil")
-                                .foregroundColor(.accentColor)
+                        if let profileID = profile.id {
+                            FormNavigationLink {
+                                EditProfileContentView(EditProfileContentView.Context(profileID: profileID, readOnly: false))
+                            } label: {
+                                Label("Edit Content", systemImage: "pencil")
+                                    .foregroundColor(.accentColor)
+                            }
                         }
                     #endif
                 } else {
                     #if os(iOS) || os(macOS)
-                        FormNavigationLink {
-                            EditProfileContentView(EditProfileContentView.Context(profileID: profile.id!, readOnly: true))
-                        } label: {
-                            Label("View Content", systemImage: "doc.fill")
-                                .foregroundColor(.accentColor)
+                        if let profileID = profile.id {
+                            FormNavigationLink {
+                                EditProfileContentView(EditProfileContentView.Context(profileID: profileID, readOnly: true))
+                            } label: {
+                                Label("View Content", systemImage: "doc.fill")
+                                    .foregroundColor(.accentColor)
+                            }
                         }
                     #endif
                     FormButton {
@@ -101,9 +106,7 @@ public struct EditProfileView: View {
                     .disabled(isLoading)
                 }
                 FormButton(role: .destructive) {
-                    Task {
-                        await deleteProfile()
-                    }
+                    showDeleteConfirmation = true
                 } label: {
                     Label("Delete", systemImage: "trash.fill")
                 }
@@ -159,6 +162,20 @@ public struct EditProfileView: View {
                 }
             }
         #endif
+            .confirmationDialog(
+                String(localized: "Delete Profile"),
+                isPresented: $showDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "Delete"), role: .destructive) {
+                    Task {
+                        await deleteProfile()
+                    }
+                }
+                Button(String(localized: "Cancel"), role: .cancel) {}
+            } message: {
+                Text(String(format: NSLocalizedString("Are you sure you want to delete \"%@\"?", comment: ""), profile.name))
+            }
             .alertBinding($alert)
             .navigationTitle("Edit Profile")
     }

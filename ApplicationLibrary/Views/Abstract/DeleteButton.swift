@@ -16,22 +16,26 @@ public struct DeleteButton<Label>: View where Label: View {
 
     public var body: some View {
         Button(role: .destructive) {
-            isLoading = true
             if let timer {
                 timer.invalidate()
+                self.timer = nil
             }
             if !performDelete {
                 performDelete = true
                 timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
-                    timer = nil
-                    performDelete = false
+                    DispatchQueue.main.async {
+                        self.timer = nil
+                        self.performDelete = false
+                    }
                 }
-                isLoading = true
             } else {
+                isLoading = true
                 Task {
                     await action()
-                    isLoading = false
-                    performDelete = false
+                    await MainActor.run {
+                        isLoading = false
+                        performDelete = false
+                    }
                 }
             }
         } label: {
@@ -42,5 +46,9 @@ public struct DeleteButton<Label>: View where Label: View {
             }
         }
         .disabled(isLoading)
+        .onDisappear {
+            timer?.invalidate()
+            timer = nil
+        }
     }
 }

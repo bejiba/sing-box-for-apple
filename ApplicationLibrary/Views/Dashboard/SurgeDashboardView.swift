@@ -18,12 +18,12 @@
 
         @StateObject private var statusClient = CommandClient(.status)
         @StateObject private var clashModeClient = CommandClient(.clashMode)
+        @StateObject private var connectionsClient = CommandClient(.connections, initialStateFilter: .active)
 
         @State private var activeModeKey: String = "rule"
         @State private var rulesCount: Int = 0
         @State private var mitmSettings = MitMSettings()
         @State private var showProfileSwitcher = false
-        @State private var showDNSInfoAlert = false
         @State private var reasserting = false
         @State private var alert: Alert?
 
@@ -91,30 +91,6 @@
                 }
                 .environmentObject(environments)
             }
-            .alert(isPresented: $showDNSInfoAlert) {
-                if isConnected {
-                    Alert(
-                        title: Text("DNS Cache"),
-                        message: Text("Stock sing-box v1.10.0 does not expose DNS cache inspection via IPC. Reload the active profile to flush cached DNS entries?"),
-                        primaryButton: .default(Text("Reload")) {
-                            Task {
-                                do {
-                                    try LibboxNewStandaloneCommandClient()?.serviceReload()
-                                } catch {
-                                    alert = Alert(error)
-                                }
-                            }
-                        },
-                        secondaryButton: .cancel(Text("Cancel"))
-                    )
-                } else {
-                    Alert(
-                        title: Text("DNS Cache"),
-                        message: Text("VPN is not connected."),
-                        dismissButton: .default(Text("OK"))
-                    )
-                }
-            }
             .alertBinding($alert)
             .onAppear {
                 loadProfileMetadata()
@@ -123,6 +99,7 @@
             .onDisappear {
                 statusClient.disconnect()
                 clashModeClient.disconnect()
+                connectionsClient.disconnect()
             }
             .onChangeCompat(of: scenePhase) { newValue in
                 if newValue == .active {
@@ -131,15 +108,19 @@
                 } else {
                     statusClient.disconnect()
                     clashModeClient.disconnect()
+                    connectionsClient.disconnect()
                 }
             }
             .onChangeCompat(of: profile.status) { newStatus in
                 if newStatus.isConnectedStrict {
                     statusClient.connect()
                     clashModeClient.connect()
+                    connectionsClient.connect()
                 } else if !newStatus.isConnected {
                     statusClient.disconnect()
                     clashModeClient.disconnect()
+                    connectionsClient.disconnect()
+                    connectionsClient.clearObservedDNSCache()
                 }
             }
             .onChangeCompat(of: selectedProfileID) { _ in
@@ -260,7 +241,7 @@
                     row2Value: proxyDownloadText
                 )
                 metricCard(
-                    title: String(localized: "Traffic"),
+                    title: String(localized: "Traffic Total"),
                     row1Label: String(localized: "Uplink"),
                     row1Value: uplinkText,
                     row2Label: String(localized: "Downlink"),
@@ -321,10 +302,17 @@
         // MARK: - 3-Column Quick Stats Bar
 
         private var quickStatsCard: some View {
-            let activeCount = (isConnected && statusClient.status != nil) ? Int(statusClient.status!.connectionsOut) : 0
+            let activeCount: Int = {
+                guard isConnected else { return 0 }
+                if connectionsClient.connections != nil {
+                    return connectionsClient.activeConnectionCount
+                }
+                return Int(statusClient.status?.connectionsOut ?? 0)
+            }()
+            let dnsCount = isConnected ? connectionsClient.dnsCacheRecords.count : 0
             return HStack(spacing: 0) {
                 NavigationLink {
-                    ConnectionListView()
+                    ConnectionListView(initialStateFilter: .active)
                 } label: {
                     quickStatCell(icon: "antenna.radiowaves.left.and.right", value: "\(activeCount)", label: String(localized: "Active Connections"))
                 }
@@ -343,10 +331,10 @@
                 Divider()
                     .frame(height: 44)
 
-                Button {
-                    showDNSInfoAlert = true
+                NavigationLink {
+                    DNSCacheView(connectionsClient: connectionsClient, isConnected: isConnected)
                 } label: {
-                    quickStatCell(icon: "globe", value: "0", label: String(localized: "DNS Cache"))
+                    quickStatCell(icon: "globe", value: "\(dnsCount)", label: String(localized: "DNS Cache"))
                 }
                 .buttonStyle(.plain)
             }
@@ -511,6 +499,7 @@
             if profile.status.isConnectedStrict {
                 statusClient.connect()
                 clashModeClient.connect()
+                connectionsClient.connect()
             }
         }
 
@@ -588,6 +577,171 @@
                         rulesCount = summary.rulesCount
                     }
                 }
+            }
+        }
+    }
+
+    // MARK: - DNS Cache View
+
+    @MainActor
+    private struct DNSCacheView: View {
+        @EnvironmentObject private var profile: ExtensionProfile
+        @ObservedObject var connectionsClient: CommandClient
+        let isConnected: Bool
+
+        @State private var searchText = ""
+        @State private var isFlushing = false
+        @State private var statusBanner: String?
+        @State private var alert: Alert?
+
+        private var filteredRecords: [DNSCacheRecord] {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !trimmed.isEmpty else {
+                return connectionsClient.dnsCacheRecords
+            }
+            return connectionsClient.dnsCacheRecords.filter { record in
+                record.domain.lowercased().contains(trimmed)
+                    || record.targets.contains(where: { $0.lowercased().contains(trimmed) })
+                    || record.outbound.lowercased().contains(trimmed)
+                    || record.rule.lowercased().contains(trimmed)
+            }
+        }
+
+        var body: some View {
+            Form {
+                Section {
+                    Button {
+                        Task {
+                            await flushSystemDNS()
+                        }
+                    } label: {
+                        HStack {
+                            Label("Flush System DNS Cache", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if isFlushing {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(!isConnected || isFlushing)
+
+                    Button(role: .destructive) {
+                        Task {
+                            await reloadCoreDNS()
+                        }
+                    } label: {
+                        Label("Reload Core & Clear All", systemImage: "trash")
+                    }
+                    .disabled(!isConnected || isFlushing)
+
+                    if let statusBanner {
+                        Text(statusBanner)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("Actions")
+                } footer: {
+                    Text("Flushing system DNS refreshes Apple tunnel DNS immediately. Reloading the core clears sing-box internal DNS cache and resets tracked entries.")
+                }
+
+                Section {
+                    if !isConnected {
+                        Text("VPN is not connected.")
+                            .foregroundColor(.secondary)
+                    } else if filteredRecords.isEmpty {
+                        Text("No DNS cache records yet.")
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(filteredRecords) { record in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(record.domain)
+                                        .font(.system(.subheadline, design: .monospaced).weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(2)
+                                    Spacer()
+                                    Text("\(record.queryCount)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color(uiColor: .tertiarySystemFill))
+                                        .cornerRadius(4)
+                                }
+
+                                if !record.targets.isEmpty {
+                                    Text(record.targets.joined(separator: ", "))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.accentColor)
+                                        .lineLimit(2)
+                                }
+
+                                HStack {
+                                    if !record.outbound.isEmpty {
+                                        Text(record.outbound)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    if !record.rule.isEmpty {
+                                        Text("· \(record.rule)")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(record.lastSeen, style: .time)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = record.domain
+                                } label: {
+                                    Label("Copy Domain", systemImage: "doc.on.doc")
+                                }
+                                if !record.targets.isEmpty {
+                                    Button {
+                                        UIPasteboard.general.string = record.targets.joined(separator: "\n")
+                                    } label: {
+                                        Label("Copy IP", systemImage: "number")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text(String(format: NSLocalizedString("Observed DNS Resolutions (%d)", comment: ""), filteredRecords.count))
+                }
+            }
+            .searchable(text: $searchText, prompt: Text("Search domain or IP"))
+            .navigationTitle("DNS Cache")
+            .navigationBarTitleDisplayMode(.inline)
+            .alertBinding($alert)
+        }
+
+        private func flushSystemDNS() async {
+            isFlushing = true
+            defer { isFlushing = false }
+            do {
+                try await profile.flushDNSCache()
+                statusBanner = String(localized: "System DNS cache flushed.")
+            } catch {
+                alert = Alert(error)
+            }
+        }
+
+        private func reloadCoreDNS() async {
+            isFlushing = true
+            defer { isFlushing = false }
+            do {
+                try LibboxNewStandaloneCommandClient()?.serviceReload()
+                connectionsClient.clearObservedDNSCache()
+                statusBanner = String(localized: "Core reloaded and DNS cache cleared.")
+            } catch {
+                alert = Alert(error)
             }
         }
     }

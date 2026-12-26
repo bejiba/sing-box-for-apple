@@ -4,11 +4,11 @@ import NetworkExtension
 
 open class ExtensionProvider: NEPacketTunnelProvider {
     public var username: String? = nil
-    private var commandServer: LibboxCommandServer!
-    private var boxService: LibboxBoxService!
+    private var commandServer: LibboxCommandServer?
+    private var boxService: LibboxBoxService?
     private var systemProxyAvailable = false
     private var systemProxyEnabled = false
-    private var platformInterface: ExtensionPlatformInterface!
+    private var platformInterface: ExtensionPlatformInterface?
     private var subnetCoordinator: SubnetPolicyCoordinator?
     private var activeProfileID: Int64?
 
@@ -36,6 +36,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         LibboxRedirectStderr(FilePath.cacheDirectory.appendingPathComponent("stderr.log").relativePath, &error)
         if let error {
             writeFatalError("(packet-tunnel) redirect stderr error: \(error.localizedDescription)")
+            return
         }
 
         await LibboxSetMemoryLimit(!SharedPreferences.ignoreMemoryLimit.get())
@@ -43,9 +44,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         if platformInterface == nil {
             platformInterface = ExtensionPlatformInterface(self)
         }
-        commandServer = await LibboxNewCommandServer(platformInterface, Int32(SharedPreferences.maxLogLines.get()))
+        let configuredLogLines = await SharedPreferences.maxLogLines.get()
+        let cappedLogLines = max(1, min(configuredLogLines, 500))
+        guard let server = LibboxNewCommandServer(platformInterface, Int32(cappedLogLines)) else {
+            writeFatalError("(packet-tunnel): failed to create command server")
+            return
+        }
+        commandServer = server
         do {
-            try commandServer.start()
+            try server.start()
         } catch {
             writeFatalError("(packet-tunnel): log server start error: \(error.localizedDescription)")
             return
@@ -108,11 +115,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         guard let service else {
             return
         }
-        commandServer.setService(service)
+        commandServer?.setService(service)
         do {
             try service.start()
         } catch {
-            commandServer.setService(nil)
+            commandServer?.setService(nil)
             writeFatalError("(packet-tunnel) error: start service: \(error.localizedDescription)")
             return
         }
@@ -143,7 +150,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 writeMessage("(packet-tunnel) error: stop service: \(error.localizedDescription)")
             }
             boxService = nil
-            commandServer.setService(nil)
+            commandServer?.setService(nil)
         }
         if let platformInterface {
             platformInterface.reset()
@@ -157,7 +164,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             reasserting = false
         }
         stopService()
-        commandServer.resetLog()
+        commandServer?.resetLog()
         await startService()
     }
 
@@ -175,30 +182,38 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         }
         #if os(macOS)
             if reason == .userInitiated {
-                await SharedPreferences.startedByUser.set(reason == .userInitiated)
+                await SharedPreferences.startedByUser.set(false)
             }
         #endif
     }
 
+    public static let flushDNSCacheMessage = "flush_dns_cache"
+
     override open func handleAppMessage(_ messageData: Data) async -> Data? {
-        if let command = String(data: messageData, encoding: .utf8),
-           command == SubnetConfigPreprocessor.reloadMessage {
-            guard let coordinator = subnetCoordinator else {
-                if let activeProfileID {
-                    let newCoordinator = SubnetPolicyCoordinator(
-                        profileID: activeProfileID,
-                        logger: { [weak self] message in
-                            self?.writeMessage(message)
-                        }
-                    )
-                    subnetCoordinator = newCoordinator
-                    newCoordinator.start()
-                    return "reloaded".data(using: .utf8)
+        if let command = String(data: messageData, encoding: .utf8) {
+            if command == SubnetConfigPreprocessor.reloadMessage {
+                guard let coordinator = subnetCoordinator else {
+                    if let activeProfileID {
+                        let newCoordinator = SubnetPolicyCoordinator(
+                            profileID: activeProfileID,
+                            logger: { [weak self] message in
+                                self?.writeMessage(message)
+                            }
+                        )
+                        subnetCoordinator = newCoordinator
+                        newCoordinator.start()
+                        return "reloaded".data(using: .utf8)
+                    }
+                    return "inactive".data(using: .utf8)
                 }
-                return "inactive".data(using: .utf8)
+                let status = await coordinator.reloadAndApply()
+                return status.data(using: .utf8)
             }
-            let status = await coordinator.reloadAndApply()
-            return status.data(using: .utf8)
+            if command == Self.flushDNSCacheMessage {
+                await platformInterface?.clearDNSCacheAsync()
+                writeMessage("(packet-tunnel) system DNS cache flushed")
+                return "flushed".data(using: .utf8)
+            }
         }
         return messageData
     }

@@ -16,23 +16,29 @@ public class ExtensionProfile: ObservableObject {
         status = manager.connection.status
     }
 
+    deinit {
+        unregister()
+    }
+
     public func register() {
+        unregister()
         observer = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.NEVPNStatusDidChange,
             object: manager.connection,
             queue: .main
         ) { [weak self] notification in
-            guard let self else {
+            guard let self, let updatedConnection = notification.object as? NEVPNConnection else {
                 return
             }
-            self.connection = notification.object as! NEVPNConnection
-            self.status = self.connection.status
+            self.connection = updatedConnection
+            self.status = updatedConnection.status
         }
     }
 
-    private func unregister() {
+    public func unregister() {
         if let observer {
             NotificationCenter.default.removeObserver(observer)
+            self.observer = nil
         }
     }
 
@@ -137,7 +143,7 @@ public class ExtensionProfile: ObservableObject {
             try await manager.saveToPreferences()
         }
         do {
-            try LibboxNewStandaloneCommandClient()!.serviceClose()
+            try LibboxNewStandaloneCommandClient()?.serviceClose()
         } catch {}
         manager.connection.stopVPNTunnel()
     }
@@ -174,6 +180,15 @@ public class ExtensionProfile: ObservableObject {
         }
     }
 
+    public func flushDNSCache() async throws {
+        guard status.isConnectedStrict,
+              let data = ExtensionProvider.flushDNSCacheMessage.data(using: .utf8)
+        else {
+            return
+        }
+        _ = try await sendProviderMessage(data)
+    }
+
     public func restart() async throws {
         try await stop()
         try await Task.sleep(nanoseconds: 600 * NSEC_PER_MSEC)
@@ -185,7 +200,13 @@ public class ExtensionProfile: ObservableObject {
         if managers.isEmpty {
             return nil
         }
-        let profile = ExtensionProfile(managers[0])
+        let expectedBundleID = Variant.useSystemExtension
+            ? "\(FilePath.packageName).system"
+            : "\(FilePath.packageName).extension"
+        let matched = managers.first { manager in
+            (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == expectedBundleID
+        }
+        let profile = ExtensionProfile(matched ?? managers[0])
         return profile
     }
 

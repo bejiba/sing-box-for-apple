@@ -1,6 +1,16 @@
 import Foundation
 import Libbox
 
+public struct DNSCacheRecord: Identifiable, Hashable {
+    public var id: String { domain }
+    public let domain: String
+    public let targets: [String]
+    public let outbound: String
+    public let rule: String
+    public let queryCount: Int
+    public let lastSeen: Date
+}
+
 public class CommandClient: ObservableObject {
     public enum ConnectionType {
         case status
@@ -12,6 +22,7 @@ public class CommandClient: ObservableObject {
 
     private let connectionType: ConnectionType
     private let logMaxLines: Int
+    private let initialStateFilter: ConnectionStateFilter?
     private var commandClient: LibboxCommandClient?
     private var connectTask: Task<Void, Error>?
 
@@ -25,15 +36,27 @@ public class CommandClient: ObservableObject {
     @Published public var connectionStateFilter = ConnectionStateFilter.all
     @Published public var connectionSort = ConnectionSort.byDate
     @Published public var connections: [LibboxConnection]?
+    @Published public var activeConnectionCount: Int = 0
+    @Published public var dnsCacheRecords: [DNSCacheRecord] = []
     public var rawConnections: LibboxConnections?
+    private var dnsCacheMap: [String: DNSCacheRecord] = [:]
+    private let maxDNSCacheEntries = 500
 
-    public init(_ connectionType: ConnectionType, logMaxLines: Int = 300) {
+    public init(
+        _ connectionType: ConnectionType,
+        logMaxLines: Int = 300,
+        initialStateFilter: ConnectionStateFilter? = nil
+    ) {
         self.connectionType = connectionType
         self.logMaxLines = logMaxLines
+        self.initialStateFilter = initialStateFilter
         logList = []
         clashModeList = []
         clashMode = ""
         isConnected = false
+        if let initialStateFilter {
+            connectionStateFilter = initialStateFilter
+        }
     }
 
     public func connect() {
@@ -57,6 +80,15 @@ public class CommandClient: ObservableObject {
             try? commandClient.disconnect()
             self.commandClient = nil
         }
+        isConnected = false
+        if connectionType == .connections {
+            activeConnectionCount = 0
+        }
+    }
+
+    public func clearObservedDNSCache() {
+        dnsCacheMap.removeAll()
+        dnsCacheRecords = []
     }
 
     public func filterConnectionsNow() {
@@ -76,16 +108,120 @@ public class CommandClient: ObservableObject {
         case .byTrafficTotal:
             message.sortByTrafficTotal()
         }
-        let connectionIterator = message.iterator()!
+        guard let connectionIterator = message.iterator() else {
+            return []
+        }
         var connections: [LibboxConnection] = []
         while connectionIterator.hasNext() {
-            connections.append(connectionIterator.next()!)
+            if let connection = connectionIterator.next() {
+                connections.append(connection)
+            }
         }
         return connections
     }
 
+    private struct ConnectionObservationSnapshot {
+        let activeNonDNSCount: Int
+        let observedDNS: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)]
+    }
+
+    private func extractObservations(_ message: LibboxConnections) -> ConnectionObservationSnapshot {
+        message.filterState(Int32(ConnectionStateFilter.all.rawValue))
+        guard let iterator = message.iterator() else {
+            return ConnectionObservationSnapshot(activeNonDNSCount: 0, observedDNS: [])
+        }
+        var activeCount = 0
+        var dnsItems: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)] = []
+        while iterator.hasNext() {
+            guard let conn = iterator.next() else {
+                continue
+            }
+            if conn.closedAt == 0 && conn.outboundType != "dns" {
+                activeCount += 1
+            }
+            let domain = conn.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !domain.isEmpty {
+                let target = Self.extractTargetAddress(from: conn.destination)
+                let outbound = conn.outbound.isEmpty ? conn.outboundType : conn.outbound
+                let createdAt = conn.createdAt > 0
+                    ? Date(timeIntervalSince1970: Double(conn.createdAt) / 1000)
+                    : Date()
+                dnsItems.append((
+                    domain: domain,
+                    target: target,
+                    outbound: outbound,
+                    rule: conn.rule,
+                    timestamp: createdAt
+                ))
+            }
+        }
+        return ConnectionObservationSnapshot(activeNonDNSCount: activeCount, observedDNS: dnsItems)
+    }
+
+    private static func extractTargetAddress(from destination: String) -> String {
+        let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("["), let closeIdx = trimmed.firstIndex(of: "]") {
+            return String(trimmed[trimmed.index(after: trimmed.startIndex) ..< closeIdx])
+        }
+        if let lastColon = trimmed.lastIndex(of: ":") {
+            let suffix = trimmed[trimmed.index(after: lastColon)...]
+            if suffix.allSatisfy(\.isNumber) {
+                return String(trimmed[..<lastColon])
+            }
+        }
+        return trimmed
+    }
+
+    private func mergeObservedDNS(_ items: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)]) {
+        guard !items.isEmpty else { return }
+        for item in items {
+            let key = item.domain.lowercased()
+            if let existing = dnsCacheMap[key] {
+                var targets = existing.targets
+                if !item.target.isEmpty && !targets.contains(item.target) {
+                    targets.insert(item.target, at: 0)
+                    if targets.count > 6 {
+                        targets = Array(targets.prefix(6))
+                    }
+                }
+                let latestDate = max(existing.lastSeen, item.timestamp)
+                let isNewObservation = item.timestamp > existing.lastSeen
+                dnsCacheMap[key] = DNSCacheRecord(
+                    domain: existing.domain,
+                    targets: targets,
+                    outbound: item.outbound.isEmpty ? existing.outbound : item.outbound,
+                    rule: item.rule.isEmpty ? existing.rule : item.rule,
+                    queryCount: existing.queryCount + (isNewObservation ? 1 : 0),
+                    lastSeen: latestDate
+                )
+            } else {
+                let targets = item.target.isEmpty ? [] : [item.target]
+                dnsCacheMap[key] = DNSCacheRecord(
+                    domain: item.domain,
+                    targets: targets,
+                    outbound: item.outbound,
+                    rule: item.rule,
+                    queryCount: 1,
+                    lastSeen: item.timestamp
+                )
+            }
+        }
+        if dnsCacheMap.count > maxDNSCacheEntries {
+            let sortedKeys = dnsCacheMap
+                .sorted { $0.value.lastSeen > $1.value.lastSeen }
+                .prefix(maxDNSCacheEntries)
+                .map(\.key)
+            let keepSet = Set(sortedKeys)
+            dnsCacheMap = dnsCacheMap.filter { keepSet.contains($0.key) }
+        }
+        dnsCacheRecords = dnsCacheMap.values.sorted { $0.lastSeen > $1.lastSeen }
+    }
+
     private func initializeConnectionFilterState() async {
-        connectionStateFilter = await .init(rawValue: SharedPreferences.connectionStateFilter.get()) ?? .all
+        if initialStateFilter == nil {
+            connectionStateFilter = await .init(rawValue: SharedPreferences.connectionStateFilter.get()) ?? .all
+        }
         connectionSort = await .init(rawValue: SharedPreferences.connectionSort.get()) ?? .byDate
     }
 
@@ -108,7 +244,9 @@ public class CommandClient: ObservableObject {
             clientOptions.command = LibboxCommandConnections
         }
         clientOptions.statusInterval = Int64(2 * NSEC_PER_SEC)
-        let client = LibboxNewCommandClient(clientHandler(self), clientOptions)!
+        guard let client = LibboxNewCommandClient(clientHandler(self), clientOptions) else {
+            return
+        }
         do {
             for i in 0 ..< 10 {
                 try await Task.sleep(nanoseconds: UInt64(Double(100 + (i * 50)) * Double(NSEC_PER_MSEC)))
@@ -128,14 +266,15 @@ public class CommandClient: ObservableObject {
     }
 
     private class clientHandler: NSObject, LibboxCommandClientHandlerProtocol {
-        private let commandClient: CommandClient
+        private weak var commandClient: CommandClient?
 
         init(_ commandClient: CommandClient) {
             self.commandClient = commandClient
         }
 
         func connected() {
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let commandClient = self?.commandClient else { return }
                 if commandClient.connectionType == .log {
                     commandClient.logList = []
                 }
@@ -144,8 +283,12 @@ public class CommandClient: ObservableObject {
         }
 
         func disconnected(_ message: String?) {
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let commandClient = self?.commandClient else { return }
                 commandClient.isConnected = false
+                if commandClient.connectionType == .connections {
+                    commandClient.activeConnectionCount = 0
+                }
             }
             if let message {
                 NSLog("client disconnected: \(message)")
@@ -153,8 +296,8 @@ public class CommandClient: ObservableObject {
         }
 
         func clearLogs() {
-            DispatchQueue.main.async { [self] in
-                commandClient.logList.removeAll()
+            DispatchQueue.main.async { [weak self] in
+                self?.commandClient?.logList.removeAll()
             }
         }
 
@@ -162,20 +305,27 @@ public class CommandClient: ObservableObject {
             guard let messageList else {
                 return
             }
-            DispatchQueue.main.async { [self] in
-                if commandClient.logList.count >= commandClient.logMaxLines {
-                    commandClient.logList.removeSubrange(0 ..< Int(messageList.len()))
-                }
-                while messageList.hasNext() {
-                    commandClient.logList.append(messageList.next())
+            var incoming: [String] = []
+            while messageList.hasNext() {
+                incoming.append(messageList.next())
+            }
+            guard !incoming.isEmpty else {
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let commandClient = self?.commandClient else { return }
+                commandClient.logList.append(contentsOf: incoming)
+                let maxLines = max(0, commandClient.logMaxLines)
+                let overflow = commandClient.logList.count - maxLines
+                if overflow > 0 {
+                    commandClient.logList.removeFirst(overflow)
                 }
             }
         }
 
-
         func writeStatus(_ message: LibboxStatusMessage?) {
-            DispatchQueue.main.async { [self] in
-                commandClient.status = message
+            DispatchQueue.main.async { [weak self] in
+                self?.commandClient?.status = message
             }
         }
 
@@ -185,33 +335,45 @@ public class CommandClient: ObservableObject {
             }
             var newGroups: [LibboxOutboundGroup] = []
             while groups.hasNext() {
-                newGroups.append(groups.next()!)
+                if let group = groups.next() {
+                    newGroups.append(group)
+                }
             }
-            DispatchQueue.main.async { [self] in
-                commandClient.groups = newGroups
+            DispatchQueue.main.async { [weak self] in
+                self?.commandClient?.groups = newGroups
             }
         }
 
         func initializeClashMode(_ modeList: LibboxStringIteratorProtocol?, currentMode: String?) {
-            DispatchQueue.main.async { [self] in
-                commandClient.clashModeList = modeList!.toArray()
-                commandClient.clashMode = currentMode!
+            let modes = modeList?.toArray() ?? []
+            let mode = currentMode ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let commandClient = self?.commandClient else { return }
+                commandClient.clashModeList = modes
+                commandClient.clashMode = mode
             }
         }
 
         func updateClashMode(_ newMode: String?) {
-            DispatchQueue.main.async { [self] in
-                commandClient.clashMode = newMode!
+            guard let newMode else {
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.commandClient?.clashMode = newMode
             }
         }
 
         func write(_ message: LibboxConnections?) {
-            guard let message else {
+            guard let message, let commandClient else {
                 return
             }
+            let observations = commandClient.extractObservations(message)
             let connections = commandClient.filterConnections(message)
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let commandClient = self?.commandClient else { return }
                 commandClient.rawConnections = message
+                commandClient.activeConnectionCount = observations.activeNonDNSCount
+                commandClient.mergeObservedDNS(observations.observedDNS)
                 commandClient.connections = connections
             }
         }

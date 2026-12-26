@@ -203,7 +203,9 @@
                             .disabled(!isChanged || isSaving)
                         } else {
                             Button {
-                                NSPasteboard.general.setString(profileContent, forType: .fileContents)
+                                let pasteboard = NSPasteboard.general
+                                pasteboard.clearContents()
+                                pasteboard.setString(profileContent, forType: .string)
                             } label: {
                                 Label("Copy", systemImage: "clipboard.fill")
                             }

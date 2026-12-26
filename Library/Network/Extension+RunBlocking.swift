@@ -7,11 +7,11 @@ func runBlocking<T>(_ block: @escaping () async -> T) -> T {
     let box = resultBox<T>()
     Task.detached {
         let value = await block()
-        box.result0 = value
+        box.setValue(value)
         semaphore.signal()
     }
     semaphore.wait()
-    return box.result0
+    return box.getValue()
 }
 
 func runBlocking<T>(_ tBlock: @escaping () async throws -> T) throws -> T {
@@ -20,17 +20,42 @@ func runBlocking<T>(_ tBlock: @escaping () async throws -> T) throws -> T {
     Task.detached {
         do {
             let value = try await tBlock()
-            box.result = .success(value)
+            box.setResult(.success(value))
         } catch {
-            box.result = .failure(error)
+            box.setResult(.failure(error))
         }
         semaphore.signal()
     }
     semaphore.wait()
-    return try box.result.get()
+    return try box.getResult().get()
 }
 
 private class resultBox<T> {
-    var result: Result<T, Error>!
-    var result0: T!
+    private let lock = NSLock()
+    private var result: Result<T, Error>?
+    private var result0: T?
+
+    func setValue(_ value: T) {
+        lock.lock()
+        result0 = value
+        lock.unlock()
+    }
+
+    func getValue() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return result0!
+    }
+
+    func setResult(_ value: Result<T, Error>) {
+        lock.lock()
+        result = value
+        lock.unlock()
+    }
+
+    func getResult() -> Result<T, Error> {
+        lock.lock()
+        defer { lock.unlock() }
+        return result!
+    }
 }

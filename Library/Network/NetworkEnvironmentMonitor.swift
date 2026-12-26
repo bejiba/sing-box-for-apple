@@ -38,15 +38,26 @@ public enum DefaultGatewayReader {
 
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, RouteABI.netRTTempDump, 0]
         var length = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
-            return nil
+        var buffer: [UInt8] = []
+        var succeeded = false
+        for _ in 0 ..< 3 {
+            length = 0
+            guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
+                return nil
+            }
+            buffer = [UInt8](repeating: 0, count: length)
+            let status = buffer.withUnsafeMutableBytes { rawBuf -> Int32 in
+                sysctl(&mib, UInt32(mib.count), rawBuf.baseAddress, &length, nil, 0)
+            }
+            if status == 0, length > 0 {
+                succeeded = true
+                break
+            }
+            if errno != ENOMEM {
+                return nil
+            }
         }
-
-        var buffer = [UInt8](repeating: 0, count: length)
-        let status = buffer.withUnsafeMutableBytes { rawBuf -> Int32 in
-            sysctl(&mib, UInt32(mib.count), rawBuf.baseAddress, &length, nil, 0)
-        }
-        guard status == 0, length > 0 else {
+        guard succeeded else {
             return nil
         }
 
@@ -151,11 +162,14 @@ public enum DefaultGatewayReader {
         return 1 + ((saLen - 1) | (align - 1))
     }
 
-    private static func readUnaligned<T>(_ ptr: UnsafeRawPointer, fromByteOffset offset: Int, as _: T.Type) -> T {
-        let value = UnsafeMutablePointer<T>.allocate(capacity: 1)
-        defer { value.deallocate() }
-        memcpy(value, ptr.advanced(by: offset), MemoryLayout<T>.size)
-        return value.pointee
+    private static func readUnaligned<T: FixedWidthInteger>(_ ptr: UnsafeRawPointer, fromByteOffset offset: Int, as _: T.Type) -> T {
+        var value: T = 0
+        withUnsafeMutableBytes(of: &value) { buffer in
+            if let dst = buffer.baseAddress {
+                memcpy(dst, ptr.advanced(by: offset), MemoryLayout<T>.size)
+            }
+        }
+        return value
     }
 
     private static func isUnspecifiedAddress(ptr: UnsafeRawPointer, length: Int, family: UInt8) -> Bool {
@@ -283,23 +297,38 @@ public final class NetworkEnvironmentMonitor {
 
     /// Actively probes the current network environment without waiting for a path change event.
     public func probeCurrentSnapshot() async -> NetworkEnvironmentSnapshot {
-        let currentPath = await withCheckedContinuation { continuation in
+        let currentPath: Network.NWPath? = await withCheckedContinuation { continuation in
             queue.async { [weak self] in
                 if let cached = self?.lastPath {
                     continuation.resume(returning: cached)
-                } else {
-                    let probe = NWPathMonitor()
-                    let probeQueue = DispatchQueue(label: "com.zsheep.box.subnet.probe", qos: .utility)
-                    var resumed = false
-                    probe.pathUpdateHandler = { path in
-                        guard !resumed else { return }
-                        resumed = true
-                        probe.cancel()
-                        continuation.resume(returning: path)
+                    return
+                }
+                let probe = NWPathMonitor()
+                let probeQueue = DispatchQueue(label: "com.zsheep.box.subnet.probe", qos: .utility)
+                let resumeLock = NSLock()
+                var resumed = false
+                let finish: (Network.NWPath?) -> Void = { path in
+                    resumeLock.lock()
+                    guard !resumed else {
+                        resumeLock.unlock()
+                        return
                     }
-                    probe.start(queue: probeQueue)
+                    resumed = true
+                    resumeLock.unlock()
+                    probe.cancel()
+                    continuation.resume(returning: path)
+                }
+                probe.pathUpdateHandler = { path in
+                    finish(path)
+                }
+                probe.start(queue: probeQueue)
+                probeQueue.asyncAfter(deadline: .now() + .seconds(2)) {
+                    finish(nil)
                 }
             }
+        }
+        guard let currentPath else {
+            return NetworkEnvironmentSnapshot(type: .unknown, ssid: nil, bssid: nil, router: nil, interfaceName: nil)
         }
         return await buildSnapshot(from: currentPath)
     }
