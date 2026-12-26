@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-ios-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.22.7-${{ hashFiles('.swift-version') }}
+          key: libbox-ios-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.22.7-${{ hashFiles('.swift-version', 'patches/**') }}
 
       - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
@@ -107,8 +107,18 @@ jobs:
             echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.22.7..."
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
+            WORKSPACE_DIR="$(pwd)"
+            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
             git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
             pushd /tmp/sing-box-core
+            SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
+            if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ] && [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
+              echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
+              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
+              git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
+            fi
             make lib_install
             if [ "${BUILD_CONFIGURATION}" = "Release" ]; then
               go run ./cmd/internal/build_libbox -target apple -platform ios
@@ -122,7 +132,7 @@ jobs:
               exit 1
             fi
             cp -R "$FOUND" ./Libbox.xcframework
-            rm -rf /tmp/sing-box-core
+            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
           fi
 
           echo "Libbox.xcframework ready:"

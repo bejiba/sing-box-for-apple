@@ -1,0 +1,303 @@
+diff --git a/hysteria2/client.go b/hysteria2/client.go
+index c5b54f6..7b67551 100644
+--- a/hysteria2/client.go
++++ b/hysteria2/client.go
+@@ -23,6 +23,7 @@ import (
+ 	"github.com/sagernet/sing-quic/hysteria"
+ 	hyCC "github.com/sagernet/sing-quic/hysteria/congestion"
+ 	"github.com/sagernet/sing-quic/hysteria2/internal/protocol"
++	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/baderror"
+ 	"github.com/sagernet/sing/common/bufio"
+ 	E "github.com/sagernet/sing/common/exceptions"
+@@ -33,6 +34,8 @@ import (
+ 	aTLS "github.com/sagernet/sing/common/tls"
+ )
+ 
++const handshakeTimeout = 15 * time.Second
++
+ type ClientOptions struct {
+ 	Context            context.Context
+ 	Dialer             N.Dialer
+@@ -65,8 +68,9 @@ type Client struct {
+ 	quicConfig         *quic.Config
+ 	udpDisabled        bool
+ 
+-	connAccess sync.RWMutex
++	connAccess sync.Mutex
+ 	conn       *clientQUICConnection
++	pending    *clientOffer
+ }
+ 
+ func NewClient(options ClientOptions) (*Client, error) {
+@@ -142,26 +146,89 @@ func parsePorts(serverPorts []string) ([]uint16, error) {
+ }
+ 
+ func (c *Client) offer(ctx context.Context) (*clientQUICConnection, error) {
++	c.connAccess.Lock()
+ 	conn := c.conn
+ 	if conn != nil && conn.active() {
++		c.connAccess.Unlock()
+ 		return conn, nil
+ 	}
++	pending := c.pending
++	if pending != nil {
++		c.connAccess.Unlock()
++		select {
++		case <-pending.done:
++			return pending.conn, pending.err
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		}
++	}
++	offerCtx := c.ctx
++	if offerCtx == nil {
++		offerCtx = context.Background()
++	}
++	offerCtx, cancel := common.ContextWithCancelCause(offerCtx)
++	pending = &clientOffer{
++		done:   make(chan struct{}),
++		cancel: cancel,
++	}
++	c.pending = pending
++	c.connAccess.Unlock()
++
++	go c.completeOffer(pending, offerCtx)
++
++	select {
++	case <-pending.done:
++		return pending.conn, pending.err
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++func (c *Client) completeOffer(pending *clientOffer, offerCtx context.Context) {
++	conn, err := c.offerNew(offerCtx)
++	pending.cancel(nil)
++
++	discardErr := err
++	shouldDiscard := false
+ 	c.connAccess.Lock()
+-	defer c.connAccess.Unlock()
+-	conn = c.conn
+-	if conn != nil && conn.active() {
+-		return conn, nil
++	if pending.discarded {
++		shouldDiscard = true
++		if pending.cause != nil {
++			discardErr = pending.cause
++		}
++		pending.err = discardErr
++	} else {
++		pending.conn = conn
++		pending.err = err
++		if err == nil {
++			c.conn = conn
++		}
+ 	}
+-	conn, err := c.offerNew(ctx)
+-	if err != nil {
+-		return nil, err
++	if c.pending == pending {
++		c.pending = nil
++	}
++	close(pending.done)
++	c.connAccess.Unlock()
++
++	if shouldDiscard && conn != nil {
++		conn.closeWithError(discardErr)
+ 	}
+-	return conn, nil
+ }
+ 
+ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
++	dialCtx := ctx
++	hopCtx := c.ctx
++	if hopCtx == nil {
++		hopCtx = context.Background()
++	}
++	firstDial := true
+ 	dialFunc := func(serverAddr M.Socksaddr) (net.PacketConn, error) {
+-		udpConn, err := c.dialer.DialContext(c.ctx, "udp", serverAddr)
++		currentCtx := hopCtx
++		if firstDial {
++			currentCtx = dialCtx
++			firstDial = false
++		}
++		udpConn, err := c.dialer.DialContext(currentCtx, "udp", serverAddr)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -200,7 +267,9 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
+ 		Header: make(http.Header),
+ 	}
+ 	protocol.AuthRequestToHeader(request.Header, protocol.AuthRequest{Auth: c.password, Rx: c.receiveBPS})
+-	response, err := http3Transport.RoundTrip(request.WithContext(ctx))
++	authCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
++	defer cancel()
++	response, err := http3Transport.RoundTrip(request.WithContext(authCtx))
+ 	if err != nil {
+ 		if quicConn != nil {
+ 			quicConn.CloseWithError(0, "")
+@@ -208,6 +277,7 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
+ 		packetConn.Close()
+ 		return nil, err
+ 	}
++	response.Body.Close()
+ 	if response.StatusCode != protocol.StatusAuthOK {
+ 		if quicConn != nil {
+ 			quicConn.CloseWithError(0, "")
+@@ -215,7 +285,6 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
+ 		packetConn.Close()
+ 		return nil, E.New("authentication failed, status code: ", response.StatusCode)
+ 	}
+-	response.Body.Close()
+ 	authResponse := protocol.AuthResponseFromHeader(response.Header)
+ 	actualTx := authResponse.Rx
+ 	if actualTx == 0 || actualTx > c.sendBPS {
+@@ -244,7 +313,10 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
+ 	if !c.udpDisabled {
+ 		go c.loopMessages(conn)
+ 	}
+-	c.conn = conn
++	go func() {
++		<-quicConn.Context().Done()
++		conn.closeWithError(common.ContextCause(quicConn.Context()))
++	}()
+ 	return conn, nil
+ }
+ 
+@@ -290,13 +362,34 @@ func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
+ }
+ 
+ func (c *Client) CloseWithError(err error) error {
++	c.connAccess.Lock()
+ 	conn := c.conn
++	c.conn = nil
++	pending := c.pending
++	if pending != nil {
++		pending.discarded = true
++		pending.cause = err
++	}
++	c.connAccess.Unlock()
++
++	if pending != nil {
++		pending.cancel(err)
++	}
+ 	if conn != nil {
+ 		conn.closeWithError(err)
+ 	}
+ 	return nil
+ }
+ 
++type clientOffer struct {
++	done      chan struct{}
++	cancel    func(error)
++	conn      *clientQUICConnection
++	err       error
++	discarded bool
++	cause     error
++}
++
+ type clientQUICConnection struct {
+ 	quicConn     quic.Connection
+ 	rawConn      io.Closer
+diff --git a/hysteria2/hop.go b/hysteria2/hop.go
+index 8714b38..a025698 100644
+--- a/hysteria2/hop.go
++++ b/hysteria2/hop.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/buf"
++	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+ )
+ 
+@@ -52,13 +53,26 @@ func NewHopPacketConn(
+ 		ports:       ports,
+ 		interval:    interval,
+ 		packetChan:  make(chan *buf.Buffer, packetQueueSize),
+-		errChan:     make(chan error),
++		errChan:     make(chan error, 1),
+ 		doneChan:    make(chan struct{}),
+ 	}
+-	currentConn, err := dialFunc(hopConn.nextAddr())
++	nextAddr := hopConn.nextAddr()
++	currentConn, err := dialFunc(nextAddr)
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if destination.IsFqdn() {
++		if remoteConn, hasRemoteAddr := common.Cast[interface{ RemoteAddr() net.Addr }](currentConn); hasRemoteAddr {
++			remoteAddr := M.SocksaddrFromNet(remoteConn.RemoteAddr()).Unwrap()
++			if remoteAddr.IsIP() {
++				if remoteAddr.Port != nextAddr.Port {
++					currentConn.Close()
++					return nil, E.New("port hopping: remote address ", remoteAddr, " does not match destination ", nextAddr)
++				}
++				hopConn.destination = M.Socksaddr{Addr: remoteAddr.Addr}
++			}
++		}
++	}
+ 	hopConn.currentConn = currentConn
+ 	go hopConn.recvLoop(currentConn)
+ 	go hopConn.hopLoop()
+@@ -80,12 +94,35 @@ func (c *HopPacketConn) recvLoop(conn net.PacketConn) {
+ 		n, _, err := conn.ReadFrom(buffer.FreeBytes())
+ 		if err != nil {
+ 			buffer.Release()
++			if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ECONNREFUSED) {
++				select {
++				case <-c.doneChan:
++					return
++				default:
++					continue
++				}
++			}
+ 			var netErr net.Error
+ 			if errors.As(err, &netErr) && netErr.Timeout() {
+-				// Only pass through timeout errors here, not permanent errors
+-				// like connection closed. Connection close is normal as we close
+-				// the old connection to exit this loop every time we hop.
+-				c.errChan <- netErr
++				// quic-go sets a past read deadline on transport teardown, which
++				// reaches the recvLoops of both prevConn and currentConn; errChan
++				// only has room for one, so the send must abort on close.
++				select {
++				case c.errChan <- netErr:
++				case <-c.doneChan:
++				}
++				return
++			}
++			c.access.Lock()
++			isCurrent := !c.done && c.currentConn == conn
++			c.access.Unlock()
++			if isCurrent {
++				// Propagate fatal errors on the active socket (e.g. conntrack close or
++				// interface teardown during network handover) instead of leaving QUIC hung.
++				select {
++				case c.errChan <- err:
++				case <-c.doneChan:
++				}
+ 			}
+ 			return
+ 		}
+@@ -166,13 +203,12 @@ func (c *HopPacketConn) Close() error {
+ 	if c.done {
+ 		return nil
+ 	}
++	c.done = true
++	close(c.doneChan)
+ 	if c.prevConn != nil {
+ 		_ = c.prevConn.Close()
+ 	}
+-	err := c.currentConn.Close()
+-	close(c.doneChan)
+-	c.done = true
+-	return err
++	return c.currentConn.Close()
+ }
+ 
+ func (c *HopPacketConn) LocalAddr() net.Addr {
