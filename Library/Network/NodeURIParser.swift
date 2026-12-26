@@ -6,6 +6,11 @@ public enum NodeURIParser {
     public struct ParseBatchResult {
         public let outbounds: [[String: Any]]
         public let errors: [String]
+
+        public init(outbounds: [[String: Any]] = [], errors: [String] = []) {
+            self.outbounds = outbounds
+            self.errors = errors
+        }
     }
 
     public static func parseMultiple(_ input: String) -> ParseBatchResult {
