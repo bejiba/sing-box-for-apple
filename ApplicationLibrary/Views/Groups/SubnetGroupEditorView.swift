@@ -77,6 +77,7 @@
         private let existingGroup: SubnetGroupConfig?
         private let availableOutbounds: [String]
         private let onSaved: (SubnetSaveOutcome) -> Void
+        private let onSavedTag: ((String) -> Void)?
 
         @State private var tag: String
         @State private var enabled: Bool
@@ -95,11 +96,13 @@
             existingGroup: SubnetGroupConfig?,
             initialTag: String = "Auto-Subnet",
             availableOutbounds: [String],
+            onSavedTag: ((String) -> Void)? = nil,
             onSaved: @escaping (SubnetSaveOutcome) -> Void
         ) {
             self.profileID = profileID
             self.existingGroup = existingGroup
             self.availableOutbounds = availableOutbounds
+            self.onSavedTag = onSavedTag
             self.onSaved = onSaved
 
             _tag = State(initialValue: existingGroup?.tag ?? initialTag)
@@ -415,13 +418,19 @@
                 return
             }
 
-            let sanitizedRules = rules.compactMap { item -> SubnetRuleItem? in
+            var sanitizedRules: [SubnetRuleItem] = []
+            for (index, item) in rules.enumerated() {
                 let pattern = item.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
                 let target = item.outboundTag.trimmingCharacters(in: .whitespacesAndNewlines)
-                if pattern.isEmpty || target.isEmpty {
-                    return nil
+                if pattern.isEmpty {
+                    alert = Alert(errorMessage: String(format: NSLocalizedString("Rule #%d has an empty match pattern.", comment: ""), index + 1))
+                    return
                 }
-                return SubnetRuleItem(id: item.id, type: item.type, pattern: pattern, outboundTag: target)
+                if target.isEmpty {
+                    alert = Alert(errorMessage: String(format: NSLocalizedString("Rule #%d has no target outbound selected.", comment: ""), index + 1))
+                    return
+                }
+                sanitizedRules.append(SubnetRuleItem(id: item.id, type: item.type, pattern: pattern, outboundTag: target))
             }
 
             let updated = SubnetGroupConfig(
@@ -440,6 +449,7 @@
             }
 
             let isConnected = environments.extensionProfile?.status.isConnectedStrict == true
+            onSavedTag?(trimmedTag)
             if !isConnected {
                 onSaved(.savedInactive)
                 dismiss()

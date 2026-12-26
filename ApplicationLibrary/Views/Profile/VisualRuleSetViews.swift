@@ -18,7 +18,11 @@
         @State private var isLoading = true
         @State private var isCreating = false
         @State private var editingItem: VisualRuleSetItem?
+        @State private var pendingDeleteTags: [String] = []
+        @State private var pendingDeleteReferences: [String] = []
+        @State private var showDeleteConfirmation = false
         @State private var alert: Alert?
+        @State private var suppressNextProfileUpdate = false
 
         #if os(iOS)
             @State private var editMode = EditMode.inactive
@@ -44,7 +48,7 @@
                         .foregroundColor(.secondary)
                 } else {
                     Section {
-                        ForEach(ruleSets) { item in
+                        ForEach(Array(ruleSets.enumerated()), id: \.element.id) { index, item in
                             #if os(iOS)
                                 if editMode.isEditing {
                                     ruleSetRow(item)
@@ -63,10 +67,31 @@
                                     ruleSetRow(item)
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    if index > 0 {
+                                        Button {
+                                            moveRuleSets(from: IndexSet(integer: index), to: index - 1)
+                                        } label: {
+                                            Label(String(localized: "Move Up"), systemImage: "arrow.up")
+                                        }
+                                    }
+                                    if index < ruleSets.count - 1 {
+                                        Button {
+                                            moveRuleSets(from: IndexSet(integer: index), to: index + 2)
+                                        } label: {
+                                            Label(String(localized: "Move Down"), systemImage: "arrow.down")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        requestDeleteRuleSets(at: IndexSet(integer: index))
+                                    } label: {
+                                        Label(String(localized: "Delete"), systemImage: "trash")
+                                    }
+                                }
                             #endif
                         }
                         .onMove(perform: moveRuleSets)
-                        .onDelete(perform: deleteRuleSets)
+                        .onDelete(perform: requestDeleteRuleSets)
                     }
                 }
             }
@@ -82,6 +107,7 @@
                             EditButton()
                         }
                         Button { isCreating = true } label: { Image(systemName: "plus") }
+                            .disabled(isLoading)
                     }
                 }
                 .environment(\.editMode, $editMode)
@@ -89,6 +115,7 @@
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button { isCreating = true } label: { Image(systemName: "plus") }
+                            .disabled(isLoading)
                     }
                 }
             #endif
@@ -114,8 +141,38 @@
                     }
                 }
             }
+            .confirmationDialog(
+                String(localized: "Referenced Rule Set"),
+                isPresented: $showDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "Delete & Clean References"), role: .destructive) {
+                    performDeleteRuleSets(pendingDeleteTags, cleanReferences: true)
+                }
+                Button(String(localized: "Cancel"), role: .cancel) {
+                    pendingDeleteTags = []
+                    pendingDeleteReferences = []
+                }
+            } message: {
+                let names = pendingDeleteTags.joined(separator: ", ")
+                let refs = pendingDeleteReferences.joined(separator: ", ")
+                Text(
+                    String(
+                        format: NSLocalizedString("%@ is referenced by: %@. Delete and remove references?", comment: ""),
+                        names,
+                        refs
+                    )
+                )
+            }
             .alertBinding($alert)
             .onAppear { reload() }
+            .onReceive(environments.profileUpdate) { _ in
+                if suppressNextProfileUpdate {
+                    suppressNextProfileUpdate = false
+                    return
+                }
+                reload()
+            }
         }
 
         @ViewBuilder
@@ -150,13 +207,21 @@
             .contentShape(Rectangle())
         }
 
+        private func notifyProfileUpdated() {
+            suppressNextProfileUpdate = true
+            environments.profileUpdate.send()
+        }
+
         private func reload() {
             Task {
                 do {
                     try await store.load()
                     let raw = try store.formattedJSON()
                     let list = ConfigJSONHelper.ruleSets(from: raw)
-                    let tags = store.allOutboundTags
+                    var tags = store.allOutboundTags
+                    for builtin in ["direct", "block"] where !tags.contains(builtin) {
+                        tags.append(builtin)
+                    }
                     let meta = SurgeStyleStore.shared.groupMetadata(for: profileID)
                     await MainActor.run {
                         ruleSets = list
@@ -174,44 +239,65 @@
         }
 
         private func saveItem(_ item: VisualRuleSetItem, originalTag: String?) async throws {
-            var list = store.ruleSets
-            var obj = item.rawObject
-            obj["tag"] = item.tag
-            obj["type"] = item.type
-            obj["format"] = item.format
-            if item.type == "local" {
-                obj["path"] = item.pathOrURL
-                obj.removeValue(forKey: "url")
-                obj.removeValue(forKey: "download_detour")
-                obj.removeValue(forKey: "update_interval")
-            } else {
-                obj["url"] = item.pathOrURL
-                obj.removeValue(forKey: "path")
-                if item.downloadDetour.isEmpty {
-                    obj.removeValue(forKey: "download_detour")
-                } else {
-                    obj["download_detour"] = item.downloadDetour
+            guard store.isLoaded else {
+                throw NSError(domain: "VisualRuleSetListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
+            }
+            let previousRoute = store.rootObject["route"]
+            let previousDNS = store.rootObject["dns"]
+            let previousOutbounds = store.outbounds
+
+            // Prevent silent overwrite when creating or renaming onto an existing tag
+            let existingList = store.ruleSets
+            if let originalTag {
+                if originalTag != item.tag && existingList.contains(where: { ($0["tag"] as? String) == item.tag }) {
+                    throw NSError(domain: "VisualRuleSetListView", code: 2, userInfo: [NSLocalizedDescriptionKey: String(format: NSLocalizedString("Rule set \"%@\" already exists.", comment: ""), item.tag)])
                 }
-                if item.updateInterval.isEmpty {
-                    obj.removeValue(forKey: "update_interval")
-                } else {
-                    obj["update_interval"] = item.updateInterval
+            } else if existingList.contains(where: { ($0["tag"] as? String) == item.tag }) {
+                throw NSError(domain: "VisualRuleSetListView", code: 2, userInfo: [NSLocalizedDescriptionKey: String(format: NSLocalizedString("Rule set \"%@\" already exists.", comment: ""), item.tag)])
+            }
+
+            var resolvedItem = item
+            if resolvedItem.type == "remote" && !resolvedItem.downloadDetour.isEmpty {
+                let existingTags = Set(store.outbounds.compactMap { $0["tag"] as? String })
+                if !existingTags.contains(resolvedItem.downloadDetour) {
+                    let lower = resolvedItem.downloadDetour.lowercased()
+                    if lower == "direct" {
+                        resolvedItem.downloadDetour = store.resolveOutboundTag(forPolicyChoice: "DIRECT")
+                    } else if lower == "block" || lower == "reject" {
+                        resolvedItem.downloadDetour = store.resolveOutboundTag(forPolicyChoice: "REJECT")
+                    }
                 }
             }
-            if let originalTag, let idx = list.firstIndex(where: { ($0["tag"] as? String) == originalTag }) {
-                list[idx] = obj
-            } else if let idx = list.firstIndex(where: { ($0["tag"] as? String) == item.tag }) {
-                list[idx] = obj
-            } else {
-                list.append(obj)
+
+            do {
+                let currentRaw = try store.formattedJSON()
+                let updatedRaw = try ConfigJSONHelper.upsertRuleSet(resolvedItem, originalTag: originalTag, in: currentRaw)
+                let parsedUpdated = try ConfigEditorStore.parse(updatedRaw)
+                if let route = parsedUpdated["route"] {
+                    store.rootObject["route"] = route
+                } else {
+                    store.rootObject.removeValue(forKey: "route")
+                }
+                if let originalTag, originalTag != resolvedItem.tag {
+                    store.renameRuleSetReferences(from: originalTag, to: resolvedItem.tag)
+                }
+                try await store.save(validateKernel: true)
+            } catch {
+                store.rootObject["outbounds"] = previousOutbounds
+                if let previousRoute { store.rootObject["route"] = previousRoute } else { store.rootObject.removeValue(forKey: "route") }
+                if let previousDNS { store.rootObject["dns"] = previousDNS } else { store.rootObject.removeValue(forKey: "dns") }
+                reload()
+                throw error
             }
-            store.ruleSets = list
-            try await store.save(validateKernel: false)
-            environments.profileUpdate.send()
-            reload()
+            if let raw = try? store.formattedJSON() {
+                ruleSets = ConfigJSONHelper.ruleSets(from: raw)
+            }
+            notifyProfileUpdated()
+            await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
         }
 
         private func moveRuleSets(from source: IndexSet, to destination: Int) {
+            guard !isLoading, store.isLoaded else { return }
             var list = store.ruleSets
             list.move(fromOffsets: source, toOffset: destination)
             store.ruleSets = list
@@ -220,8 +306,11 @@
             }
             Task {
                 do {
-                    try await store.save(validateKernel: false)
-                    environments.profileUpdate.send()
+                    try await store.save(validateKernel: true)
+                    await MainActor.run {
+                        notifyProfileUpdated()
+                    }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
                     await MainActor.run {
                         alert = Alert(error)
@@ -231,24 +320,55 @@
             }
         }
 
-        private func deleteRuleSets(at offsets: IndexSet) {
-            let tags = Set(offsets.compactMap { index -> String? in
+        private func requestDeleteRuleSets(at offsets: IndexSet) {
+            guard !isLoading, store.isLoaded else { return }
+            let tags = offsets.compactMap { index -> String? in
                 guard index < ruleSets.count else { return nil }
                 return ruleSets[index].tag
-            })
-            guard !tags.isEmpty else { return }
-            var list = store.ruleSets
-            list.removeAll { tags.contains(($0["tag"] as? String) ?? "") }
-            store.ruleSets = list
-            if let raw = try? store.formattedJSON() {
-                ruleSets = ConfigJSONHelper.ruleSets(from: raw)
             }
+            guard !tags.isEmpty else { return }
+
+            var allRefs: [String] = []
+            for tag in tags {
+                allRefs.append(contentsOf: store.references(toRuleSet: tag))
+            }
+            let uniqueRefs = Array(NSOrderedSet(array: allRefs)) as? [String] ?? allRefs
+            if !uniqueRefs.isEmpty {
+                pendingDeleteTags = tags
+                pendingDeleteReferences = uniqueRefs
+                showDeleteConfirmation = true
+            } else {
+                performDeleteRuleSets(tags, cleanReferences: true)
+            }
+        }
+
+        private func performDeleteRuleSets(_ tags: [String], cleanReferences: Bool) {
+            let tagSet = Set(tags)
+            guard !tagSet.isEmpty else { return }
             Task {
                 do {
-                    try await store.save(validateKernel: false)
-                    environments.profileUpdate.send()
+                    var list = store.ruleSets
+                    list.removeAll { tagSet.contains(($0["tag"] as? String) ?? "") }
+                    store.ruleSets = list
+                    if cleanReferences {
+                        for tag in tags {
+                            store.removeRuleSetReferences(tag: tag)
+                        }
+                    }
+                    try await store.save(validateKernel: true)
+                    await MainActor.run {
+                        pendingDeleteTags = []
+                        pendingDeleteReferences = []
+                        if let raw = try? store.formattedJSON() {
+                            ruleSets = ConfigJSONHelper.ruleSets(from: raw)
+                        }
+                        notifyProfileUpdated()
+                    }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
                     await MainActor.run {
+                        pendingDeleteTags = []
+                        pendingDeleteReferences = []
                         alert = Alert(error)
                         reload()
                     }
@@ -267,12 +387,14 @@
         let groupMetadata: [String: GroupEditorMetadata]
         let onSave: (VisualRuleSetItem, String?) async throws -> Void
 
+        @State private var hasLoaded = false
         @State private var tag = ""
         @State private var type = "remote"
-        @State private var format = "source"
-        @State private var pathOrURL = ""
+        @State private var format = "binary"
+        @State private var remoteURL = ""
+        @State private var localPath = ""
         @State private var downloadDetour = ""
-        @State private var updateInterval = "1d"
+        @State private var updateInterval = ""
         @State private var isSaving = false
         @State private var alert: Alert?
 
@@ -316,7 +438,7 @@
                         HStack {
                             Text("URL")
                             Spacer(minLength: 16)
-                            TextField("https://...", text: $pathOrURL)
+                            TextField("https://...", text: $remoteURL)
                                 .multilineTextAlignment(.trailing)
                                 .autocorrectionDisabledCompat(true)
                                 #if os(iOS)
@@ -368,7 +490,7 @@
                         HStack {
                             Text(String(localized: "File Path"))
                             Spacer(minLength: 16)
-                            TextField("/path/to/rule.srs", text: $pathOrURL)
+                            TextField("/path/to/rule.srs", text: $localPath)
                                 .multilineTextAlignment(.trailing)
                                 .autocorrectionDisabledCompat(true)
                                 #if os(iOS)
@@ -378,12 +500,14 @@
                     }
                 }
             }
+            .disabled(isSaving)
             .navigationTitle(String(localized: "Rule Set"))
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("Store") { save() }
@@ -394,6 +518,7 @@
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Store") { save() }
@@ -403,13 +528,19 @@
             #endif
             .alertBinding($alert)
             .onAppear {
+                guard !hasLoaded else { return }
+                hasLoaded = true
                 if let initial {
                     tag = initial.tag
                     type = initial.type
                     format = initial.format
-                    pathOrURL = initial.pathOrURL
+                    if initial.type == "local" {
+                        localPath = initial.pathOrURL
+                    } else {
+                        remoteURL = initial.pathOrURL
+                    }
                     downloadDetour = initial.downloadDetour
-                    updateInterval = initial.updateInterval.isEmpty ? "1d" : initial.updateInterval
+                    updateInterval = initial.updateInterval
                 }
             }
         }
@@ -420,8 +551,8 @@
                 alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
                 return
             }
-            let trimmedPath = pathOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedPath.isEmpty else {
+            let activePath = (type == "local" ? localPath : remoteURL).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !activePath.isEmpty else {
                 alert = Alert(errorMessage: type == "local" ? String(localized: "File path cannot be empty.") : String(localized: "URL cannot be empty."))
                 return
             }
@@ -429,7 +560,7 @@
                 tag: trimmedTag,
                 type: type,
                 format: format,
-                pathOrURL: trimmedPath,
+                pathOrURL: activePath,
                 downloadDetour: downloadDetour.trimmingCharacters(in: .whitespacesAndNewlines),
                 updateInterval: updateInterval.trimmingCharacters(in: .whitespacesAndNewlines),
                 rawObject: initial?.rawObject ?? [:]
@@ -536,6 +667,23 @@
                         }
                     }
                     .buttonStyle(.plain)
+                }
+
+                if !selectedDetour.isEmpty && !outboundTags.contains(selectedDetour) {
+                    Section(String(localized: "Unavailable")) {
+                        Button {
+                            selectedDetour = ""
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(String(format: NSLocalizedString("Clear Missing: %@", comment: ""), selectedDetour))
+                                    .foregroundColor(.orange)
+                                Spacer()
+                                Image(systemName: "xmark.circle.fill").foregroundColor(.orange)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .navigationTitle(String(localized: "Download Detour"))

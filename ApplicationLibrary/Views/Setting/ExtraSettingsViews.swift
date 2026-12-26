@@ -21,6 +21,7 @@
             ("panic", "Panic"),
         ]
 
+        @EnvironmentObject private var environments: ExtensionEnvironments
         @State private var isLoading = true
         @State private var logLevel = "error"
         @State private var maxLogLines = 300
@@ -125,7 +126,11 @@
                 try await store.load()
                 if store.logLevel != newLevel {
                     store.logLevel = newLevel
-                    try await store.save(validateKernel: false)
+                    try await store.save(validateKernel: true)
+                    await MainActor.run {
+                        environments.profileUpdate.send()
+                    }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: selectedID)
                 }
             } catch {
                 await MainActor.run {
@@ -143,7 +148,6 @@
 
         @State private var isLoading = true
         @State private var profileID: Int64 = -1
-        @State private var rawJSON = ""
         @State private var config = ExternalControllerConfig()
         @State private var message: String?
         @State private var alert: Alert?
@@ -219,8 +223,16 @@
 
         private func load() async {
             let selectedID = await SharedPreferences.selectedProfileID.get()
-            guard selectedID >= 0, let profile = try? await ProfileManager.get(selectedID),
-                  let raw = try? profile.read()
+            guard selectedID >= 0 else {
+                await MainActor.run {
+                    profileID = -1
+                    isLoading = false
+                }
+                return
+            }
+            let store = ConfigEditorStore(profileID: selectedID)
+            guard (try? await store.load()) != nil,
+                  let raw = try? store.formattedJSON()
             else {
                 await MainActor.run {
                     profileID = -1
@@ -231,22 +243,33 @@
             let parsed = ConfigJSONHelper.externalController(from: raw)
             await MainActor.run {
                 profileID = selectedID
-                rawJSON = raw
                 config = parsed
                 isLoading = false
             }
         }
 
         private func save() {
+            let targetProfileID = profileID
+            let draftConfig = config
+            guard targetProfileID >= 0 else { return }
             Task {
                 do {
-                    guard let profile = try await ProfileManager.get(profileID) else { return }
-                    let updated = try ConfigJSONHelper.saveExternalController(config, in: rawJSON)
-                    try profile.write(updated)
+                    let store = ConfigEditorStore(profileID: targetProfileID)
+                    try await store.load()
+                    let currentRaw = try store.formattedJSON()
+                    let updated = try ConfigJSONHelper.saveExternalController(draftConfig, in: currentRaw)
+                    let parsedUpdated = try ConfigEditorStore.parse(updated)
+                    if let experimental = parsedUpdated["experimental"] {
+                        store.rootObject["experimental"] = experimental
+                    } else {
+                        store.rootObject.removeValue(forKey: "experimental")
+                    }
+                    try await store.save(validateKernel: true)
                     await MainActor.run {
-                        rawJSON = updated
+                        environments.profileUpdate.send()
                         message = String(localized: "Saved. Reload profile to apply.")
                     }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: targetProfileID)
                 } catch {
                     await MainActor.run { alert = Alert(error) }
                 }

@@ -11,6 +11,7 @@
         private let profileID: Int64
 
         @State private var summary = ProfileVisualSummary()
+        @State private var isRemoteProfile = false
         @State private var isLoading = true
         @State private var alert: Alert?
 
@@ -29,6 +30,19 @@
                         }
                     }
                 } else {
+                    if isRemoteProfile {
+                        Section {
+                            Label {
+                                Text("This is a remote profile. Updating it from its subscription URL will overwrite local visual edits.")
+                                    .font(.footnote)
+                                    .foregroundColor(.orange)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                            }
+                        }
+                    }
+
                     Section {
                         NavigationLink {
                             VisualProxyListView(profileID: profileID)
@@ -106,11 +120,13 @@
         private func reloadSummary() {
             Task {
                 do {
+                    let profile = try await ProfileManager.get(profileID)
                     let store = ConfigEditorStore(profileID: profileID)
                     try await store.load()
                     let raw = (try? store.formattedJSON()) ?? "{}"
                     let s = ConfigJSONHelper.summary(rawJSON: raw, profileID: profileID)
                     await MainActor.run {
+                        isRemoteProfile = (profile?.type == .remote)
                         summary = s
                         isLoading = false
                     }
@@ -120,78 +136,6 @@
                         isLoading = false
                     }
                 }
-            }
-        }
-    }
-
-    // MARK: - Shared Raw JSON Item Sheet
-
-    @MainActor
-    struct VisualRawJSONEditorSheet: View {
-        @Environment(\.dismiss) private var dismiss
-        let title: String
-        @State private var text: String
-        let onSave: (String) async throws -> Void
-        @State private var alert: Alert?
-
-        init(title: String, initialJSON: String, onSave: @escaping (String) async throws -> Void) {
-            self.title = title
-            _text = State(initialValue: initialJSON)
-            self.onSave = onSave
-        }
-
-        var body: some View {
-            VStack(spacing: 0) {
-                #if os(iOS)
-                    ConfigCodeTextView(text: $text, isEditable: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(UIColor.secondarySystemGroupedBackground))
-                #else
-                    TextEditor(text: $text)
-                        .font(Font.system(.footnote, design: .monospaced))
-                        .autocorrectionDisabledCompat(true)
-                        .padding(8)
-                #endif
-            }
-            .navigationTitle(title)
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button("Close") { dismiss() }
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Store") { save() }
-                    }
-                }
-            #else
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { dismiss() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Store") { save() }
-                    }
-                }
-            #endif
-            .alertBinding($alert)
-        }
-
-        private func save() {
-            do {
-                let parsed = try ConfigEditorStore.parse(text)
-                let formatted = try ConfigEditorStore.serialize(parsed)
-                text = formatted
-                Task {
-                    do {
-                        try await onSave(formatted)
-                        await MainActor.run { dismiss() }
-                    } catch {
-                        await MainActor.run { alert = Alert(error) }
-                    }
-                }
-            } catch {
-                alert = Alert(error)
             }
         }
     }

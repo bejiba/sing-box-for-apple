@@ -372,10 +372,19 @@ public enum RouteRuleConditionCatalog {
         "network",
         "clash_mode",
         "ip_is_private",
+        "source_ip_is_private",
+        "rule_set_ip_cidr_match_source",
     ]
 
-    public static let booleanKeys: Set<String> = ["ip_is_private"]
+    public static let booleanKeys: Set<String> = [
+        "ip_is_private",
+        "source_ip_is_private",
+        "rule_set_ip_cidr_match_source",
+        "rule_set_ipcidr_match_source",
+        "rule_set_ip_cidr_accept_empty",
+    ]
     public static let integerArrayKeys: Set<String> = ["port", "source_port"]
+    public static let integerScalarKeys: Set<String> = ["ip_version"]
     public static let scalarStringKeys: Set<String> = ["clash_mode", "network"]
 }
 
@@ -753,42 +762,10 @@ public enum ConfigJSONHelper {
 
     public static func allOutboundTags(from rawJSON: String, profileID: Int64) -> [String] {
         var tags = SubnetConfigPreprocessor.availableOutboundTags(from: rawJSON)
-        for group in SubnetPolicyStore.shared.groups(for: profileID) where !tags.contains(group.tag) {
+        for group in SubnetPolicyStore.shared.enabledGroups(for: profileID) where !tags.contains(group.tag) {
             tags.append(group.tag)
         }
         return tags
-    }
-
-    public static func upsertOutboundJSON(_ outboundJSON: String, originalTag: String?, in rawJSON: String) throws -> String {
-        guard var root = parseRoot(rawJSON) else {
-            throw NSError(domain: "ConfigJSONHelper", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid profile JSON."])
-        }
-        guard let newObj = parseRoot(outboundJSON),
-              let newTag = (newObj["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !newTag.isEmpty
-        else {
-            throw NSError(domain: "ConfigJSONHelper", code: 3, userInfo: [NSLocalizedDescriptionKey: "Outbound JSON must be an object with a non-empty 'tag'."])
-        }
-        var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
-        if let originalTag, let idx = outbounds.firstIndex(where: { ($0["tag"] as? String) == originalTag }) {
-            outbounds[idx] = newObj
-        } else if let idx = outbounds.firstIndex(where: { ($0["tag"] as? String) == newTag }) {
-            outbounds[idx] = newObj
-        } else {
-            outbounds.append(newObj)
-        }
-        root["outbounds"] = outbounds
-        return try serializeRoot(root)
-    }
-
-    public static func deleteOutbound(tag: String, in rawJSON: String) throws -> String {
-        guard var root = parseRoot(rawJSON) else {
-            throw NSError(domain: "ConfigJSONHelper", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid profile JSON."])
-        }
-        var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
-        outbounds.removeAll { ($0["tag"] as? String) == tag }
-        root["outbounds"] = outbounds
-        return try serializeRoot(root)
     }
 
     // MARK: Groups
@@ -837,52 +814,6 @@ public enum ConfigJSONHelper {
         return result
     }
 
-    public static func upsertPolicyGroup(_ group: VisualGroupItem, originalTag: String?, in rawJSON: String) throws -> String {
-        var obj = group.rawObject
-        obj["type"] = group.type
-        obj["tag"] = group.tag
-        obj["outbounds"] = group.outbounds
-        if group.type == "selector" {
-            obj.removeValue(forKey: "url")
-            obj.removeValue(forKey: "interval")
-            obj.removeValue(forKey: "tolerance")
-            if group.defaultOutbound.isEmpty {
-                obj.removeValue(forKey: "default")
-            } else {
-                obj["default"] = group.defaultOutbound
-            }
-            if group.interruptExistConnections {
-                obj["interrupt_exist_connections"] = true
-            } else {
-                obj.removeValue(forKey: "interrupt_exist_connections")
-            }
-        } else if group.type == "urltest" {
-            obj.removeValue(forKey: "default")
-            if group.url.isEmpty {
-                obj.removeValue(forKey: "url")
-            } else {
-                obj["url"] = group.url
-            }
-            if group.interval.isEmpty {
-                obj.removeValue(forKey: "interval")
-            } else {
-                obj["interval"] = group.interval
-            }
-            if group.tolerance > 0 {
-                obj["tolerance"] = group.tolerance
-            } else {
-                obj.removeValue(forKey: "tolerance")
-            }
-            if group.interruptExistConnections {
-                obj["interrupt_exist_connections"] = true
-            } else {
-                obj.removeValue(forKey: "interrupt_exist_connections")
-            }
-        }
-        let encoded = try serializeRoot(obj)
-        return try upsertOutboundJSON(encoded, originalTag: originalTag, in: rawJSON)
-    }
-
     // MARK: Route Rules
 
     public static func routeRules(from rawJSON: String) -> [VisualRouteRuleItem] {
@@ -917,17 +848,51 @@ public enum ConfigJSONHelper {
         return finalTag
     }
 
+    private static let ruleStructuralKeys: Set<String> = [
+        "outbound",
+        "action",
+        "invert",
+        "outboundTag",
+        "type",
+        "mode",
+        "rules",
+        "method",
+        "no_drop",
+        "timeout",
+        "override_address",
+        "override_port",
+        "network_strategy",
+        "fallback_delay",
+        "udp_disable_domain_unmapping",
+        "udp_connect",
+        "udp_timeout",
+        "tls_fragment",
+        "tls_fragment_fallback_delay",
+        "tls_record_fragment",
+        "sniffer",
+        "strategy",
+        "disable_cache",
+        "rewrite_ttl",
+        "client_subnet",
+        "server",
+    ]
+
     public static func extractRuleConditions(from rule: [String: Any]) -> [RouteRuleConditionDraft] {
         var result: [RouteRuleConditionDraft] = []
-        let ignored: Set<String> = ["outbound", "action", "invert", "outboundTag"]
         var orderedKeys: [String] = RouteRuleConditionCatalog.supportedKeys.filter { rule[$0] != nil }
-        for k in rule.keys.sorted() where !ignored.contains(k) && !orderedKeys.contains(k) {
+        for k in rule.keys.sorted() where !ruleStructuralKeys.contains(k) && !orderedKeys.contains(k) {
             orderedKeys.append(k)
         }
 
         for key in orderedKeys {
             guard let rawVal = rule[key] else { continue }
-            if RouteRuleConditionCatalog.booleanKeys.contains(key) {
+            let isCFBool: Bool
+            if let num = rawVal as? NSNumber {
+                isCFBool = CFGetTypeID(num) == CFBooleanGetTypeID()
+            } else {
+                isCFBool = false
+            }
+            if RouteRuleConditionCatalog.booleanKeys.contains(key) || isCFBool {
                 let b = (rawVal as? Bool) ?? false
                 result.append(RouteRuleConditionDraft(key: key, values: b ? ["true"] : ["false"], boolValue: b))
             } else if let strList = rawVal as? [String] {
@@ -953,29 +918,57 @@ public enum ConfigJSONHelper {
         for key in managedKeys {
             obj.removeValue(forKey: key)
         }
-        obj.removeValue(forKey: "action")
+        // Also remove any previously extracted non-catalog condition keys so deleting them in UI actually removes them.
+        for key in Array(obj.keys) where !ruleStructuralKeys.contains(key) {
+            obj.removeValue(forKey: key)
+        }
 
         for cond in conditions {
             let key = cond.key.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { continue }
             if RouteRuleConditionCatalog.booleanKeys.contains(key) {
                 obj[key] = cond.boolValue
+            } else if RouteRuleConditionCatalog.integerScalarKeys.contains(key) {
+                if let first = cond.values.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let intVal = Int(first)
+                {
+                    obj[key] = intVal
+                }
             } else if RouteRuleConditionCatalog.integerArrayKeys.contains(key) {
                 let ints = cond.values.compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 if !ints.isEmpty {
                     obj[key] = ints
                 }
             } else if RouteRuleConditionCatalog.scalarStringKeys.contains(key) {
-                if cond.values.count == 1 {
-                    obj[key] = cond.values[0]
-                } else if !cond.values.isEmpty {
-                    obj[key] = cond.values
+                if let first = cond.values.first, !first.isEmpty {
+                    if cond.values.count == 1 {
+                        obj[key] = first
+                    } else if key == "clash_mode" {
+                        obj[key] = first
+                    } else {
+                        obj[key] = cond.values
+                    }
                 }
             } else if !cond.values.isEmpty {
                 obj[key] = cond.values
             }
         }
-        obj["outbound"] = outboundTag
+
+        let trimmedOutbound = outboundTag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedOutbound.isEmpty {
+            if obj["action"] == nil {
+                obj.removeValue(forKey: "outbound")
+            }
+        } else if let existingAction = (obj["action"] as? String),
+                  existingAction != "route",
+                  trimmedOutbound == existingAction
+        {
+            // Keep sing-box v1.11.0 non-route action rules (e.g. sniff, hijack-dns, reject) intact.
+            obj.removeValue(forKey: "outbound")
+        } else {
+            obj.removeValue(forKey: "action")
+            obj["outbound"] = trimmedOutbound
+        }
         return obj
     }
 
@@ -1013,23 +1006,6 @@ public enum ConfigJSONHelper {
             parts.append("port: \(ports.map(String.init).joined(separator: ","))")
         }
         return parts.joined(separator: " · ")
-    }
-
-    public static func saveRouteRulesJSON(_ ruleJSONList: [String], in rawJSON: String) throws -> String {
-        guard var root = parseRoot(rawJSON) else {
-            throw NSError(domain: "ConfigJSONHelper", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid profile JSON."])
-        }
-        var parsedRules: [[String: Any]] = []
-        for text in ruleJSONList {
-            guard let obj = parseRoot(text) else {
-                throw NSError(domain: "ConfigJSONHelper", code: 4, userInfo: [NSLocalizedDescriptionKey: "One or more route rules contain invalid JSON."])
-            }
-            parsedRules.append(obj)
-        }
-        var route = (root["route"] as? [String: Any]) ?? [:]
-        route["rules"] = parsedRules
-        root["route"] = route
-        return try serializeRoot(root)
     }
 
     // MARK: Rule Sets
@@ -1099,18 +1075,6 @@ public enum ConfigJSONHelper {
         return try serializeRoot(root)
     }
 
-    public static func deleteRuleSet(tag: String, in rawJSON: String) throws -> String {
-        guard var root = parseRoot(rawJSON) else {
-            throw NSError(domain: "ConfigJSONHelper", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid profile JSON."])
-        }
-        var route = (root["route"] as? [String: Any]) ?? [:]
-        var list = (route["rule_set"] as? [[String: Any]]) ?? []
-        list.removeAll { ($0["tag"] as? String) == tag }
-        route["rule_set"] = list
-        root["route"] = route
-        return try serializeRoot(root)
-    }
-
     // MARK: External Controller (experimental.clash_api)
 
     public static func externalController(from rawJSON: String) -> ExternalControllerConfig {
@@ -1155,6 +1119,7 @@ public enum ConfigJSONHelper {
         } else {
             clashAPI.removeValue(forKey: "external_controller")
             clashAPI.removeValue(forKey: "secret")
+            clashAPI.removeValue(forKey: "external_ui")
         }
         if clashAPI.isEmpty {
             exp.removeValue(forKey: "clash_api")

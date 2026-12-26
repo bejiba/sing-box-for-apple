@@ -189,7 +189,8 @@ public enum NodeURIParser {
     // MARK: - VLESS (vless://)
 
     private static func parseVLESS(_ line: String) throws -> [String: Any] {
-        guard let components = URLComponents(string: line),
+        let (beforeFragment, rawFragment) = splitFragment(line)
+        guard let components = URLComponents(string: beforeFragment),
               let host = components.host, !host.isEmpty
         else {
             throw parserError("Invalid VLESS URI.")
@@ -200,7 +201,7 @@ public enum NodeURIParser {
         }
         let port = components.port ?? 443
         let query = queryDict(components)
-        let tag = (components.fragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
+        let tag = (rawFragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
 
         var result: [String: Any] = [
             "type": "vless",
@@ -256,7 +257,8 @@ public enum NodeURIParser {
     // MARK: - Trojan (trojan://)
 
     private static func parseTrojan(_ line: String) throws -> [String: Any] {
-        guard let components = URLComponents(string: line),
+        let (beforeFragment, rawFragment) = splitFragment(line)
+        guard let components = URLComponents(string: beforeFragment),
               let host = components.host, !host.isEmpty
         else {
             throw parserError("Invalid Trojan URI.")
@@ -267,7 +269,7 @@ public enum NodeURIParser {
         }
         let port = components.port ?? 443
         let query = queryDict(components)
-        let tag = (components.fragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
+        let tag = (rawFragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
 
         var tls: [String: Any] = ["enabled": true]
         if let sni = query["sni"]?.nonEmpty ?? query["peer"]?.nonEmpty {
@@ -313,7 +315,8 @@ public enum NodeURIParser {
         } else {
             normalizedLine = line
         }
-        guard let components = URLComponents(string: normalizedLine),
+        let (beforeFragment, rawFragment) = splitFragment(normalizedLine)
+        guard let components = URLComponents(string: beforeFragment),
               let host = components.host, !host.isEmpty
         else {
             throw parserError("Invalid Hysteria2 URI.")
@@ -321,7 +324,7 @@ public enum NodeURIParser {
         let password = decodedPercent(components.user ?? "") ?? (components.user ?? "")
         let port = components.port ?? 443
         let query = queryDict(components)
-        let tag = (components.fragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
+        let tag = (rawFragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
 
         var tls: [String: Any] = ["enabled": true]
         if let sni = query["sni"]?.nonEmpty ?? query["peer"]?.nonEmpty {

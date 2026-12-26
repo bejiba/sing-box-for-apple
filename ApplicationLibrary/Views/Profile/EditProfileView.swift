@@ -54,7 +54,7 @@ public struct EditProfileView: View {
                     FormTextItem("Last Updated", profile.lastUpdated!.myFormat)
                 }
             }
-            Section("Action") {
+            Section {
                 #if os(iOS) || os(macOS)
                     if let profileID = profile.id {
                         FormNavigationLink {
@@ -108,15 +108,27 @@ public struct EditProfileView: View {
                     Label("Delete", systemImage: "trash.fill")
                 }
                 .foregroundColor(.red)
+            } header: {
+                Text("Action")
+            } footer: {
+                if profile.type == .remote {
+                    Text("Updating a remote profile will overwrite local changes made in Visual Editor.")
+                }
             }
         }
         .onChangeCompat(of: profile.name) {
+            isChanged = true
+        }
+        .onChangeCompat(of: profile.path) {
             isChanged = true
         }
         .onChangeCompat(of: profile.remoteURL) {
             isChanged = true
         }
         .onChangeCompat(of: profile.autoUpdate) {
+            isChanged = true
+        }
+        .onChangeCompat(of: profile.autoUpdateInterval) {
             isChanged = true
         }
         .disabled(isLoading)
@@ -184,6 +196,7 @@ public struct EditProfileView: View {
                 try await ProfileUpdateTask.configure()
             #endif
         } catch {
+            isLoading = false
             alert = Alert(error)
             return
         }

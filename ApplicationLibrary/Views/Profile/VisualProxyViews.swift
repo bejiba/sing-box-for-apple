@@ -12,7 +12,6 @@
 
     @MainActor
     public struct VisualProxyListView: View {
-        @Environment(\.dismiss) private var dismiss
         @EnvironmentObject private var environments: ExtensionEnvironments
 
         private let profileID: Int64
@@ -27,6 +26,7 @@
         @State private var pendingDeleteReferences: [String] = []
         @State private var showDeleteConfirmation = false
         @State private var alert: Alert?
+        @State private var suppressNextProfileUpdate = false
 
         #if os(iOS)
             @State private var editMode = EditMode.inactive
@@ -52,7 +52,7 @@
                         .foregroundColor(.secondary)
                 } else {
                     Section {
-                        ForEach(proxies) { proxy in
+                        ForEach(Array(proxies.enumerated()), id: \.element.id) { index, proxy in
                             #if os(iOS)
                                 if editMode.isEditing {
                                     proxyRow(proxy)
@@ -71,6 +71,27 @@
                                     proxyRow(proxy)
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    if index > 0 {
+                                        Button {
+                                            moveProxies(from: IndexSet(integer: index), to: index - 1)
+                                        } label: {
+                                            Label(String(localized: "Move Up"), systemImage: "arrow.up")
+                                        }
+                                    }
+                                    if index < proxies.count - 1 {
+                                        Button {
+                                            moveProxies(from: IndexSet(integer: index), to: index + 2)
+                                        } label: {
+                                            Label(String(localized: "Move Down"), systemImage: "arrow.down")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        requestDeleteProxies(at: IndexSet(integer: index))
+                                    } label: {
+                                        Label(String(localized: "Delete"), systemImage: "trash")
+                                    }
+                                }
                             #endif
                         }
                         .onMove(perform: moveProxies)
@@ -84,34 +105,23 @@
             .navigationTitle("Proxies")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                .navigationBarBackButtonHidden(true)
                 .toolbar {
-                    ToolbarItemGroup(placement: .navigationBarLeading) {
-                        Button {
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                    .font(.body.weight(.semibold))
-                                Text("Visual Editor")
-                            }
-                        }
-
+                    ToolbarItemGroup(placement: .navigationBarTrailing) {
                         if !proxies.isEmpty || editMode == .active {
                             EditButton()
                         }
-                    }
-                    ToolbarItemGroup(placement: .navigationBarTrailing) {
                         Button {
                             isImporting = true
                         } label: {
                             Image(systemName: "link.badge.plus")
                         }
+                        .disabled(isLoading)
                         Button {
                             isCreating = true
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .disabled(isLoading)
                     }
                 }
                 .environment(\.editMode, $editMode)
@@ -123,11 +133,13 @@
                         } label: {
                             Image(systemName: "link.badge.plus")
                         }
+                        .disabled(isLoading)
                         Button {
                             isCreating = true
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .disabled(isLoading)
                     }
                 }
             #endif
@@ -169,6 +181,13 @@
             }
             .alertBinding($alert)
             .onAppear { reload() }
+            .onReceive(environments.profileUpdate) { _ in
+                if suppressNextProfileUpdate {
+                    suppressNextProfileUpdate = false
+                    return
+                }
+                reload()
+            }
         }
 
         @ViewBuilder
@@ -237,29 +256,64 @@
             }
         }
 
-        private func saveProxy(_ dict: [String: Any], originalTag: String?) async throws {
-            try store.upsertOutbound(dict, originalTag: originalTag)
-            try await store.save(validateKernel: false)
+        private func notifyProfileUpdated() {
+            suppressNextProfileUpdate = true
             environments.profileUpdate.send()
-            reload()
+        }
+
+        private func saveProxy(_ dict: [String: Any], originalTag: String?) async throws {
+            guard store.isLoaded else {
+                throw NSError(domain: "VisualProxyListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
+            }
+            let previousOutbounds = store.outbounds
+            let previousRoute = store.rootObject["route"]
+            let previousDNS = store.rootObject["dns"]
+            do {
+                try store.upsertOutbound(dict, originalTag: originalTag)
+                try await store.save(validateKernel: true)
+            } catch {
+                store.rootObject["outbounds"] = previousOutbounds
+                if let previousRoute { store.rootObject["route"] = previousRoute } else { store.rootObject.removeValue(forKey: "route") }
+                if let previousDNS { store.rootObject["dns"] = previousDNS } else { store.rootObject.removeValue(forKey: "dns") }
+                reload()
+                throw error
+            }
+            proxies = mapProxyItems(store.proxyOutbounds)
+            notifyProfileUpdated()
+            await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
         }
 
         private func importNodes(_ parsedOutbounds: [[String: Any]]) async throws {
-            store.appendProxies(parsedOutbounds)
-            try await store.save(validateKernel: false)
-            environments.profileUpdate.send()
-            reload()
+            guard store.isLoaded else {
+                throw NSError(domain: "VisualProxyListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
+            }
+            let previousOutbounds = store.outbounds
+            do {
+                store.appendProxies(parsedOutbounds)
+                try await store.save(validateKernel: true)
+            } catch {
+                store.rootObject["outbounds"] = previousOutbounds
+                reload()
+                throw error
+            }
+            proxies = mapProxyItems(store.proxyOutbounds)
+            notifyProfileUpdated()
+            await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
         }
 
         private func moveProxies(from source: IndexSet, to destination: Int) {
+            guard !isLoading, store.isLoaded else { return }
             var current = store.proxyOutbounds
             current.move(fromOffsets: source, toOffset: destination)
             store.replaceProxyOutbounds(current)
             proxies = mapProxyItems(store.proxyOutbounds)
             Task {
                 do {
-                    try await store.save(validateKernel: false)
-                    environments.profileUpdate.send()
+                    try await store.save(validateKernel: true)
+                    await MainActor.run {
+                        notifyProfileUpdated()
+                    }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
                     await MainActor.run {
                         alert = Alert(error)
@@ -270,6 +324,7 @@
         }
 
         private func requestDeleteProxies(at offsets: IndexSet) {
+            guard !isLoading, store.isLoaded else { return }
             let targets = offsets.compactMap { index -> String? in
                 guard index < proxies.count else { return nil }
                 return proxies[index].tag
@@ -302,15 +357,18 @@
                             store.outbounds = list
                         }
                     }
-                    try await store.save(validateKernel: false)
+                    try await store.save(validateKernel: true)
                     await MainActor.run {
                         pendingDeleteTags = []
                         pendingDeleteReferences = []
                         proxies = mapProxyItems(store.proxyOutbounds)
-                        environments.profileUpdate.send()
+                        notifyProfileUpdated()
                     }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
                     await MainActor.run {
+                        pendingDeleteTags = []
+                        pendingDeleteReferences = []
                         alert = Alert(error)
                         reload()
                     }
@@ -327,12 +385,9 @@
         let onImport: ([[String: Any]]) async throws -> Void
 
         @State private var rawURIText = ""
+        @State private var previewResult = NodeURIParser.ParseBatchResult(outbounds: [], errors: [])
         @State private var isImporting = false
         @State private var alert: Alert?
-
-        private var previewResult: NodeURIParser.ParseBatchResult {
-            NodeURIParser.parseMultiple(rawURIText)
-        }
 
         var body: some View {
             Form {
@@ -413,6 +468,9 @@
                     }
                 }
             #endif
+            .onChangeCompat(of: rawURIText) { newValue in
+                previewResult = NodeURIParser.parseMultiple(newValue)
+            }
             .alertBinding($alert)
         }
 
@@ -479,34 +537,35 @@
         let onSave: ([String: Any], String?) async throws -> Void
 
         @State private var rawObject: [String: Any] = [:]
+        @State private var hasLoaded = false
         @State private var tag = ""
         @State private var type = "shadowsocks"
         @State private var server = ""
-        @State private var serverPort = 443
+        @State private var serverPortText = "443"
+
+        // Shared Password (Shadowsocks / Trojan / Hysteria2)
+        @State private var password = ""
 
         // Shadowsocks
         @State private var ssMethod = "2022-blake3-aes-128-gcm"
-        @State private var ssPassword = ""
         @State private var ssPlugin = ""
         @State private var ssPluginOpts = ""
 
         // VMess / VLESS
         @State private var uuid = ""
         @State private var vmessSecurity = "auto"
-        @State private var vmessAlterID = 0
+        @State private var vmessAlterIDText = "0"
         @State private var vlessFlow = ""
         @State private var packetEncoding = ""
 
-        // Trojan / Hysteria2
-        @State private var password = ""
-
-        // Hysteria / Hysteria2
+        // Hysteria (v1) / Hysteria2
         @State private var hyProtocol = "udp"
         @State private var hyAuthStr = ""
+        @State private var hyObfs = ""
         @State private var upMbps = ""
         @State private var downMbps = ""
-        @State private var obfsType = "none"
-        @State private var obfsPassword = ""
+        @State private var hy2ObfsType = "none"
+        @State private var hy2ObfsPassword = ""
 
         // TLS
         @State private var tlsExpanded = false
@@ -537,6 +596,8 @@
         // Raw JSON fallback
         @State private var rawExpanded = false
         @State private var rawJSONDraft = ""
+        @State private var rawJSONBaseline = ""
+        @State private var rawJSONDirty = false
         @State private var rawJSONError: String?
 
         @State private var isSaving = false
@@ -581,7 +642,7 @@
                     }
 
                     FormRowField(title: String(localized: "Port")) {
-                        TextField(String(localized: "Port"), value: $serverPort, format: .number)
+                        TextField(String(localized: "Port"), text: $serverPortText, prompt: Text("443"))
                             .multilineTextAlignment(.trailing)
                             #if os(iOS)
                                 .keyboardType(.numberPad)
@@ -621,6 +682,11 @@
                                 }
                             }
                             Toggle("Reality", isOn: $realityEnabled)
+                                .onChangeCompat(of: realityEnabled) { enabled in
+                                    if enabled && !utlsEnabled {
+                                        utlsEnabled = true
+                                    }
+                                }
                             if realityEnabled {
                                 FormRowField(title: "Public Key") {
                                     TextField("public_key", text: $realityPublicKey)
@@ -715,16 +781,27 @@
                         Button(String(localized: "Apply Raw JSON to Form")) {
                             applyRawDraftToForm()
                         }
+                        if rawJSONDirty {
+                            Text(String(localized: "Unapplied Raw JSON edits will be used when saving."))
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
                         if let rawJSONError {
                             Text(rawJSONError)
                                 .font(.caption)
                                 .foregroundColor(.red)
                         }
                     }
+                    .onChangeCompat(of: rawJSONDraft) { newValue in
+                        if newValue != rawJSONBaseline {
+                            rawJSONDirty = true
+                        }
+                    }
                     .onChangeCompat(of: rawExpanded) { expanded in
-                        if expanded {
+                        if expanded && !rawJSONDirty {
                             let built = buildMergedDictionary()
                             if let formatted = try? ConfigEditorStore.serialize(built) {
+                                rawJSONBaseline = formatted
                                 rawJSONDraft = formatted
                                 rawJSONError = nil
                             }
@@ -732,12 +809,14 @@
                     }
                 }
             }
+            .disabled(isSaving)
             .navigationTitle("Proxy")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("Store") { save() }
@@ -748,6 +827,7 @@
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Store") { save() }
@@ -757,6 +837,8 @@
             #endif
             .alertBinding($alert)
             .onAppear {
+                guard !hasLoaded else { return }
+                hasLoaded = true
                 loadInitial()
             }
         }
@@ -780,7 +862,7 @@
                     }
                 }
                 FormRowField(title: String(localized: "Password")) {
-                    TextField(String(localized: "Password"), text: $ssPassword, prompt: Text("Required"))
+                    TextField(String(localized: "Password"), text: $password, prompt: Text("Required"))
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabledCompat(true)
                         #if os(iOS)
@@ -821,7 +903,7 @@
                     }
                 }
                 FormRowField(title: "Alter ID") {
-                    TextField("0", value: $vmessAlterID, format: .number)
+                    TextField("0", text: $vmessAlterIDText, prompt: Text("0"))
                         .multilineTextAlignment(.trailing)
                         #if os(iOS)
                             .keyboardType(.numberPad)
@@ -891,7 +973,7 @@
                         #endif
                 }
                 FormRowField(title: "Obfs") {
-                    TextField("obfs", text: $obfsPassword)
+                    TextField("obfs", text: $hyObfs)
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabledCompat(true)
                         #if os(iOS)
@@ -922,13 +1004,13 @@
                             .keyboardType(.numberPad)
                         #endif
                 }
-                Picker("Obfs", selection: $obfsType) {
+                Picker("Obfs", selection: $hy2ObfsType) {
                     Text(String(localized: "None")).tag("none")
                     Text("salamander").tag("salamander")
                 }
-                if obfsType != "none" {
+                if hy2ObfsType != "none" {
                     FormRowField(title: String(localized: "Obfs Password")) {
-                        TextField("obfs password", text: $obfsPassword)
+                        TextField("obfs password", text: $hy2ObfsPassword)
                             .multilineTextAlignment(.trailing)
                             .autocorrectionDisabledCompat(true)
                             #if os(iOS)
@@ -961,25 +1043,26 @@
             tag = (dict["tag"] as? String) ?? ""
             type = (dict["type"] as? String) ?? "shadowsocks"
             server = (dict["server"] as? String) ?? ""
-            serverPort = (dict["server_port"] as? Int) ?? (dict["server_port"] as? NSNumber)?.intValue ?? 443
+            let parsedPort = (dict["server_port"] as? Int) ?? (dict["server_port"] as? NSNumber)?.intValue ?? 443
+            serverPortText = "\(parsedPort)"
+
+            // Shared password
+            password = (dict["password"] as? String) ?? ""
 
             // Shadowsocks
             ssMethod = (dict["method"] as? String) ?? "2022-blake3-aes-128-gcm"
-            ssPassword = (dict["password"] as? String) ?? ""
             ssPlugin = (dict["plugin"] as? String) ?? ""
             ssPluginOpts = (dict["plugin_opts"] as? String) ?? ""
 
             // VMess / VLESS
             uuid = (dict["uuid"] as? String) ?? ""
             vmessSecurity = (dict["security"] as? String) ?? "auto"
-            vmessAlterID = (dict["alter_id"] as? Int) ?? (dict["alter_id"] as? NSNumber)?.intValue ?? 0
+            let parsedAlterID = (dict["alter_id"] as? Int) ?? (dict["alter_id"] as? NSNumber)?.intValue ?? 0
+            vmessAlterIDText = "\(parsedAlterID)"
             vlessFlow = (dict["flow"] as? String) ?? ""
             packetEncoding = (dict["packet_encoding"] as? String) ?? ""
 
-            // Trojan / Hysteria2
-            password = (dict["password"] as? String) ?? ""
-
-            // Hysteria / Hysteria2
+            // Hysteria (v1) / Hysteria2
             hyProtocol = (dict["protocol"] as? String) ?? "udp"
             hyAuthStr = (dict["auth_str"] as? String) ?? ""
             if let up = (dict["up_mbps"] as? Int) ?? (dict["up_mbps"] as? NSNumber)?.intValue {
@@ -993,14 +1076,17 @@
                 downMbps = ""
             }
             if let obfsDict = dict["obfs"] as? [String: Any] {
-                obfsType = (obfsDict["type"] as? String) ?? "none"
-                obfsPassword = (obfsDict["password"] as? String) ?? ""
+                hy2ObfsType = (obfsDict["type"] as? String) ?? "none"
+                hy2ObfsPassword = (obfsDict["password"] as? String) ?? ""
+                hyObfs = ""
             } else if let obfsStr = dict["obfs"] as? String {
-                obfsType = obfsStr.isEmpty ? "none" : "salamander"
-                obfsPassword = obfsStr
+                hyObfs = obfsStr
+                hy2ObfsType = "none"
+                hy2ObfsPassword = ""
             } else {
-                obfsType = "none"
-                obfsPassword = ""
+                hyObfs = ""
+                hy2ObfsType = "none"
+                hy2ObfsPassword = ""
             }
 
             // TLS
@@ -1018,6 +1104,7 @@
                     utlsFingerprint = (utls["fingerprint"] as? String) ?? "chrome"
                 } else {
                     utlsEnabled = false
+                    utlsFingerprint = "chrome"
                 }
                 if let reality = tls["reality"] as? [String: Any] {
                     realityEnabled = (reality["enabled"] as? Bool) ?? false
@@ -1025,6 +1112,8 @@
                     realityShortID = (reality["short_id"] as? String) ?? ""
                 } else {
                     realityEnabled = false
+                    realityPublicKey = ""
+                    realityShortID = ""
                 }
             } else {
                 tlsEnabled = false
@@ -1032,7 +1121,10 @@
                 tlsInsecure = false
                 tlsALPN = ""
                 utlsEnabled = false
+                utlsFingerprint = "chrome"
                 realityEnabled = false
+                realityPublicKey = ""
+                realityShortID = ""
             }
 
             // Transport
@@ -1069,7 +1161,10 @@
                 muxPadding = false
             }
 
-            rawJSONDraft = (try? ConfigEditorStore.serialize(dict)) ?? "{}"
+            let serialized = (try? ConfigEditorStore.serialize(dict)) ?? "{}"
+            rawJSONBaseline = serialized
+            rawJSONDraft = serialized
+            rawJSONDirty = false
         }
 
         private func applyRawDraftToForm() {
@@ -1105,14 +1200,15 @@
             if !trimmedServer.isEmpty {
                 obj["server"] = trimmedServer
             }
-            if serverPort > 0 {
-                obj["server_port"] = serverPort
+            let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsedPort = Int(trimmedPort), parsedPort > 0 {
+                obj["server_port"] = parsedPort
             }
 
             switch lowerType {
             case "shadowsocks":
                 obj["method"] = ssMethod
-                obj["password"] = ssPassword
+                obj["password"] = password
                 let pluginTrimmed = ssPlugin.trimmingCharacters(in: .whitespacesAndNewlines)
                 if pluginTrimmed.isEmpty {
                     obj.removeValue(forKey: "plugin")
@@ -1130,8 +1226,9 @@
             case "vmess":
                 obj["uuid"] = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
                 obj["security"] = vmessSecurity
-                if vmessAlterID > 0 {
-                    obj["alter_id"] = vmessAlterID
+                let parsedAlterID = Int(vmessAlterIDText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                if parsedAlterID > 0 {
+                    obj["alter_id"] = parsedAlterID
                 } else {
                     obj.removeValue(forKey: "alter_id")
                 }
@@ -1150,16 +1247,16 @@
                 setOptionalString(&obj, key: "auth_str", value: hyAuthStr)
                 setOptionalInt(&obj, key: "up_mbps", raw: upMbps)
                 setOptionalInt(&obj, key: "down_mbps", raw: downMbps)
-                setOptionalString(&obj, key: "obfs", value: obfsPassword)
+                setOptionalString(&obj, key: "obfs", value: hyObfs)
 
             case "hysteria2":
                 obj["password"] = password
                 setOptionalInt(&obj, key: "up_mbps", raw: upMbps)
                 setOptionalInt(&obj, key: "down_mbps", raw: downMbps)
-                if obfsType != "none" {
+                if hy2ObfsType != "none" {
                     var obfsDict = (obj["obfs"] as? [String: Any]) ?? [:]
-                    obfsDict["type"] = obfsType
-                    setOptionalString(&obfsDict, key: "password", value: obfsPassword)
+                    obfsDict["type"] = hy2ObfsType
+                    setOptionalString(&obfsDict, key: "password", value: hy2ObfsPassword)
                     obj["obfs"] = obfsDict
                 } else {
                     obj.removeValue(forKey: "obfs")
@@ -1215,6 +1312,8 @@
                 var transport = (obj["transport"] as? [String: Any]) ?? [:]
                 transport["type"] = transportType
                 if transportType == "ws" {
+                    transport.removeValue(forKey: "host")
+                    transport.removeValue(forKey: "service_name")
                     setOptionalString(&transport, key: "path", value: transportPath)
                     let hostTrimmed = transportHost.trimmingCharacters(in: .whitespacesAndNewlines)
                     if hostTrimmed.isEmpty {
@@ -1227,8 +1326,12 @@
                         headers["Host"] = hostTrimmed
                         transport["headers"] = headers
                     }
-                    transport.removeValue(forKey: "service_name")
                 } else if transportType == "http" {
+                    transport.removeValue(forKey: "service_name")
+                    if var headers = transport["headers"] as? [String: Any] {
+                        headers.removeValue(forKey: "Host")
+                        if headers.isEmpty { transport.removeValue(forKey: "headers") } else { transport["headers"] = headers }
+                    }
                     setOptionalString(&transport, key: "path", value: transportPath)
                     let hosts = transportHost
                         .split(separator: ",")
@@ -1239,16 +1342,23 @@
                     } else {
                         transport["host"] = hosts
                     }
-                    transport.removeValue(forKey: "service_name")
                 } else if transportType == "httpupgrade" {
+                    transport.removeValue(forKey: "service_name")
+                    if var headers = transport["headers"] as? [String: Any] {
+                        headers.removeValue(forKey: "Host")
+                        if headers.isEmpty { transport.removeValue(forKey: "headers") } else { transport["headers"] = headers }
+                    }
                     setOptionalString(&transport, key: "path", value: transportPath)
                     setOptionalString(&transport, key: "host", value: transportHost)
-                    transport.removeValue(forKey: "service_name")
                 } else if transportType == "grpc" {
-                    setOptionalString(&transport, key: "service_name", value: transportServiceName)
                     transport.removeValue(forKey: "path")
+                    transport.removeValue(forKey: "host")
+                    transport.removeValue(forKey: "headers")
+                    setOptionalString(&transport, key: "service_name", value: transportServiceName)
                 } else {
                     transport.removeValue(forKey: "path")
+                    transport.removeValue(forKey: "host")
+                    transport.removeValue(forKey: "headers")
                     transport.removeValue(forKey: "service_name")
                 }
                 obj["transport"] = transport
@@ -1294,20 +1404,75 @@
         }
 
         private func save() {
-            let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedTag.isEmpty else {
-                alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
-                return
-            }
-            if Self.standardProtocols.contains(type.lowercased()) {
-                let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedServer.isEmpty else {
-                    alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
+            let merged: [String: Any]
+            if rawJSONDirty {
+                do {
+                    let parsed = try ConfigEditorStore.parse(rawJSONDraft)
+                    let parsedTag = ((parsed["tag"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !parsedTag.isEmpty else {
+                        alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
+                        return
+                    }
+                    var sanitized = parsed
+                    sanitized["tag"] = parsedTag
+                    merged = sanitized
+                    rawJSONError = nil
+                } catch {
+                    rawJSONError = error.localizedDescription
+                    alert = Alert(error)
                     return
                 }
+            } else {
+                let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedTag.isEmpty else {
+                    alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
+                    return
+                }
+                let lowerType = type.lowercased()
+                if Self.standardProtocols.contains(lowerType) {
+                    let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedServer.isEmpty else {
+                        alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
+                        return
+                    }
+                    let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let parsedPort = Int(trimmedPort), (1 ... 65535).contains(parsedPort) else {
+                        alert = Alert(errorMessage: String(localized: "Port must be a number between 1 and 65535."))
+                        return
+                    }
+                }
+                if lowerType == "vmess" {
+                    let trimmedAlterID = vmessAlterIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedAlterID.isEmpty {
+                        guard let parsedAlter = Int(trimmedAlterID), parsedAlter >= 0 else {
+                            alert = Alert(errorMessage: String(localized: "Alter ID must be a non-negative integer."))
+                            return
+                        }
+                    }
+                }
+                if lowerType == "hysteria" || lowerType == "hysteria2" {
+                    let trimmedUp = upMbps.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedUp.isEmpty {
+                        guard let v = Int(trimmedUp), v > 0 else {
+                            alert = Alert(errorMessage: String(localized: "Up (Mbps) must be a positive integer."))
+                            return
+                        }
+                    }
+                    let trimmedDown = downMbps.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedDown.isEmpty {
+                        guard let v = Int(trimmedDown), v > 0 else {
+                            alert = Alert(errorMessage: String(localized: "Down (Mbps) must be a positive integer."))
+                            return
+                        }
+                    }
+                }
+                if tlsEnabled && realityEnabled && !utlsEnabled {
+                    alert = Alert(errorMessage: String(localized: "Reality requires uTLS to be enabled."))
+                    return
+                }
+                merged = buildMergedDictionary()
             }
 
-            let merged = buildMergedDictionary()
             isSaving = true
             Task {
                 do {

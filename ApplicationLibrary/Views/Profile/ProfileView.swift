@@ -88,17 +88,17 @@ public struct ProfileView: View {
                                 }
 
                                 if let current = selectedProfile {
-                                    Section("Edit") {
+                                    Section {
                                         FormNavigationLink {
                                             EditProfileContentView(
-                                                EditProfileContentView.Context(profileID: current.id, readOnly: false)
+                                                EditProfileContentView.Context(profileID: current.id, readOnly: current.type == .remote)
                                             )
                                         } label: {
                                             Label {
-                                                Text("Edit Content")
+                                                Text(current.type == .remote ? "View Content" : "Edit Content")
                                                     .foregroundColor(.primary)
                                             } icon: {
-                                                Image(systemName: "square.and.pencil")
+                                                Image(systemName: current.type == .remote ? "doc.fill" : "square.and.pencil")
                                                     .foregroundColor(.accentColor)
                                             }
                                         }
@@ -113,6 +113,12 @@ public struct ProfileView: View {
                                                 Image(systemName: "face.smiling")
                                                     .foregroundColor(.accentColor)
                                             }
+                                        }
+                                    } header: {
+                                        Text("Edit")
+                                    } footer: {
+                                        if current.type == .remote {
+                                            Text("Updating a remote profile will overwrite local changes made in Visual Editor.")
                                         }
                                     }
                                 }

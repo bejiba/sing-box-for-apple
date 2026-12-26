@@ -288,47 +288,83 @@
             guard let profileID else { return }
             isSaving = true
             defer { isSaving = false }
+            let store = ConfigEditorStore(profileID: profileID)
+            let loadedExisting: Bool
             do {
-                let store = ConfigEditorStore(profileID: profileID)
                 try await store.load()
-                let normalized = try store.replaceRoot(withJSON: profileContent)
-                try await store.save(validateKernel: true)
-                let savedText = (try? store.formattedJSON()) ?? normalized
-                await MainActor.run {
-                    profile = store.profile
-                    profileContent = savedText
-                    isChanged = false
-                    environments.profileUpdate.send()
-                }
+                loadedExisting = true
             } catch {
-                // Fallback if file couldn't load initially as valid JSON, validate raw text directly
+                loadedExisting = false
+            }
+
+            if loadedExisting {
                 do {
-                    guard let fetched = try await ProfileManager.get(profileID) else {
-                        throw error
-                    }
-                    let parsed = try ConfigEditorStore.parse(profileContent)
-                    let formatted = try ConfigEditorStore.serialize(parsed)
-                    let extracted = SubnetConfigPreprocessor.extractAndNormalize(
-                        rawJSON: formatted,
-                        profileID: profileID,
-                        persist: true
-                    )
-                    let finalParsed = try ConfigEditorStore.parse(extracted.sanitizedJSON)
-                    let finalJSON = try ConfigEditorStore.serialize(finalParsed)
-                    try ConfigEditorStore.validateKernelConfig(finalJSON, profileID: profileID)
-                    try fetched.write(finalJSON)
-                    fetched.lastUpdated = Date()
-                    try? await ProfileManager.update(fetched)
+                    let normalized = try store.replaceRoot(withJSON: profileContent)
+                    try await store.save(validateKernel: true)
+                    let savedText = (try? store.formattedJSON()) ?? normalized
                     await MainActor.run {
-                        profile = fetched
-                        profileContent = finalJSON
+                        profile = store.profile
+                        profileContent = savedText
                         isChanged = false
                         environments.profileUpdate.send()
                     }
-                } catch let innerError {
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
+                } catch {
                     await MainActor.run {
-                        alert = Alert(innerError)
+                        alert = Alert(error)
                     }
+                }
+                return
+            }
+
+            // Fallback if existing file couldn't load initially as valid JSON
+            do {
+                guard let fetched = try await ProfileManager.get(profileID) else {
+                    throw NSError(domain: "EditProfileContentView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Profile not found.")])
+                }
+                let parsed = try ConfigEditorStore.parse(profileContent)
+                let formatted = try ConfigEditorStore.serialize(parsed)
+                let extracted = SubnetConfigPreprocessor.extractAndNormalize(
+                    rawJSON: formatted,
+                    profileID: profileID,
+                    persist: false
+                )
+                let finalParsed = try ConfigEditorStore.parse(extracted.sanitizedJSON)
+                let finalJSON = try ConfigEditorStore.serialize(finalParsed)
+                try ConfigEditorStore.validateKernelConfig(finalJSON, profileID: profileID)
+
+                let previousSubnetGroups = !extracted.extractedGroups.isEmpty ? SubnetPolicyStore.shared.groups(for: profileID) : []
+                let previousDiskJSON = try? fetched.read()
+                var didWriteDisk = false
+                do {
+                    if !extracted.extractedGroups.isEmpty {
+                        for group in extracted.extractedGroups {
+                            try SubnetPolicyStore.shared.upsertGroup(group, for: profileID)
+                        }
+                    }
+                    try fetched.write(finalJSON)
+                    didWriteDisk = true
+                    fetched.lastUpdated = Date()
+                    try await ProfileManager.update(fetched)
+                } catch {
+                    if didWriteDisk, let previousDiskJSON {
+                        try? fetched.write(previousDiskJSON)
+                    }
+                    if !extracted.extractedGroups.isEmpty {
+                        try? SubnetPolicyStore.shared.saveGroups(previousSubnetGroups, for: profileID)
+                    }
+                    throw error
+                }
+                await MainActor.run {
+                    profile = fetched
+                    profileContent = finalJSON
+                    isChanged = false
+                    environments.profileUpdate.send()
+                }
+                await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
+            } catch {
+                await MainActor.run {
+                    alert = Alert(error)
                 }
             }
         }

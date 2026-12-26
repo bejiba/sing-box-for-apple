@@ -126,7 +126,7 @@
                 do {
                     if let profile = try await ProfileManager.get(profileID) {
                         let raw = try profile.read()
-                        let tags = SubnetConfigPreprocessor.availableOutboundTags(from: raw)
+                        let tags = ConfigJSONHelper.allOutboundTags(from: raw, profileID: profileID)
                         await MainActor.run {
                             availableOutbounds = tags
                         }
@@ -140,20 +140,24 @@
         }
 
         private func deleteGroups(at offsets: IndexSet) {
+            let previous = groups
             let toRemove = offsets.map { groups[$0] }
             groups.remove(atOffsets: offsets)
             do {
                 try SubnetPolicyStore.shared.saveGroups(groups, for: profileID)
+                environments.profileUpdate.send()
                 if environments.extensionProfile?.status.isConnectedStrict == true, !toRemove.isEmpty {
                     restartPromptPresented = true
                 }
             } catch {
+                groups = previous
                 alert = Alert(error)
             }
         }
 
         private func handleSaveOutcome(_ outcome: SubnetSaveOutcome) {
             reloadData()
+            environments.profileUpdate.send()
             switch outcome {
             case .hotReloaded:
                 pendingToast = String(localized: "Applied immediately via hot reload.")

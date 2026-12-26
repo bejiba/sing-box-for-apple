@@ -52,7 +52,7 @@
                 } header: {
                     Text("CA Certificate")
                 } footer: {
-                    Text("Note: Stock sing-box v1.10.0 core does not perform TLS MitM decryption. This CA certificate is generated locally for configuration readiness and export.")
+                    Text("Note: Stock sing-box v1.11.0 core does not perform TLS MitM decryption. This CA certificate is generated locally for configuration readiness and export.")
                 }
 
                 Section {
@@ -144,6 +144,7 @@
 
     @MainActor
     public struct MitMHostnamesView: View {
+        @EnvironmentObject private var environments: ExtensionEnvironments
         private let profileID: Int64
         @State private var hostnames: [String] = []
         @State private var newHostname = ""
@@ -163,6 +164,9 @@
                                 .textInputAutocapitalization(.never)
                                 .keyboardType(.URL)
                             #endif
+                            .onSubmit {
+                                addHostname()
+                            }
                         Button("Add") {
                             addHostname()
                         }
@@ -186,7 +190,7 @@
                 } header: {
                     Text("Hostnames")
                 } footer: {
-                    Text("Saved locally per profile. Note: Stock sing-box v1.10.0 core does not perform HTTPS MitM decryption.")
+                    Text("Saved locally per profile. Note: Stock sing-box v1.11.0 core does not perform HTTPS MitM decryption.")
                 }
             }
             .navigationTitle("Hostnames")
@@ -207,7 +211,9 @@
                 do {
                     try SurgeStyleStore.shared.saveHostnames(hostnames, for: profileID)
                     newHostname = ""
+                    environments.profileUpdate.send()
                 } catch {
+                    hostnames.removeAll { $0 == trimmed }
                     alert = Alert(error)
                 }
             } else {
@@ -216,10 +222,13 @@
         }
 
         private func deleteHostnames(at offsets: IndexSet) {
+            let previous = hostnames
             hostnames.remove(atOffsets: offsets)
             do {
                 try SurgeStyleStore.shared.saveHostnames(hostnames, for: profileID)
+                environments.profileUpdate.send()
             } catch {
+                hostnames = previous
                 alert = Alert(error)
             }
         }
@@ -229,6 +238,7 @@
 
     @MainActor
     public struct RewriteRulesView: View {
+        @EnvironmentObject private var environments: ExtensionEnvironments
         private let profileID: Int64
         @State private var rules: [RewriteRuleItem] = []
         @State private var isCreating = false
@@ -274,7 +284,7 @@
                         .onDelete(perform: deleteRules)
                     }
                 } footer: {
-                    Text("Saved locally per profile. Note: Stock sing-box v1.10.0 core does not execute HTTP rewrite or script rules.")
+                    Text("Saved locally per profile. Note: Stock sing-box v1.11.0 core does not execute HTTP rewrite or script rules.")
                 }
             }
             .navigationTitle("Rewrite")
@@ -319,6 +329,7 @@
         private func persist() {
             do {
                 try SurgeStyleStore.shared.saveRewriteRules(rules, for: profileID)
+                environments.profileUpdate.send()
             } catch {
                 alert = Alert(error)
             }
@@ -341,6 +352,7 @@
         @State private var target = ""
         @State private var note = ""
         @State private var enabled = true
+        @State private var hasLoaded = false
 
         var body: some View {
             Form {
@@ -388,6 +400,8 @@
                 }
             #endif
             .onAppear {
+                guard !hasLoaded else { return }
+                hasLoaded = true
                 if let initial {
                     pattern = initial.pattern
                     type = initial.type
@@ -431,7 +445,7 @@
                         Text("No rewrite history recorded.")
                             .foregroundColor(.secondary)
                     } footer: {
-                        Text("Note: Stock sing-box v1.10.0 core does not perform HTTPS MitM decryption or HTTP rewrite interception, so no rewrite records will be generated at runtime.")
+                        Text("Note: Stock sing-box v1.11.0 core does not perform HTTPS MitM decryption or HTTP rewrite interception, so no rewrite records will be generated at runtime.")
                     }
                 } else {
                     ForEach(history) { item in
@@ -484,6 +498,7 @@
 
     @MainActor
     public struct ModulesListView: View {
+        @EnvironmentObject private var environments: ExtensionEnvironments
         private let profileID: Int64
         @State private var modules: [ModuleItem] = []
         @State private var isCreating = false
@@ -554,6 +569,7 @@
         private func persist() {
             do {
                 try SurgeStyleStore.shared.saveModules(modules, for: profileID)
+                environments.profileUpdate.send()
             } catch {
                 alert = Alert(error)
             }

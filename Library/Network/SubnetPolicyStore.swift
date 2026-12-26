@@ -124,6 +124,55 @@ public final class SubnetPolicyStore {
         try? writeAllLocked(all)
     }
 
+    public func renameOutboundReferences(from oldTag: String, to newTag: String, for profileID: Int64) throws {
+        guard !oldTag.isEmpty, oldTag != newTag else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        guard var list = all[key] else { return }
+        var changed = false
+        for i in list.indices {
+            if list[i].defaultOutbound == oldTag {
+                list[i].defaultOutbound = newTag
+                changed = true
+            }
+            for r in list[i].rules.indices where list[i].rules[r].outboundTag == oldTag {
+                list[i].rules[r].outboundTag = newTag
+                changed = true
+            }
+        }
+        if changed {
+            all[key] = list
+            try writeAllLocked(all)
+        }
+    }
+
+    public func removeOutboundReferences(tag: String, for profileID: Int64) throws {
+        guard !tag.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var all = readAllLocked()
+        let key = String(profileID)
+        guard var list = all[key] else { return }
+        var changed = false
+        for i in list.indices {
+            let beforeCount = list[i].rules.count
+            list[i].rules.removeAll { $0.outboundTag == tag }
+            if list[i].rules.count != beforeCount {
+                changed = true
+            }
+            if list[i].defaultOutbound == tag {
+                list[i].defaultOutbound = list[i].rules.first?.outboundTag ?? ""
+                changed = true
+            }
+        }
+        if changed {
+            all[key] = list
+            try writeAllLocked(all)
+        }
+    }
+
     /// Returns true if every candidate outbound tag required by the updated group
     /// was already pre-installed in the previously active selector outbound list.
     /// When false, the tunnel must be restarted so Libbox initializes the new outbounds.

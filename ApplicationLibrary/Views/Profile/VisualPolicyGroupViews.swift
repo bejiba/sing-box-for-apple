@@ -26,6 +26,7 @@
         @State private var pendingDeleteReferences: [String] = []
         @State private var showDeleteConfirmation = false
         @State private var alert: Alert?
+        @State private var suppressNextProfileUpdate = false
 
         #if os(iOS)
             @State private var editMode = EditMode.inactive
@@ -51,7 +52,7 @@
                         .foregroundColor(.secondary)
                 } else {
                     Section {
-                        ForEach(groups) { group in
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                             #if os(iOS)
                                 if editMode.isEditing {
                                     groupRow(group)
@@ -70,6 +71,27 @@
                                     groupRow(group)
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    if index > 0 {
+                                        Button {
+                                            moveGroups(from: IndexSet(integer: index), to: index - 1)
+                                        } label: {
+                                            Label(String(localized: "Move Up"), systemImage: "arrow.up")
+                                        }
+                                    }
+                                    if index < groups.count - 1 {
+                                        Button {
+                                            moveGroups(from: IndexSet(integer: index), to: index + 2)
+                                        } label: {
+                                            Label(String(localized: "Move Down"), systemImage: "arrow.down")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        requestDeleteGroups(at: IndexSet(integer: index))
+                                    } label: {
+                                        Label(String(localized: "Delete"), systemImage: "trash")
+                                    }
+                                }
                             #endif
                         }
                         .onMove(perform: moveGroups)
@@ -93,6 +115,7 @@
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .disabled(isLoading)
                     }
                 }
                 .environment(\.editMode, $editMode)
@@ -104,6 +127,7 @@
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .disabled(isLoading)
                     }
                 }
             #endif
@@ -148,7 +172,7 @@
                         existingGroup: subnetGroup,
                         availableOutbounds: allOutbounds.filter { $0 != subnetGroup.tag }
                     ) { outcome in
-                        environments.profileUpdate.send()
+                        notifyProfileUpdated()
                         reload()
                         if outcome == .requiresRestart {
                             alert = Alert(
@@ -187,6 +211,10 @@
             .alertBinding($alert)
             .onAppear { reload() }
             .onReceive(environments.profileUpdate) { _ in
+                if suppressNextProfileUpdate {
+                    suppressNextProfileUpdate = false
+                    return
+                }
                 reload()
             }
         }
@@ -297,23 +325,66 @@
             return out
         }
 
+        private func notifyProfileUpdated() {
+            suppressNextProfileUpdate = true
+            environments.profileUpdate.send()
+        }
+
         private func saveStandardGroup(
             _ group: VisualGroupItem,
             metadata: GroupEditorMetadata,
             originalTag: String?
         ) async throws {
+            guard store.isLoaded else {
+                throw NSError(domain: "VisualPolicyGroupListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
+            }
+            let previousOutbounds = store.outbounds
+            let previousRoute = store.rootObject["route"]
+            let previousDNS = store.rootObject["dns"]
+
+            // Resolve built-in direct/block choices so missing definitions are auto-created instead of dangling.
+            let existingTags = Set(store.outbounds.compactMap { $0["tag"] as? String })
+            let resolvedOutbounds = group.outbounds.map { out -> String in
+                if existingTags.contains(out) {
+                    return out
+                }
+                let lower = out.lowercased()
+                if lower == "direct" {
+                    return store.resolveOutboundTag(forPolicyChoice: "DIRECT")
+                }
+                if lower == "block" || lower == "reject" {
+                    return store.resolveOutboundTag(forPolicyChoice: "REJECT")
+                }
+                return out
+            }
+            let resolvedDefault: String
+            if group.type == "selector", !group.defaultOutbound.isEmpty {
+                let lower = group.defaultOutbound.lowercased()
+                if existingTags.contains(group.defaultOutbound) {
+                    resolvedDefault = group.defaultOutbound
+                } else if lower == "direct" {
+                    resolvedDefault = store.resolveOutboundTag(forPolicyChoice: "DIRECT")
+                } else if lower == "block" || lower == "reject" {
+                    resolvedDefault = store.resolveOutboundTag(forPolicyChoice: "REJECT")
+                } else {
+                    resolvedDefault = group.defaultOutbound
+                }
+            } else {
+                resolvedDefault = ""
+            }
+
             var obj = group.rawObject
             obj["type"] = group.type
             obj["tag"] = group.tag
-            obj["outbounds"] = group.outbounds
+            obj["outbounds"] = resolvedOutbounds
             if group.type == "selector" {
                 obj.removeValue(forKey: "url")
                 obj.removeValue(forKey: "interval")
                 obj.removeValue(forKey: "tolerance")
-                if group.defaultOutbound.isEmpty {
+                if resolvedDefault.isEmpty {
                     obj.removeValue(forKey: "default")
                 } else {
-                    obj["default"] = group.defaultOutbound
+                    obj["default"] = resolvedDefault
                 }
                 if group.interruptExistConnections {
                     obj["interrupt_exist_connections"] = true
@@ -332,27 +403,40 @@
                 }
             }
 
+            do {
+                try store.upsertOutbound(obj, originalTag: originalTag)
+                try await store.save(validateKernel: true)
+            } catch {
+                store.rootObject["outbounds"] = previousOutbounds
+                if let previousRoute { store.rootObject["route"] = previousRoute } else { store.rootObject.removeValue(forKey: "route") }
+                if let previousDNS { store.rootObject["dns"] = previousDNS } else { store.rootObject.removeValue(forKey: "dns") }
+                reload()
+                throw error
+            }
+
+            // Persist client-only metadata ONLY after JSON save succeeds.
             try SurgeStyleStore.shared.saveGroupMetadata(
                 metadata,
                 forGroup: group.tag,
                 originalTag: originalTag,
                 profileID: profileID
             )
-            try store.upsertOutbound(obj, originalTag: originalTag)
-            try await store.save(validateKernel: false)
-            environments.profileUpdate.send()
+            notifyProfileUpdated()
             reload()
+            await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
         }
 
         private func moveGroups(from source: IndexSet, to destination: Int) {
+            guard !isLoading, store.isLoaded else { return }
             groups.move(fromOffsets: source, toOffset: destination)
 
-            // Persist relative order of standard groups inside rootObject["outbounds"]
+            // Persist relative order of standard groups inside rootObject["outbounds"] safely even if duplicates exist.
             let rawGroupMap = Dictionary(
-                uniqueKeysWithValues: store.groupOutbounds.compactMap { dict -> (String, [String: Any])? in
+                store.groupOutbounds.compactMap { dict -> (String, [String: Any])? in
                     guard let tag = dict["tag"] as? String else { return nil }
                     return (tag, dict)
-                }
+                },
+                uniquingKeysWith: { first, _ in first }
             )
             var reorderedStandard: [[String: Any]] = []
             for item in groups where !item.isSubnetGroup {
@@ -360,7 +444,6 @@
                     reorderedStandard.append(dict)
                 }
             }
-            // Append any leftover raw groups not represented in `groups`
             let seen = Set(reorderedStandard.compactMap { $0["tag"] as? String })
             for dict in store.groupOutbounds {
                 if let tag = dict["tag"] as? String, !seen.contains(tag) {
@@ -369,28 +452,36 @@
             }
             store.replaceGroupOutbounds(reorderedStandard)
 
-            // Also persist relative order of subnet groups if any were moved
+            let previousSubnets = SubnetPolicyStore.shared.groups(for: profileID)
             let subnetMap = Dictionary(
-                uniqueKeysWithValues: SubnetPolicyStore.shared.groups(for: profileID).map { ($0.tag, $0) }
+                previousSubnets.map { ($0.tag, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
+            var reorderedSubnets: [SubnetGroupConfig]?
             if !subnetMap.isEmpty {
-                var reorderedSubnets: [SubnetGroupConfig] = []
+                var list: [SubnetGroupConfig] = []
                 for item in groups where item.isSubnetGroup {
                     if let sg = subnetMap[item.tag] {
-                        reorderedSubnets.append(sg)
+                        list.append(sg)
                     }
                 }
-                let seenSub = Set(reorderedSubnets.map(\.tag))
-                for (_, sg) in subnetMap where !seenSub.contains(sg.tag) {
-                    reorderedSubnets.append(sg)
+                let seenSub = Set(list.map(\.tag))
+                for sg in previousSubnets where !seenSub.contains(sg.tag) {
+                    list.append(sg)
                 }
-                try? SubnetPolicyStore.shared.saveGroups(reorderedSubnets, for: profileID)
+                reorderedSubnets = list
             }
 
             Task {
                 do {
-                    try await store.save(validateKernel: false)
-                    environments.profileUpdate.send()
+                    try await store.save(validateKernel: true)
+                    if let reorderedSubnets {
+                        try SubnetPolicyStore.shared.saveGroups(reorderedSubnets, for: profileID)
+                    }
+                    await MainActor.run {
+                        notifyProfileUpdated()
+                    }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
                     await MainActor.run {
                         alert = Alert(error)
@@ -401,6 +492,7 @@
         }
 
         private func requestDeleteGroups(at offsets: IndexSet) {
+            guard !isLoading, store.isLoaded else { return }
             let targets = offsets.compactMap { index -> VisualGroupItem? in
                 guard index < groups.count else { return nil }
                 return groups[index]
@@ -423,6 +515,7 @@
 
         private func performDelete(_ targets: [VisualGroupItem], cleanReferences: Bool) {
             Task {
+                let previousSubnets = SubnetPolicyStore.shared.groups(for: profileID)
                 do {
                     for item in targets {
                         if item.isSubnetGroup {
@@ -435,17 +528,23 @@
                             list.removeAll { ($0["tag"] as? String) == item.tag }
                             store.outbounds = list
                         }
+                    }
+                    try await store.save(validateKernel: true)
+                    for item in targets {
                         SurgeStyleStore.shared.deleteGroupMetadata(forGroup: item.tag, profileID: profileID)
                     }
-                    try await store.save(validateKernel: false)
                     await MainActor.run {
                         pendingDeleteGroups = []
                         pendingDeleteReferences = []
-                        environments.profileUpdate.send()
+                        notifyProfileUpdated()
                         reload()
                     }
+                    await ConfigEditorStore.reloadRunningServiceIfNeeded(profileID: profileID)
                 } catch {
+                    try? SubnetPolicyStore.shared.saveGroups(previousSubnets, for: profileID)
                     await MainActor.run {
+                        pendingDeleteGroups = []
+                        pendingDeleteReferences = []
                         alert = Alert(error)
                         reload()
                     }
@@ -470,6 +569,7 @@
         let onSaveStandard: (VisualGroupItem, GroupEditorMetadata, String?) async throws -> Void
         let onSubnetSaved: () -> Void
 
+        @State private var hasLoaded = false
         @State private var tag = ""
         @State private var icon = ""
         @State private var type = "selector"
@@ -484,11 +584,15 @@
         @State private var interruptExistConnections = false
         @State private var url = "https://www.gstatic.com/generate_204"
         @State private var interval = "3m"
-        @State private var tolerance = 50
+        @State private var toleranceText = "50"
 
         @State private var openSubnetEditor = false
         @State private var isSaving = false
         @State private var alert: Alert?
+
+        private var parsedTolerance: Int {
+            Int(toleranceText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 50
+        }
 
         private var draftMetadata: GroupEditorMetadata {
             GroupEditorMetadata(
@@ -498,7 +602,7 @@
                 useAllProxies: useAllProxies,
                 selectedGroupTags: selectedGroupTags,
                 selectedProxyTags: selectedProxyTags,
-                tolerance: tolerance
+                tolerance: parsedTolerance
             )
         }
 
@@ -565,6 +669,16 @@
 
                 if type == "subnet" {
                     Section {
+                        if let initial, !initial.isSubnetGroup {
+                            Label {
+                                Text(String(localized: "Converting an existing selector/urltest group to Subnet will hide the original JSON entry under the same tag. Delete the old group first if you want a clean replacement."))
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                            }
+                        }
                         Button {
                             openSubnetEditor = true
                         } label: {
@@ -667,6 +781,9 @@
                                 ForEach(candidates, id: \.self) { name in
                                     Text(name).tag(name)
                                 }
+                                if !defaultOutbound.isEmpty && !candidates.contains(defaultOutbound) {
+                                    Text("\(defaultOutbound) (\(String(localized: "Unavailable")))").tag(defaultOutbound)
+                                }
                             }
                             Toggle(String(localized: "Interrupt Existing Connections"), isOn: $interruptExistConnections)
                         } header: {
@@ -698,7 +815,7 @@
                             HStack {
                                 Text(String(localized: "Tolerance (ms)"))
                                 Spacer(minLength: 16)
-                                TextField("50", value: $tolerance, format: .number)
+                                TextField("50", text: $toleranceText, prompt: Text("50"))
                                     .multilineTextAlignment(.trailing)
                                     #if os(iOS)
                                         .keyboardType(.numberPad)
@@ -711,12 +828,14 @@
                     }
                 }
             }
+            .disabled(isSaving)
             .navigationTitle(String(localized: "Policy Group"))
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("Store") { save() }
@@ -727,6 +846,7 @@
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Close") { dismiss() }
+                            .disabled(isSaving)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Store") { save() }
@@ -737,13 +857,25 @@
             .sheet(isPresented: $openSubnetEditor) {
                 NavigationStackCompat {
                     let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let effectiveTag = cleanTag.isEmpty ? "Auto-Subnet" : cleanTag
                     let existingSubnet = SubnetPolicyStore.shared.groups(for: profileID)
-                        .first(where: { $0.tag == cleanTag })
+                        .first(where: { $0.tag == effectiveTag })
                     SubnetGroupEditorView(
                         profileID: profileID,
                         existingGroup: existingSubnet,
-                        initialTag: cleanTag.isEmpty ? "Auto-Subnet" : cleanTag,
-                        availableOutbounds: allOutboundTags
+                        initialTag: effectiveTag,
+                        availableOutbounds: allOutboundTags,
+                        onSavedTag: { savedTag in
+                            let iconTrimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !iconTrimmed.isEmpty {
+                                try? SurgeStyleStore.shared.saveGroupMetadata(
+                                    draftMetadata,
+                                    forGroup: savedTag,
+                                    originalTag: initial?.tag,
+                                    profileID: profileID
+                                )
+                            }
+                        }
                     ) { _ in
                         environments.profileUpdate.send()
                         onSubnetSaved()
@@ -754,6 +886,8 @@
             }
             .alertBinding($alert)
             .onAppear {
+                guard !hasLoaded else { return }
+                hasLoaded = true
                 loadInitial()
             }
         }
@@ -766,21 +900,34 @@
             interruptExistConnections = initial.interruptExistConnections
             url = initial.url.isEmpty ? "https://www.gstatic.com/generate_204" : initial.url
             interval = initial.interval.isEmpty ? "3m" : initial.interval
-            tolerance = initial.tolerance > 0 ? initial.tolerance : 50
+            toleranceText = "\(initial.tolerance > 0 ? initial.tolerance : 50)"
 
+            let proxySet = Set(proxyTags)
+            let jsonOutboundsSet = Set(initial.outbounds)
+            var useMetadataSelections = false
             if let meta = initialMetadata {
                 icon = meta.icon
                 includeRegex = meta.includeRegex
                 excludeRegex = meta.excludeRegex
-                useAllProxies = meta.useAllProxies
-                selectedGroupTags = meta.selectedGroupTags
-                selectedProxyTags = meta.selectedProxyTags
-                if meta.tolerance > 0 {
-                    tolerance = meta.tolerance
+                if meta.tolerance > 0 && initial.tolerance <= 0 {
+                    toleranceText = "\(meta.tolerance)"
                 }
-            } else {
-                // Reconstruct group vs proxy selections cleanly from existing JSON outbounds
-                let proxySet = Set(proxyTags)
+                let hasRegex = !meta.includeRegex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    !meta.excludeRegex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let resolvedFromMeta = (try? GroupOutboundFilterHelper.resolveOutbounds(
+                    metadata: meta,
+                    allProxyTags: proxyTags,
+                    currentGroupTag: initial.tag
+                )) ?? []
+                if hasRegex || Set(resolvedFromMeta) == jsonOutboundsSet {
+                    useAllProxies = meta.useAllProxies
+                    selectedGroupTags = meta.selectedGroupTags
+                    selectedProxyTags = meta.selectedProxyTags
+                    useMetadataSelections = true
+                }
+            }
+
+            if !useMetadataSelections {
                 var groupsFound: [String] = []
                 var proxiesFound: [String] = []
                 for out in initial.outbounds {
@@ -804,20 +951,33 @@
             }
 
             if type == "subnet" {
-                let iconTrimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !iconTrimmed.isEmpty {
-                    try? SurgeStyleStore.shared.saveGroupMetadata(
-                        draftMetadata,
-                        forGroup: trimmedTag,
-                        originalTag: initial?.tag,
-                        profileID: profileID
-                    )
+                let existingStandardTags = Set(groupAndBuiltinTags)
+                if initial == nil && existingStandardTags.contains(trimmedTag) {
+                    alert = Alert(errorMessage: String(format: NSLocalizedString("Tag \"%@\" already exists.", comment: ""), trimmedTag))
+                    return
                 }
                 openSubnetEditor = true
                 return
             }
 
-            let meta = draftMetadata
+            let trimmedTolerance = toleranceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTolerance: Int
+            if type == "urltest" {
+                if trimmedTolerance.isEmpty {
+                    resolvedTolerance = 0
+                } else {
+                    guard let val = Int(trimmedTolerance), val >= 0 else {
+                        alert = Alert(errorMessage: String(localized: "Tolerance (ms) must be a non-negative integer."))
+                        return
+                    }
+                    resolvedTolerance = val
+                }
+            } else {
+                resolvedTolerance = parsedTolerance
+            }
+
+            var meta = draftMetadata
+            meta.tolerance = resolvedTolerance
             do {
                 let resolved = try GroupOutboundFilterHelper.resolveOutbounds(
                     metadata: meta,
@@ -831,11 +991,11 @@
 
                 let resolvedDefault: String
                 if type == "selector" {
-                    if !defaultOutbound.isEmpty && resolved.contains(defaultOutbound) {
-                        resolvedDefault = defaultOutbound
-                    } else {
-                        resolvedDefault = ""
+                    if !defaultOutbound.isEmpty && !resolved.contains(defaultOutbound) {
+                        alert = Alert(errorMessage: String(format: NSLocalizedString("Default outbound \"%@\" is not in the selected outbounds.", comment: ""), defaultOutbound))
+                        return
                     }
+                    resolvedDefault = defaultOutbound
                 } else {
                     resolvedDefault = ""
                 }
@@ -847,7 +1007,7 @@
                     defaultOutbound: resolvedDefault,
                     url: url.trimmingCharacters(in: .whitespacesAndNewlines),
                     interval: interval.trimmingCharacters(in: .whitespacesAndNewlines),
-                    tolerance: tolerance,
+                    tolerance: resolvedTolerance,
                     interruptExistConnections: interruptExistConnections,
                     isSubnetGroup: false,
                     rawObject: initial?.rawObject ?? [:]
@@ -923,25 +1083,39 @@
         let allTags: [String]
         @Binding var selectedTags: [String]
 
+        private var displayedTags: [String] {
+            var seen = Set<String>()
+            var result: [String] = []
+            for tag in allTags + selectedTags where !tag.isEmpty {
+                if seen.insert(tag).inserted {
+                    result.append(tag)
+                }
+            }
+            return result
+        }
+
         var body: some View {
+            let items = displayedTags
             List {
-                if !allTags.isEmpty {
+                if !items.isEmpty {
+                    let allSelected = Set(selectedTags).isSuperset(of: items)
                     Section {
-                        Button(selectedTags.count == allTags.count ? String(localized: "Deselect All") : String(localized: "Select All")) {
-                            if selectedTags.count == allTags.count {
+                        Button(allSelected ? String(localized: "Deselect All") : String(localized: "Select All")) {
+                            if allSelected {
                                 selectedTags = []
                             } else {
-                                selectedTags = allTags
+                                selectedTags = items
                             }
                         }
                     }
                 }
                 Section {
-                    if allTags.isEmpty {
+                    if items.isEmpty {
                         Text(String(localized: "No items available."))
                             .foregroundColor(.secondary)
                     } else {
-                        ForEach(allTags, id: \.self) { name in
+                        ForEach(items, id: \.self) { name in
+                            let isUnknown = !allTags.contains(name)
                             Button {
                                 if let idx = selectedTags.firstIndex(of: name) {
                                     selectedTags.remove(at: idx)
@@ -950,8 +1124,8 @@
                                 }
                             } label: {
                                 HStack {
-                                    Text(name)
-                                        .foregroundColor(.primary)
+                                    Text(isUnknown ? "\(name) (\(String(localized: "Custom")))" : name)
+                                        .foregroundColor(isUnknown ? .orange : .primary)
                                     Spacer()
                                     if selectedTags.contains(name) {
                                         Image(systemName: "checkmark")
