@@ -43,6 +43,9 @@ public class CommandClient: ObservableObject {
     public var rawConnections: LibboxConnections?
     private var dnsCacheMap: [String: DNSCacheRecord] = [:]
     private let maxDNSCacheEntries = 500
+    private var hasInitialProxySpeedBaseline = false
+    private var lastProxyConnectionTotals: [String: (uplinkTotal: Int64, downlinkTotal: Int64)] = [:]
+    private var lastProxySampleDate: Date?
 
     public init(
         _ connectionType: ConnectionType,
@@ -87,9 +90,16 @@ public class CommandClient: ObservableObject {
             status = nil
         } else if connectionType == .connections {
             activeConnectionCount = 0
-            proxyUplinkSpeed = 0
-            proxyDownlinkSpeed = 0
+            resetProxySpeedTracking()
         }
+    }
+
+    private func resetProxySpeedTracking() {
+        hasInitialProxySpeedBaseline = false
+        lastProxyConnectionTotals.removeAll()
+        lastProxySampleDate = nil
+        proxyUplinkSpeed = 0
+        proxyDownlinkSpeed = 0
     }
 
     public func clearObservedDNSCache() {
@@ -126,10 +136,16 @@ public class CommandClient: ObservableObject {
         return connections
     }
 
+    private struct ProxyConnectionSample {
+        let id: String
+        let uplinkTotal: Int64
+        let downlinkTotal: Int64
+        let createdAtMs: Int64
+    }
+
     private struct ConnectionObservationSnapshot {
         let activeNonDNSCount: Int
-        let proxyUplinkSpeed: Int64
-        let proxyDownlinkSpeed: Int64
+        let activeProxySamples: [ProxyConnectionSample]
         let observedDNS: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)]
     }
 
@@ -138,14 +154,12 @@ public class CommandClient: ObservableObject {
         guard let iterator = message.iterator() else {
             return ConnectionObservationSnapshot(
                 activeNonDNSCount: 0,
-                proxyUplinkSpeed: 0,
-                proxyDownlinkSpeed: 0,
+                activeProxySamples: [],
                 observedDNS: []
             )
         }
         var activeCount = 0
-        var proxyUplink: Int64 = 0
-        var proxyDownlink: Int64 = 0
+        var proxySamples: [ProxyConnectionSample] = []
         var dnsItems: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)] = []
         while iterator.hasNext() {
             guard let conn = iterator.next() else {
@@ -162,8 +176,12 @@ public class CommandClient: ObservableObject {
                     || outboundType == "dns"
                     || (outboundType.isEmpty && (outboundName == "direct" || outboundName == "block" || outboundName == "dns"))
                 if !isNonProxy {
-                    proxyUplink += max(0, conn.uplink)
-                    proxyDownlink += max(0, conn.downlink)
+                    proxySamples.append(ProxyConnectionSample(
+                        id: conn.id_,
+                        uplinkTotal: max(0, conn.uplinkTotal),
+                        downlinkTotal: max(0, conn.downlinkTotal),
+                        createdAtMs: conn.createdAt
+                    ))
                 }
             }
             let domain = conn.domain.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -184,10 +202,51 @@ public class CommandClient: ObservableObject {
         }
         return ConnectionObservationSnapshot(
             activeNonDNSCount: activeCount,
-            proxyUplinkSpeed: proxyUplink,
-            proxyDownlinkSpeed: proxyDownlink,
+            activeProxySamples: proxySamples,
             observedDNS: dnsItems
         )
+    }
+
+    private func updateProxySpeeds(from samples: [ProxyConnectionSample]) {
+        let now = Date()
+        var nextTotals: [String: (uplinkTotal: Int64, downlinkTotal: Int64)] = [:]
+        nextTotals.reserveCapacity(samples.count)
+
+        guard hasInitialProxySpeedBaseline, let lastDate = lastProxySampleDate else {
+            for sample in samples {
+                nextTotals[sample.id] = (sample.uplinkTotal, sample.downlinkTotal)
+            }
+            lastProxyConnectionTotals = nextTotals
+            lastProxySampleDate = now
+            hasInitialProxySpeedBaseline = true
+            proxyUplinkSpeed = 0
+            proxyDownlinkSpeed = 0
+            return
+        }
+
+        let elapsed = max(0.5, now.timeIntervalSince(lastDate))
+        let newConnectionCutoff = lastDate.addingTimeInterval(-0.5)
+        var deltaUplink: Int64 = 0
+        var deltaDownlink: Int64 = 0
+
+        for sample in samples {
+            nextTotals[sample.id] = (sample.uplinkTotal, sample.downlinkTotal)
+            if let previous = lastProxyConnectionTotals[sample.id] {
+                deltaUplink += max(0, sample.uplinkTotal - previous.uplinkTotal)
+                deltaDownlink += max(0, sample.downlinkTotal - previous.downlinkTotal)
+            } else if sample.createdAtMs > 0 {
+                let createdAt = Date(timeIntervalSince1970: Double(sample.createdAtMs) / 1000)
+                if createdAt >= newConnectionCutoff {
+                    deltaUplink += sample.uplinkTotal
+                    deltaDownlink += sample.downlinkTotal
+                }
+            }
+        }
+
+        lastProxyConnectionTotals = nextTotals
+        lastProxySampleDate = now
+        proxyUplinkSpeed = Int64(Double(deltaUplink) / elapsed)
+        proxyDownlinkSpeed = Int64(Double(deltaDownlink) / elapsed)
     }
 
     private static func extractTargetAddress(from destination: String) -> String {
@@ -309,6 +368,8 @@ public class CommandClient: ObservableObject {
                 guard let commandClient = self?.commandClient else { return }
                 if commandClient.connectionType == .log {
                     commandClient.logList = []
+                } else if commandClient.connectionType == .connections {
+                    commandClient.resetProxySpeedTracking()
                 }
                 commandClient.isConnected = true
             }
@@ -322,8 +383,7 @@ public class CommandClient: ObservableObject {
                     commandClient.status = nil
                 } else if commandClient.connectionType == .connections {
                     commandClient.activeConnectionCount = 0
-                    commandClient.proxyUplinkSpeed = 0
-                    commandClient.proxyDownlinkSpeed = 0
+                    commandClient.resetProxySpeedTracking()
                 }
             }
             if let message {
@@ -409,8 +469,7 @@ public class CommandClient: ObservableObject {
                 guard let commandClient = self?.commandClient else { return }
                 commandClient.rawConnections = message
                 commandClient.activeConnectionCount = observations.activeNonDNSCount
-                commandClient.proxyUplinkSpeed = observations.proxyUplinkSpeed
-                commandClient.proxyDownlinkSpeed = observations.proxyDownlinkSpeed
+                commandClient.updateProxySpeeds(from: observations.activeProxySamples)
                 commandClient.mergeObservedDNS(observations.observedDNS)
                 commandClient.connections = connections
             }
