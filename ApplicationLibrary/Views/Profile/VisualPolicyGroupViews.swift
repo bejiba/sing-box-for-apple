@@ -54,16 +54,13 @@
                     Section {
                         ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                             #if os(iOS)
-                                if editMode.isEditing {
+                                Button {
+                                    guard !editMode.isEditing else { return }
+                                    openEditor(for: group)
+                                } label: {
                                     groupRow(group)
-                                } else {
-                                    Button {
-                                        openEditor(for: group)
-                                    } label: {
-                                        groupRow(group)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
+                                .buttonStyle(.plain)
                             #else
                                 Button {
                                     openEditor(for: group)
@@ -258,11 +255,10 @@
                 }
                 Spacer()
                 #if os(iOS)
-                    if !editMode.isEditing {
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .opacity(editMode.isEditing ? 0 : 1)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)

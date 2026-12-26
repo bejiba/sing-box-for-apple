@@ -49,16 +49,13 @@
                     Section {
                         ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
                             #if os(iOS)
-                                if editMode.isEditing {
+                                Button {
+                                    guard !editMode.isEditing else { return }
+                                    editingRule = rule
+                                } label: {
                                     ruleRow(rule)
-                                } else {
-                                    Button {
-                                        editingRule = rule
-                                    } label: {
-                                        ruleRow(rule)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
+                                .buttonStyle(.plain)
                             #else
                                 Button {
                                     editingRule = rule
@@ -239,11 +236,10 @@
                 strategyBadge(forOutbound: rule.outbound)
 
                 #if os(iOS)
-                    if !editMode.isEditing {
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .opacity(editMode.isEditing ? 0 : 1)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)

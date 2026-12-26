@@ -54,16 +54,13 @@
                     Section {
                         ForEach(Array(proxies.enumerated()), id: \.element.id) { index, proxy in
                             #if os(iOS)
-                                if editMode.isEditing {
+                                Button {
+                                    guard !editMode.isEditing else { return }
+                                    editingProxy = proxy
+                                } label: {
                                     proxyRow(proxy)
-                                } else {
-                                    Button {
-                                        editingProxy = proxy
-                                    } label: {
-                                        proxyRow(proxy)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
+                                .buttonStyle(.plain)
                             #else
                                 Button {
                                     editingProxy = proxy
@@ -203,11 +200,10 @@
                 }
                 Spacer()
                 #if os(iOS)
-                    if !editMode.isEditing {
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .opacity(editMode.isEditing ? 0 : 1)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)

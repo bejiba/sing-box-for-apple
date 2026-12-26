@@ -50,16 +50,13 @@
                     Section {
                         ForEach(Array(ruleSets.enumerated()), id: \.element.id) { index, item in
                             #if os(iOS)
-                                if editMode.isEditing {
+                                Button {
+                                    guard !editMode.isEditing else { return }
+                                    editingItem = item
+                                } label: {
                                     ruleSetRow(item)
-                                } else {
-                                    Button {
-                                        editingItem = item
-                                    } label: {
-                                        ruleSetRow(item)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
+                                .buttonStyle(.plain)
                             #else
                                 Button {
                                     editingItem = item
@@ -192,11 +189,10 @@
                 }
                 Spacer()
                 #if os(iOS)
-                    if !editMode.isEditing {
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .opacity(editMode.isEditing ? 0 : 1)
                 #else
                     Image(systemName: "chevron.right")
                         .font(.caption)
