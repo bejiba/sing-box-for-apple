@@ -105,7 +105,7 @@
                 if newValue == .active {
                     loadProfileMetadata()
                     connectClientsIfNeeded()
-                } else {
+                } else if newValue == .background {
                     statusClient.disconnect()
                     clashModeClient.disconnect()
                     connectionsClient.disconnect()
@@ -117,9 +117,9 @@
                     clashModeClient.connect()
                     connectionsClient.connect()
                 } else if !newStatus.isConnected {
-                    statusClient.disconnect()
-                    clashModeClient.disconnect()
-                    connectionsClient.disconnect()
+                    statusClient.disconnect(clearState: true)
+                    clashModeClient.disconnect(clearState: true)
+                    connectionsClient.disconnect(clearState: true)
                     connectionsClient.clearObservedDNSCache()
                 }
             }

@@ -76,7 +76,7 @@ public class CommandClient: ObservableObject {
         }
     }
 
-    public func disconnect() {
+    public func disconnect(clearState: Bool = false) {
         if let connectTask {
             connectTask.cancel()
             self.connectTask = nil
@@ -87,19 +87,25 @@ public class CommandClient: ObservableObject {
         }
         isConnected = false
         if connectionType == .status {
-            status = nil
+            if clearState {
+                status = nil
+            }
         } else if connectionType == .connections {
-            activeConnectionCount = 0
-            resetProxySpeedTracking()
+            if clearState {
+                activeConnectionCount = 0
+            }
+            resetProxySpeedTracking(clearSpeed: clearState)
         }
     }
 
-    private func resetProxySpeedTracking() {
+    private func resetProxySpeedTracking(clearSpeed: Bool = true) {
         hasInitialProxySpeedBaseline = false
         lastProxyConnectionTotals.removeAll()
         lastProxySampleDate = nil
-        proxyUplinkSpeed = 0
-        proxyDownlinkSpeed = 0
+        if clearSpeed {
+            proxyUplinkSpeed = 0
+            proxyDownlinkSpeed = 0
+        }
     }
 
     public func clearObservedDNSCache() {
@@ -369,7 +375,7 @@ public class CommandClient: ObservableObject {
                 if commandClient.connectionType == .log {
                     commandClient.logList = []
                 } else if commandClient.connectionType == .connections {
-                    commandClient.resetProxySpeedTracking()
+                    commandClient.resetProxySpeedTracking(clearSpeed: false)
                 }
                 commandClient.isConnected = true
             }
