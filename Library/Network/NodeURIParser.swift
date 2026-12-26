@@ -321,7 +321,8 @@ public enum NodeURIParser {
             normalizedLine = line
         }
         let (beforeFragment, rawFragment) = splitFragment(normalizedLine)
-        guard let components = URLComponents(string: beforeFragment),
+        let (sanitizedURI, authorityPorts) = extractHysteria2AuthorityPortRange(beforeFragment)
+        guard let components = URLComponents(string: sanitizedURI),
               let host = components.host, !host.isEmpty
         else {
             throw parserError("Invalid Hysteria2 URI.")
@@ -329,7 +330,13 @@ public enum NodeURIParser {
         let password = decodedPercent(components.user ?? "") ?? (components.user ?? "")
         let port = components.port ?? 443
         let query = queryDict(components)
-        let tag = (rawFragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(port)"
+        let parsedServerPorts = parseHysteria2ServerPorts(
+            queryMPort: query["mport"],
+            queryServerPorts: query["server_ports"] ?? query["server-ports"],
+            authorityPorts: authorityPorts
+        )
+        let tagFallbackPort = parsedServerPorts.first ?? "\(port)"
+        let tag = (rawFragment.flatMap { decodedPercent($0) }?.nonEmpty) ?? "\(host):\(tagFallbackPort)"
 
         var tls: [String: Any] = ["enabled": true]
         if let sni = query["sni"]?.nonEmpty ?? query["peer"]?.nonEmpty {
@@ -346,10 +353,17 @@ public enum NodeURIParser {
             "type": "hysteria2",
             "tag": tag,
             "server": host,
-            "server_port": port,
             "password": password,
             "tls": tls,
         ]
+        if !parsedServerPorts.isEmpty {
+            result["server_ports"] = parsedServerPorts
+            if let hopInterval = query["hop_interval"]?.nonEmpty ?? query["hop-interval"]?.nonEmpty {
+                result["hop_interval"] = hopInterval
+            }
+        } else {
+            result["server_port"] = port
+        }
 
         if let obfsType = query["obfs"]?.nonEmpty, obfsType.lowercased() != "none" {
             var obfs: [String: Any] = ["type": obfsType]
@@ -365,6 +379,63 @@ public enum NodeURIParser {
             result["down_mbps"] = downInt
         }
         return result
+    }
+
+    private static func extractHysteria2AuthorityPortRange(_ uri: String) -> (String, String?) {
+        guard let schemeRange = uri.range(of: "://") else {
+            return (uri, nil)
+        }
+        let authorityStart = schemeRange.upperBound
+        let rest = uri[authorityStart...]
+        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" }) ?? uri.endIndex
+        let authority = String(uri[authorityStart ..< authorityEnd])
+        let hostPortStart: String.Index
+        if let atIdx = authority.lastIndex(of: "@") {
+            hostPortStart = authority.index(after: atIdx)
+        } else {
+            hostPortStart = authority.startIndex
+        }
+        let hostPort = String(authority[hostPortStart...])
+        let searchStart: String.Index
+        if hostPort.hasPrefix("["), let closeIdx = hostPort.firstIndex(of: "]") {
+            searchStart = hostPort.index(after: closeIdx)
+        } else {
+            searchStart = hostPort.startIndex
+        }
+        guard let colonIdx = hostPort[searchStart...].lastIndex(of: ":") else {
+            return (uri, nil)
+        }
+        let portSpec = String(hostPort[hostPort.index(after: colonIdx)...])
+        guard portSpec.contains("-") || portSpec.contains(",") else {
+            return (uri, nil)
+        }
+        let hostOnly = String(hostPort[..<colonIdx])
+        let rebuiltAuthority = String(authority[..<hostPortStart]) + hostOnly + ":443"
+        let rebuiltURI = String(uri[..<authorityStart]) + rebuiltAuthority + String(uri[authorityEnd...])
+        return (rebuiltURI, portSpec)
+    }
+
+    private static func parseHysteria2ServerPorts(
+        queryMPort: String?,
+        queryServerPorts: String?,
+        authorityPorts: String?
+    ) -> [String] {
+        if let raw = queryServerPorts?.nonEmpty {
+            return raw
+                .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        guard let raw = queryMPort?.nonEmpty ?? authorityPorts?.nonEmpty else {
+            return []
+        }
+        return raw
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { token -> String in
+                let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.replacingOccurrences(of: "-", with: ":")
+            }
+            .filter { !$0.isEmpty }
     }
 
     // MARK: - Helpers

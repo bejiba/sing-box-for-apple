@@ -194,7 +194,7 @@
                     Text(proxy.tag)
                         .font(.headline)
                         .foregroundColor(.primary)
-                    Text("\(proxy.type) · \(proxy.server)\(proxy.serverPort > 0 ? ":\(proxy.serverPort)" : "")")
+                    Text("\(proxy.type) · \(proxyEndpointSummary(proxy))")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -240,6 +240,16 @@
                     }
                 }
             }
+        }
+
+        private func proxyEndpointSummary(_ proxy: VisualOutboundItem) -> String {
+            if proxy.serverPort > 0 {
+                return "\(proxy.server):\(proxy.serverPort)"
+            }
+            if let ports = proxy.rawObject["server_ports"] as? [String], !ports.isEmpty {
+                return "\(proxy.server):\(ports.joined(separator: ","))"
+            }
+            return proxy.server
         }
 
         private func mapProxyItems(_ rawList: [[String: Any]]) -> [VisualOutboundItem] {
@@ -562,6 +572,8 @@
         @State private var downMbps = ""
         @State private var hy2ObfsType = "none"
         @State private var hy2ObfsPassword = ""
+        @State private var hy2ServerPorts = ""
+        @State private var hy2HopInterval = ""
 
         // TLS
         @State private var tlsExpanded = false
@@ -626,7 +638,7 @@
                     }
                 }
 
-                Section(String(localized: "Server Info")) {
+                Section {
                     FormRowField(title: String(localized: "Address")) {
                         TextField(String(localized: "Address"), text: $server, prompt: Text("example.com"))
                             .multilineTextAlignment(.trailing)
@@ -638,14 +650,24 @@
                     }
 
                     FormRowField(title: String(localized: "Port")) {
-                        TextField(String(localized: "Port"), text: $serverPortText, prompt: Text("443"))
-                            .multilineTextAlignment(.trailing)
-                            #if os(iOS)
-                                .keyboardType(.numberPad)
-                            #endif
+                        TextField(
+                            String(localized: "Port"),
+                            text: $serverPortText,
+                            prompt: Text(isHy2PortHoppingActive ? String(localized: "Optional (using Server Ports)") : "443")
+                        )
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
                     }
 
                     protocolSpecificFields
+                } header: {
+                    Text(String(localized: "Server Info"))
+                } footer: {
+                    if type.lowercased() == "hysteria2" {
+                        Text(String(localized: "Port hopping: enter comma-separated ports or ranges (e.g. 20000:50000 or 20000-50000). When Server Ports is set, single Port is omitted and Hop Interval defaults to 30s."))
+                    }
                 }
 
                 Section {
@@ -1000,6 +1022,23 @@
                             .keyboardType(.numberPad)
                         #endif
                 }
+                FormRowField(title: String(localized: "Server Ports")) {
+                    TextField(String(localized: "Server Ports"), text: $hy2ServerPorts, prompt: Text("20000:50000"))
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.numbersAndPunctuation)
+                        #endif
+                }
+                FormRowField(title: String(localized: "Hop Interval")) {
+                    TextField(String(localized: "Hop Interval"), text: $hy2HopInterval, prompt: Text("30s"))
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                        #endif
+                }
                 Picker("Obfs", selection: $hy2ObfsType) {
                     Text(String(localized: "None")).tag("none")
                     Text("salamander").tag("salamander")
@@ -1037,10 +1076,19 @@
         private func populateFields(from dict: [String: Any]) {
             rawObject = dict
             tag = (dict["tag"] as? String) ?? ""
-            type = (dict["type"] as? String) ?? "shadowsocks"
+            let parsedType = (dict["type"] as? String) ?? "shadowsocks"
+            type = parsedType
             server = (dict["server"] as? String) ?? ""
-            let parsedPort = (dict["server_port"] as? Int) ?? (dict["server_port"] as? NSNumber)?.intValue ?? 443
-            serverPortText = "\(parsedPort)"
+            let parsedHy2Ports = Self.parseStoredServerPorts(dict["server_ports"])
+            hy2ServerPorts = parsedHy2Ports.joined(separator: ", ")
+            hy2HopInterval = (dict["hop_interval"] as? String) ?? ""
+            if let parsedPort = (dict["server_port"] as? Int) ?? (dict["server_port"] as? NSNumber)?.intValue, parsedPort > 0 {
+                serverPortText = "\(parsedPort)"
+            } else if parsedType.lowercased() == "hysteria2" && !parsedHy2Ports.isEmpty {
+                serverPortText = ""
+            } else {
+                serverPortText = "443"
+            }
 
             // Shared password
             password = (dict["password"] as? String) ?? ""
@@ -1184,6 +1232,7 @@
                     "method", "password", "plugin", "plugin_opts",
                     "uuid", "security", "alter_id", "flow", "packet_encoding",
                     "protocol", "auth_str", "up_mbps", "down_mbps", "obfs",
+                    "server_ports", "hop_interval",
                 ]
                 for key in protocolKeys {
                     obj.removeValue(forKey: key)
@@ -1249,6 +1298,15 @@
                 obj["password"] = password
                 setOptionalInt(&obj, key: "up_mbps", raw: upMbps)
                 setOptionalInt(&obj, key: "down_mbps", raw: downMbps)
+                let portHopTokens = Self.splitPortTokens(hy2ServerPorts)
+                if !portHopTokens.isEmpty {
+                    obj["server_ports"] = portHopTokens
+                    obj.removeValue(forKey: "server_port")
+                    setOptionalString(&obj, key: "hop_interval", value: hy2HopInterval)
+                } else {
+                    obj.removeValue(forKey: "server_ports")
+                    obj.removeValue(forKey: "hop_interval")
+                }
                 if hy2ObfsType != "none" {
                     var obfsDict = (obj["obfs"] as? [String: Any]) ?? [:]
                     obfsDict["type"] = hy2ObfsType
@@ -1390,6 +1448,97 @@
             }
         }
 
+        private var isHy2PortHoppingActive: Bool {
+            type.lowercased() == "hysteria2" && !Self.splitPortTokens(hy2ServerPorts).isEmpty
+        }
+
+        private static func parseStoredServerPorts(_ raw: Any?) -> [String] {
+            if let list = raw as? [String] {
+                return list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            }
+            if let list = raw as? [Any] {
+                return list.compactMap { item in
+                    if let s = item as? String {
+                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return trimmed.isEmpty ? nil : trimmed
+                    }
+                    if let n = item as? Int {
+                        return "\(n)"
+                    }
+                    if let n = item as? NSNumber {
+                        return "\(n.intValue)"
+                    }
+                    return nil
+                }
+            }
+            if let str = raw as? String {
+                return splitPortTokens(str)
+            }
+            return []
+        }
+
+        private static func splitPortTokens(_ raw: String) -> [String] {
+            raw
+                .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        private static func parseServerPortsInput(_ raw: String) -> (ports: [String], error: String?) {
+            let tokens = splitPortTokens(raw)
+            var result: [String] = []
+            for token in tokens {
+                if let single = Int(token), (1 ... 65535).contains(single) {
+                    result.append("\(single)")
+                    continue
+                }
+                let separator: Character?
+                if token.contains(":") && !token.contains("-") {
+                    separator = ":"
+                } else if token.contains("-") && !token.contains(":") {
+                    separator = "-"
+                } else {
+                    separator = nil
+                }
+                if let sep = separator {
+                    let parts = token.split(separator: sep, omittingEmptySubsequences: false)
+                    if parts.count == 2,
+                       let start = Int(parts[0].trimmingCharacters(in: .whitespaces)),
+                       let end = Int(parts[1].trimmingCharacters(in: .whitespaces)),
+                       (1 ... 65535).contains(start),
+                       (1 ... 65535).contains(end),
+                       start <= end
+                    {
+                        result.append("\(start)\(sep)\(end)")
+                        continue
+                    }
+                }
+                let message = String(
+                    format: NSLocalizedString("Invalid port or port range: %@", comment: ""),
+                    token
+                )
+                return ([], message)
+            }
+            return (result, nil)
+        }
+
+        private static func isValidGoDuration(_ raw: String) -> Bool {
+            let pattern = #"^(?:(\d+(?:\.\d+)?)(?:ns|us|µs|μs|ms|s|m|h))+$"#
+            guard raw.range(of: pattern, options: .regularExpression) != nil else {
+                return false
+            }
+            let numPattern = #"\d+(?:\.\d+)?"#
+            guard let regex = try? NSRegularExpression(pattern: numPattern) else {
+                return false
+            }
+            let range = NSRange(raw.startIndex ..< raw.endIndex, in: raw)
+            let matches = regex.matches(in: raw, range: range)
+            return matches.contains { match in
+                guard let r = Range(match.range, in: raw), let val = Double(raw[r]) else { return false }
+                return val > 0
+            }
+        }
+
         private func setOptionalInt(_ dict: inout [String: Any], key: String, raw: String) {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if let num = Int(trimmed), num > 0 {
@@ -1425,16 +1574,26 @@
                     return
                 }
                 let lowerType = type.lowercased()
+                let hy2PortsResult = lowerType == "hysteria2"
+                    ? Self.parseServerPortsInput(hy2ServerPorts)
+                    : (ports: [String](), error: nil as String?)
+                if let portHopError = hy2PortsResult.error {
+                    alert = Alert(errorMessage: portHopError)
+                    return
+                }
+                let hasHy2ServerPorts = lowerType == "hysteria2" && !hy2PortsResult.ports.isEmpty
                 if Self.standardProtocols.contains(lowerType) {
                     let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmedServer.isEmpty else {
                         alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
                         return
                     }
-                    let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard let parsedPort = Int(trimmedPort), (1 ... 65535).contains(parsedPort) else {
-                        alert = Alert(errorMessage: String(localized: "Port must be a number between 1 and 65535."))
-                        return
+                    if !hasHy2ServerPorts {
+                        let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard let parsedPort = Int(trimmedPort), (1 ... 65535).contains(parsedPort) else {
+                            alert = Alert(errorMessage: String(localized: "Port must be a number between 1 and 65535."))
+                            return
+                        }
                     }
                 }
                 if lowerType == "vmess" {
@@ -1460,6 +1619,13 @@
                             alert = Alert(errorMessage: String(localized: "Down (Mbps) must be a positive integer."))
                             return
                         }
+                    }
+                }
+                if lowerType == "hysteria2" {
+                    let trimmedHopInterval = hy2HopInterval.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedHopInterval.isEmpty && !Self.isValidGoDuration(trimmedHopInterval) {
+                        alert = Alert(errorMessage: String(localized: "Hop Interval must be a positive duration such as 30s or 1m."))
+                        return
                     }
                 }
                 if tlsEnabled && realityEnabled && !utlsEnabled {
