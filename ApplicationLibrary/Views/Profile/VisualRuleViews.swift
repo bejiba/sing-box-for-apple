@@ -888,8 +888,8 @@
                 .listStyle(.insetGrouped)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if !condition.values.isEmpty && !isSingleValueKey {
-                        ToolbarItem(placement: .navigationBarTrailing) {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        if !condition.values.isEmpty && !isSingleValueKey {
                             EditButton()
                         }
                     }
