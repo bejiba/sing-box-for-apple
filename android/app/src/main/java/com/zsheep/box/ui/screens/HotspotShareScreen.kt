@@ -464,6 +464,19 @@ fun HotspotShareScreen(
                             AdmissionCheckItem("xt_TPROXY", adm.hasXtTProxy)
                             AdmissionCheckItem("xt_mark", adm.hasXtMark)
                             AdmissionCheckItem("ip rule / local route (table 2025)", adm.hasPolicyRouting)
+                            if (
+                                adm.detail.isNotBlank() &&
+                                (!adm.hasNatTable || !adm.hasMangleTable || !adm.hasXtRedirect || !adm.hasXtTProxy || !adm.hasXtMark || !adm.hasPolicyRouting)
+                            ) {
+                                Text(
+                                    text = adm.detail,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colors.secondaryText,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
                             CardDivider(startIndent = 0.dp)
 
                             AdmissionGroupTitle(l10n("③ Kernel & Platform", "③ 内核与平台"))

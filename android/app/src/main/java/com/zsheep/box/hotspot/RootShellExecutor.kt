@@ -136,64 +136,152 @@ class RootShellExecutor {
                   fi
                 fi
 
-                IPT="${'$'}(pick_bin iptables-nft iptables iptables-legacy || true)"
-                IP6T="${'$'}(pick_bin ip6tables-nft ip6tables ip6tables-legacy || true)"
+                derive_restore() {
+                  case "${'$'}1" in
+                    *iptables-nft) echo "${'$'}{1%iptables-nft}iptables-nft-restore" ;;
+                    *iptables-legacy) echo "${'$'}{1%iptables-legacy}iptables-legacy-restore" ;;
+                    *ip6tables-nft) echo "${'$'}{1%ip6tables-nft}ip6tables-nft-restore" ;;
+                    *ip6tables-legacy) echo "${'$'}{1%ip6tables-legacy}ip6tables-legacy-restore" ;;
+                    *ip6tables) echo "${'$'}{1%ip6tables}ip6tables-restore" ;;
+                    *iptables) echo "${'$'}{1%iptables}iptables-restore" ;;
+                    *) echo "${'$'}1-restore" ;;
+                  esac
+                }
+
+                # Probe all available iptables candidates instead of blindly picking the first one.
+                # On Android 10-15, iptables-nft and iptables (legacy) can differ in mangle/TPROXY support.
+                IPT=""
+                IP6T="${'$'}(pick_bin ip6tables /system/bin/ip6tables ip6tables-nft /system/bin/ip6tables-nft ip6tables-legacy /system/bin/ip6tables-legacy || true)"
                 HAS_NAT=0
                 HAS_MANGLE=0
                 HAS_REDIR=0
                 HAS_TPROXY=0
                 HAS_MARK=0
+                BEST_SCORE=-1
+                IPT_DIAG=""
+                MANGLE_ERR=""
+                TPROXY_ERR=""
+                MARK_ERR=""
+                SEEN_IPT=" "
                 HAS_POLICY_ROUTE=0
                 CAN_IP_FWD=0
                 CAN_RP_FILTER=0
                 OFFLOAD_STATUS="unknown"
 
-                if [ -n "${'$'}IPT" ]; then
-                  if "${'$'}IPT" -t nat -S >/dev/null 2>&1; then
-                    HAS_NAT=1
+                for RAW_C in iptables /system/bin/iptables iptables-legacy /system/bin/iptables-legacy iptables-nft /system/bin/iptables-nft; do
+                  CAND=""
+                  if [ "${'$'}{RAW_C#/}" != "${'$'}RAW_C" ]; then
+                    if [ -x "${'$'}RAW_C" ]; then CAND="${'$'}RAW_C"; fi
+                  elif command -v "${'$'}RAW_C" >/dev/null 2>&1; then
+                    CAND="${'$'}(command -v "${'$'}RAW_C")"
                   fi
-                  if "${'$'}IPT" -t mangle -S >/dev/null 2>&1; then
-                    HAS_MANGLE=1
+                  [ -z "${'$'}CAND" ] && continue
+                  case "${'$'}SEEN_IPT" in
+                    *" ${'$'}CAND "*) continue ;;
+                  esac
+                  SEEN_IPT="${'$'}SEEN_IPT${'$'}CAND "
+
+                  WOPT=""
+                  if "${'$'}CAND" -w 2 -t filter -S >/dev/null 2>&1; then
+                    WOPT="-w 2"
                   fi
 
-                  # xt_REDIRECT probe
-                  if [ "${'$'}HAS_NAT" = "1" ]; then
-                    if [ -r /proc/net/ip_tables_targets ] && grep -q '^REDIRECT${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
-                      HAS_REDIR=1
-                    else
-                      TC="SB_PR_R_${'$'}${'$'}"
-                      "${'$'}IPT" -t nat -N "${'$'}TC" >/dev/null 2>&1 || true
-                      if "${'$'}IPT" -t nat -A "${'$'}TC" -p tcp -j REDIRECT --to-ports $safeRedirPort >/dev/null 2>&1; then
-                        HAS_REDIR=1
-                      fi
-                      "${'$'}IPT" -t nat -F "${'$'}TC" >/dev/null 2>&1 || true
-                      "${'$'}IPT" -t nat -X "${'$'}TC" >/dev/null 2>&1 || true
+                  C_RST="${'$'}(derive_restore "${'$'}CAND")"
+                  C_HAS_RST=0
+                  if command -v "${'$'}C_RST" >/dev/null 2>&1 || [ -x "${'$'}C_RST" ]; then
+                    C_HAS_RST=1
+                  fi
+
+                  C_NAT=0
+                  C_MANGLE=0
+                  C_REDIR=0
+                  C_TPROXY=0
+                  C_MARK=0
+                  C_MERR=""
+                  C_TERR=""
+                  C_MKERR=""
+
+                  if "${'$'}CAND" ${'$'}WOPT -t nat -S >/dev/null 2>&1; then
+                    C_NAT=1
+                  fi
+                  if C_MERR="${'$'}("${'$'}CAND" ${'$'}WOPT -t mangle -S 2>&1 >/dev/null)"; then
+                    C_MANGLE=1
+                    C_MERR=""
+                  else
+                    C_MERR="${'$'}(echo "${'$'}C_MERR" | head -n 1)"
+                  fi
+
+                  # Real temp-chain probes (accurate for both nft and legacy backends)
+                  if [ "${'$'}C_NAT" = "1" ]; then
+                    TC="SB_PR_R_${'$'}${'$'}"
+                    "${'$'}CAND" ${'$'}WOPT -t nat -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if "${'$'}CAND" ${'$'}WOPT -t nat -A "${'$'}TC" -p tcp -j REDIRECT --to-ports $safeRedirPort >/dev/null 2>&1; then
+                      C_REDIR=1
+                    elif [ -r /proc/net/ip_tables_targets ] && grep -q '^REDIRECT${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
+                      C_REDIR=1
                     fi
+                    "${'$'}CAND" ${'$'}WOPT -t nat -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}CAND" ${'$'}WOPT -t nat -X "${'$'}TC" >/dev/null 2>&1 || true
                   fi
 
-                  # xt_TPROXY probe
-                  if [ "${'$'}HAS_MANGLE" = "1" ]; then
-                    if [ -r /proc/net/ip_tables_targets ] && grep -q '^TPROXY${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
-                      HAS_TPROXY=1
+                  if [ "${'$'}C_MANGLE" = "1" ]; then
+                    TC="SB_PR_T_${'$'}${'$'}"
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if C_TERR="${'$'}("${'$'}CAND" ${'$'}WOPT -t mangle -A "${'$'}TC" -p udp -j TPROXY --on-port $safeTProxyPort --on-ip 0.0.0.0 --tproxy-mark $tproxyMark 2>&1 >/dev/null)"; then
+                      C_TPROXY=1
+                      C_TERR=""
                     else
-                      TC="SB_PR_T_${'$'}${'$'}"
-                      "${'$'}IPT" -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
-                      if "${'$'}IPT" -t mangle -A "${'$'}TC" -p udp -j TPROXY --on-port $safeTProxyPort --on-ip 0.0.0.0 --tproxy-mark $tproxyMark >/dev/null 2>&1; then
-                        HAS_TPROXY=1
-                      fi
-                      "${'$'}IPT" -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
-                      "${'$'}IPT" -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
+                      C_TERR="${'$'}(echo "${'$'}C_TERR" | head -n 1)"
                     fi
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
 
-                    # xt_mark probe (anti-loop rule)
                     TC="SB_PR_M_${'$'}${'$'}"
-                    "${'$'}IPT" -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
-                    if "${'$'}IPT" -t mangle -A "${'$'}TC" -m mark --mark $bypassMark -j RETURN >/dev/null 2>&1; then
-                      HAS_MARK=1
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if C_MKERR="${'$'}("${'$'}CAND" ${'$'}WOPT -t mangle -A "${'$'}TC" -m mark --mark $bypassMark -j RETURN 2>&1 >/dev/null)"; then
+                      C_MARK=1
+                      C_MKERR=""
+                    else
+                      C_MKERR="${'$'}(echo "${'$'}C_MKERR" | head -n 1)"
                     fi
-                    "${'$'}IPT" -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
-                    "${'$'}IPT" -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}CAND" ${'$'}WOPT -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
                   fi
+
+                  SCORE=${'$'}((C_NAT*10 + C_MANGLE*20 + C_REDIR*4 + C_TPROXY*8 + C_MARK*4 + C_HAS_RST*2))
+                  BASE_NAME="${'$'}(basename "${'$'}CAND")"
+                  ENTRY="${'$'}BASE_NAME(nat=${'$'}C_NAT,mgl=${'$'}C_MANGLE,red=${'$'}C_REDIR,tpr=${'$'}C_TPROXY,mrk=${'$'}C_MARK,rst=${'$'}C_HAS_RST)"
+                  if [ -z "${'$'}IPT_DIAG" ]; then
+                    IPT_DIAG="${'$'}ENTRY"
+                  else
+                    IPT_DIAG="${'$'}IPT_DIAG;${'$'}ENTRY"
+                  fi
+
+                  if [ "${'$'}SCORE" -gt "${'$'}BEST_SCORE" ]; then
+                    BEST_SCORE="${'$'}SCORE"
+                    IPT="${'$'}CAND"
+                    HAS_NAT="${'$'}C_NAT"
+                    HAS_MANGLE="${'$'}C_MANGLE"
+                    HAS_REDIR="${'$'}C_REDIR"
+                    HAS_TPROXY="${'$'}C_TPROXY"
+                    HAS_MARK="${'$'}C_MARK"
+                    MANGLE_ERR="${'$'}C_MERR"
+                    TPROXY_ERR="${'$'}C_TERR"
+                    MARK_ERR="${'$'}C_MKERR"
+                  fi
+                done
+
+                PROC_TABLES=""
+                if [ -r /proc/net/ip_tables_names ]; then
+                  PROC_TABLES="${'$'}(tr '\n' ',' < /proc/net/ip_tables_names 2>/dev/null | sed 's/,${'$'}//' || true)"
+                fi
+                PROC_HAS_TPROXY=0
+                if [ -r /proc/net/ip_tables_targets ] && grep -q '^TPROXY${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
+                  PROC_HAS_TPROXY=1
+                fi
+                PROC_HAS_MARK=0
+                if [ -r /proc/net/ip_tables_matches ] && grep -q '^mark${'$'}' /proc/net/ip_tables_matches 2>/dev/null; then
+                  PROC_HAS_MARK=1
                 fi
 
                 # Policy routing probe (ip rule fwmark + local route in temp table)
@@ -228,6 +316,13 @@ class RootShellExecutor {
                 echo "HELPER_RUN_OK=${'$'}HELPER_RUN_OK"
                 echo "HELPER_RUN_ERR=${'$'}HELPER_RUN_ERR"
                 echo "IPT=${'$'}IPT"
+                echo "IPT_DIAG=${'$'}IPT_DIAG"
+                echo "MANGLE_ERR=${'$'}MANGLE_ERR"
+                echo "TPROXY_ERR=${'$'}TPROXY_ERR"
+                echo "MARK_ERR=${'$'}MARK_ERR"
+                echo "PROC_TABLES=${'$'}PROC_TABLES"
+                echo "PROC_HAS_TPROXY=${'$'}PROC_HAS_TPROXY"
+                echo "PROC_HAS_MARK=${'$'}PROC_HAS_MARK"
                 echo "IP6T=${'$'}IP6T"
                 echo "HAS_NAT=${'$'}HAS_NAT"
                 echo "HAS_MANGLE=${'$'}HAS_MANGLE"
@@ -279,7 +374,17 @@ class RootShellExecutor {
                 canDisableRpFilter = map["CAN_RP_FILTER"] == "1",
                 tetherOffloadStatus = map["OFFLOAD_STATUS"].orEmpty().ifBlank { "unknown" },
                 hasIp6Tables = ip6tBin.isNotEmpty(),
-                detail = "uid=0 helper=$finalHelperOk ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} iprule=${map["HAS_POLICY_ROUTE"]} tbl=$tableId prio=$prio",
+                detail = buildString {
+                    append("ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} iprule=${map["HAS_POLICY_ROUTE"]}")
+                    map["IPT_DIAG"]?.takeIf { it.isNotBlank() }?.let { append(" | cands: $it") }
+                    map["PROC_TABLES"]?.takeIf { it.isNotBlank() }?.let { append(" | tables: $it") }
+                    if (map["PROC_HAS_TPROXY"] == "1" || map["PROC_HAS_MARK"] == "1") {
+                        append(" | proc(tpr=${map["PROC_HAS_TPROXY"]},mrk=${map["PROC_HAS_MARK"]})")
+                    }
+                    map["MANGLE_ERR"]?.takeIf { it.isNotBlank() }?.let { append(" | mangleErr: $it") }
+                    map["TPROXY_ERR"]?.takeIf { it.isNotBlank() }?.let { append(" | tproxyErr: $it") }
+                    map["MARK_ERR"]?.takeIf { it.isNotBlank() }?.let { append(" | markErr: $it") }
+                },
             )
             val caps = RootCapabilities(report)
             cachedCaps = caps
