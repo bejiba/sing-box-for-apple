@@ -109,7 +109,7 @@ jobs:
             else
               mkdir -p /tmp/libbox_extract
               unzip -q /tmp/libbox.archive -d /tmp/libbox_extract
-              FOUND=$(find /tmp/libbox_extract -maxdepth 4 -type f -name "libbox.aar" | head -n 1)
+              FOUND=$(find /tmp/libbox_extract -maxdepth 4 -type f -name "libbox.aar" -print -quit)
               if [ -z "$FOUND" ]; then
                 echo "::error::Archive did not contain libbox.aar"
                 exit 1
@@ -122,9 +122,10 @@ jobs:
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
             WORKSPACE_DIR="$(pwd)"
-            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
-            git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
-            pushd /tmp/sing-box-core
+            rm -rf /tmp/sb-build
+            mkdir -p /tmp/sb-build
+            git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sb-build/sing-box-core
+            pushd /tmp/sb-build/sing-box-core
             SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
             if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
               if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
@@ -132,15 +133,15 @@ jobs:
                 exit 1
               fi
               echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
-              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
-              git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
+              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
+              git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
             fi
             make lib_install
             go run ./cmd/internal/build_libbox -target android
             popd
-            FOUND=$(find /tmp/sing-box-core /tmp -maxdepth 3 -type f -name "libbox.aar" | head -n 1)
+            FOUND=$(find /tmp/sb-build -maxdepth 5 -type f -name "libbox.aar" -print -quit)
             if [ -z "$FOUND" ]; then
               echo "::error::Failed to locate built libbox.aar"
               exit 1
@@ -150,7 +151,7 @@ jobs:
             if [ -f "$SOURCES_JAR" ]; then
               cp "$SOURCES_JAR" android/app/libs/libbox-sources.jar
             fi
-            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
+            rm -rf /tmp/sb-build
           fi
           ls -lh android/app/libs/
 
