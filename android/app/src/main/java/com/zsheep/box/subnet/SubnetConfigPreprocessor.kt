@@ -161,7 +161,7 @@ object SubnetConfigPreprocessor {
             if (existingIdx >= 0) {
                 outboundsList[existingIdx] = selector
             } else {
-                outboundsList.add(0, selector)
+                outboundsList.add(selector)
             }
             injectedTags.add(cleanTag)
             didMutate = true

@@ -208,7 +208,7 @@ public enum SubnetConfigPreprocessor {
             if let existingIndex = outbounds.firstIndex(where: { ($0["tag"] as? String) == cleanTag }) {
                 outbounds[existingIndex] = selectorObject
             } else {
-                outbounds.insert(selectorObject, at: 0)
+                outbounds.append(selectorObject)
             }
 
             injectedTags.append(cleanTag)
