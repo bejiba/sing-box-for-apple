@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -33,22 +35,21 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,11 +61,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.service.OutboundGroupItemModel
 import com.zsheep.box.service.OutboundGroupModel
@@ -79,6 +82,7 @@ import com.zsheep.box.subnet.SubnetRuleItem
 import com.zsheep.box.ui.components.BadgePill
 import com.zsheep.box.ui.components.CardDivider
 import com.zsheep.box.ui.components.EmptyPlaceholderBox
+import com.zsheep.box.ui.components.FormTextFieldRow
 import com.zsheep.box.ui.components.GroupIconView
 import com.zsheep.box.ui.components.GroupedCard
 import com.zsheep.box.ui.components.LatencyText
@@ -117,44 +121,69 @@ fun GroupsScreen(
     val currentGroups = groups.orEmpty()
     val activeFloatingGroup = currentGroups.firstOrNull { it.tag == floatingGroupTag }
 
+    val navBarBg = if (colors.isDark) Color(0xFF161618) else Color(0xFFF9F9F9)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.groupedBackground),
     ) {
-        // Header Bar
+        // iOS Navigation Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .background(navBarBg)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = l10n("Groups", "策略组"),
-                fontSize = 26.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.primaryText,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = if (cardViewEnabled) Icons.Default.ViewList else Icons.Default.GridView,
+                    contentDescription = l10n("Switch View", "切换视图"),
+                    tint = colors.accentBlue,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable {
+                            prefs.setGroupCardViewEnabled(!cardViewEnabled)
+                            floatingGroupTag = null
+                        },
+                )
                 if (pid > 0) {
-                    IconButton(onClick = { onOpenSubnetList(pid) }) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onOpenSubnetList(pid) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Router,
-                            contentDescription = l10n("Subnet Policies", "子网策略"),
+                            imageVector = Icons.Default.Wifi,
+                            contentDescription = null,
                             tint = colors.accentBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = l10n("Subnet", "子网"),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.accentBlue,
                         )
                     }
                 }
-                IconButton(onClick = { prefs.setGroupCardViewEnabled(!cardViewEnabled) }) {
-                    Icon(
-                        imageVector = if (cardViewEnabled) Icons.Default.ViewList else Icons.Default.GridView,
-                        contentDescription = l10n("Switch View", "切换视图"),
-                        tint = colors.accentBlue,
-                    )
-                }
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.separator)
 
         if (vpnStatus != VpnConnectionState.STARTED && currentGroups.isEmpty()) {
             EmptyPlaceholderBox(
@@ -168,165 +197,217 @@ fun GroupsScreen(
                 title = l10n("No Outbound Groups", "暂无策略组"),
                 subtitle = l10n("Your active profile does not define selector or urltest groups.", "当前配置未定义 selector 或 urltest 策略组。"),
             )
-        } else {
+        } else if (cardViewEnabled) {
+            // 2-Column Compact Grid matching GroupsView.tsx
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(currentGroups, key = { it.tag }) { group ->
-                    val iconValue = meta.groupIcons[group.tag] ?: ""
-                    val isSubnet = group.tag in subnetTags
-                    val isExpanded = expandedMap[group.tag] ?: group.isExpand
-                    if (cardViewEnabled) {
-                        GroupedCard {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                GroupCardHeader(
-                                    group = group,
-                                    iconValue = iconValue,
-                                    isSubnet = isSubnet,
-                                    isExpanded = isExpanded,
-                                    onUrlTest = { runtime.urlTest(group.tag) },
-                                    onToggleExpand = {
-                                        expandedMap = expandedMap + (group.tag to !isExpanded)
-                                    },
-                                    onOpenModal = { floatingGroupTag = group.tag },
-                                )
-                                if (isExpanded) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        group.items.chunked(2).forEach { pair ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                items(currentGroups.chunked(2)) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        pair.forEach { group ->
+                            val iconValue = meta.groupIcons[group.tag] ?: ""
+                            val isSubnet = group.tag in subnetTags
+                            val selectedItem = group.items.firstOrNull { it.tag == group.selected }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { floatingGroupTag = group.tag },
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.cardBackground,
+                                border = BorderStroke(0.5.dp, colors.cardBorder),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        GroupIconView(iconValue = iconValue, groupType = group.type, size = 28.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.accentBlue.copy(alpha = 0.12f))
+                                                .clickable { runtime.urlTest(group.tag) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Bolt,
+                                                contentDescription = l10n("URL Test", "测速"),
+                                                tint = colors.accentBlue,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = group.tag,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = group.type.replaceFirstChar { it.uppercase() },
+                                                fontSize = 11.sp,
+                                                color = colors.tertiaryText,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(colors.tertiaryText.copy(alpha = 0.15f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
                                             ) {
-                                                pair.forEach { item ->
-                                                    val selected = item.tag == group.selected
-                                                    Surface(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .clickable(enabled = group.selectable) {
-                                                                runtime.selectOutbound(group.tag, item.tag)
-                                                            },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = colors.groupedBackground,
-                                                        border = BorderStroke(
-                                                            width = if (selected) 1.dp else 0.5.dp,
-                                                            color = if (selected) colors.accentBlue else colors.cardBorder,
-                                                        ),
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                        ) {
-                                                            Column(modifier = Modifier.weight(1f)) {
-                                                                Text(
-                                                                    text = item.tag,
-                                                                    fontSize = 13.sp,
-                                                                    fontWeight = FontWeight.Medium,
-                                                                    color = colors.primaryText,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                )
-                                                                Spacer(modifier = Modifier.height(2.dp))
-                                                                Row(
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                                ) {
-                                                                    Text(
-                                                                        text = item.type.ifEmpty { "proxy" },
-                                                                        fontSize = 11.sp,
-                                                                        color = colors.secondaryText,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                    )
-                                                                    if (item.urlTestDelay > 0) {
-                                                                        LatencyText(delayMs = item.urlTestDelay, fontSizeSp = 11)
-                                                                    }
-                                                                }
-                                                            }
-                                                            if (selected) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = l10n("Selected", "已选中"),
-                                                                    tint = colors.accentBlue,
-                                                                    modifier = Modifier.size(16.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                if (pair.size == 1) {
-                                                    Spacer(modifier = Modifier.weight(1f))
-                                                }
+                                                Text(
+                                                    text = group.items.size.toString(),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = colors.tertiaryText,
+                                                )
                                             }
+                                            if (isSubnet) {
+                                                BadgePill(
+                                                    text = "Subnet",
+                                                    backgroundColor = colors.accentBlue.copy(alpha = 0.15f),
+                                                    textColor = colors.accentBlue,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.cardBorder)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = group.selected.ifEmpty { "-" },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (selectedItem != null && selectedItem.urlTestDelay > 0) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            LatencyText(delayMs = selectedItem.urlTestDelay, fontSizeSp = 11)
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        GroupedCard {
-                            Column {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { floatingGroupTag = group.tag }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    GroupIconView(iconValue = iconValue, groupType = group.type, size = 32.dp)
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = group.tag,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.primaryText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else {
+            // Unboxed List View with 2-col expanded cards & 22dp latency dot matrix
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(currentGroups, key = { it.tag }) { group ->
+                    val iconValue = meta.groupIcons[group.tag] ?: ""
+                    val isExpanded = expandedMap[group.tag] ?: group.isExpand
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (iconValue.isNotEmpty()) {
+                                GroupIconView(iconValue = iconValue, groupType = group.type, size = 24.dp)
+                            }
+                            Text(
+                                text = group.tag,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = group.type,
+                                fontSize = 13.sp,
+                                color = colors.tertiaryText,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.tertiaryText.copy(alpha = 0.22f))
+                                    .clickable { expandedMap = expandedMap + (group.tag to !isExpanded) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = group.items.size.toString(),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colors.primaryText,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.accentBlue,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable { expandedMap = expandedMap + (group.tag to !isExpanded) },
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Bolt,
+                                contentDescription = l10n("URL Test", "测速"),
+                                tint = colors.accentBlue,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .clickable { runtime.urlTest(group.tag) },
+                            )
+                        }
+                        if (isExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                group.items.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        pair.forEach { item ->
+                                            GroupGridNodeCard(
+                                                item = item,
+                                                selected = item.tag == group.selected,
+                                                enabled = group.selectable,
+                                                modifier = Modifier.weight(1f),
+                                                onSelect = { runtime.selectOutbound(group.tag, item.tag) },
                                             )
-                                            if (isSubnet) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                BadgePill(text = "SUBNET", backgroundColor = colors.teal.copy(alpha = 0.16f), textColor = colors.teal)
-                                            }
                                         }
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = group.selected.ifEmpty { "-" },
-                                            fontSize = 12.sp,
-                                            color = colors.accentBlue,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        GroupLatencyDotMatrix(items = group.items, selectedTag = group.selected)
-                                    }
-                                    IconButton(onClick = { runtime.urlTest(group.tag) }) {
-                                        Icon(Icons.Default.Bolt, contentDescription = l10n("URL Test", "测速"), tint = colors.orange, modifier = Modifier.size(20.dp))
-                                    }
-                                    IconButton(onClick = {
-                                        expandedMap = expandedMap + (group.tag to !isExpanded)
-                                    }) {
-                                        Icon(
-                                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = null,
-                                            tint = colors.secondaryText,
-                                        )
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 }
-                                if (isExpanded) {
-                                    group.items.forEach { item ->
-                                        CardDivider(startIndent = 14.dp)
-                                        GroupOutboundRow(
-                                            item = item,
-                                            selected = item.tag == group.selected,
-                                            enabled = group.selectable,
-                                            onSelect = { runtime.selectOutbound(group.tag, item.tag) },
-                                        )
-                                    }
-                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                                GroupLatencyDotMatrix(items = group.items, selectedTag = group.selected)
                             }
                         }
                     }
@@ -351,92 +432,64 @@ fun GroupsScreen(
 }
 
 @Composable
-private fun GroupCardHeader(
-    group: OutboundGroupModel,
-    iconValue: String,
-    isSubnet: Boolean,
-    isExpanded: Boolean,
-    onUrlTest: () -> Unit,
-    onToggleExpand: () -> Unit,
-    onOpenModal: () -> Unit,
+private fun GroupGridNodeCard(
+    item: OutboundGroupItemModel,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onSelect: () -> Unit,
 ) {
     val colors = SurgeTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenModal),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onSelect),
+        shape = RoundedCornerShape(10.dp),
+        color = colors.cardBackground,
     ) {
-        GroupIconView(iconValue = iconValue, groupType = group.type, size = 30.dp)
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = group.tag,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = item.tag,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
                     color = colors.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (isSubnet) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    BadgePill(text = "SUBNET", backgroundColor = colors.teal.copy(alpha = 0.16f), textColor = colors.teal)
+                Text(
+                    text = item.type.ifEmpty { "proxy" },
+                    fontSize = 12.sp,
+                    color = colors.tertiaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = l10n("Selected", "已选中"),
+                        tint = colors.accentBlue,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+                if (item.urlTestDelay > 0) {
+                    LatencyText(delayMs = item.urlTestDelay, fontSizeSp = 12)
                 }
             }
-            Text(
-                text = "${group.type.replaceFirstChar { it.uppercase() }} · ${group.items.size} · ${group.selected.ifEmpty { "-" }}",
-                fontSize = 12.sp,
-                color = colors.secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(onClick = onUrlTest, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Bolt, contentDescription = l10n("URL Test", "测速"), tint = colors.accentBlue, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onToggleExpand, modifier = Modifier.size(34.dp)) {
-            Icon(
-                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = colors.secondaryText,
-            )
-        }
-    }
-}
-
-@Composable
-private fun GroupOutboundRow(
-    item: OutboundGroupItemModel,
-    selected: Boolean,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    val colors = SurgeTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onSelect)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.tag,
-                fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) colors.accentBlue else colors.primaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (item.type.isNotEmpty()) {
-                Text(text = item.type, fontSize = 11.sp, color = colors.secondaryText)
-            }
-        }
-        LatencyText(delayMs = item.urlTestDelay)
-        if (selected) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(Icons.Default.Check, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(17.dp))
         }
     }
 }
@@ -449,23 +502,32 @@ private fun GroupLatencyDotMatrix(
 ) {
     val colors = SurgeTheme.colors
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items.take(24).forEach { item ->
+        items.forEach { item ->
             val dotColor = when {
-                item.tag == selectedTag -> colors.accentBlue
-                item.urlTestDelay in 1..299 -> colors.green
-                item.urlTestDelay in 300..799 -> colors.orange
-                item.urlTestDelay >= 800 -> colors.red
-                else -> colors.tertiaryText.copy(alpha = 0.45f)
+                item.urlTestDelay == 0 -> colors.tertiaryText
+                item.urlTestDelay < 150 -> colors.green
+                item.urlTestDelay < 500 -> colors.orange
+                else -> colors.red
             }
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
                     .background(dotColor),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                if (item.tag == selectedTag) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
+            }
         }
     }
 }
@@ -480,11 +542,16 @@ private fun GroupFloatingCardDialog(
     onSelect: (String) -> Unit,
 ) {
     val colors = SurgeTheme.colors
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = colors.cardBackground,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.groupedBackground,
             border = BorderStroke(0.5.dp, colors.cardBorder),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -494,45 +561,73 @@ private fun GroupFloatingCardDialog(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GroupIconView(iconValue = iconValue, groupType = group.type, size = 32.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
+                    if (iconValue.isNotEmpty()) {
+                        GroupIconView(iconValue = iconValue, groupType = group.type, size = 28.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = group.tag,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.primaryText,
                         )
                         Text(
-                            text = if (isSubnet) "SUBNET" else group.type.uppercase(),
+                            text = "${if (isSubnet) "Subnet" else group.type} · ${group.items.size}",
                             fontSize = 12.sp,
-                            color = colors.secondaryText,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.tertiaryText,
                         )
                     }
-                    IconButton(onClick = onUrlTest) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, tint = colors.orange)
-                    }
-                }
-                CardDivider(startIndent = 0.dp)
-                LazyColumn(modifier = Modifier.height(340.dp)) {
-                    items(group.items, key = { it.tag }) { item ->
-                        GroupOutboundRow(
-                            item = item,
-                            selected = item.tag == group.selected,
-                            enabled = group.selectable,
-                            onSelect = { onSelect(item.tag) },
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.accentBlue.copy(alpha = 0.15f))
+                            .clickable(onClick = onUrlTest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = l10n("URL Test", "测速"),
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(16.dp),
                         )
-                        CardDivider(startIndent = 16.dp)
                     }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = l10n("Close", "关闭"),
+                        tint = colors.tertiaryText,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clickable(onClick = onDismiss),
+                    )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.End,
+                HorizontalDivider(thickness = 0.5.dp, color = colors.separator)
+                LazyColumn(
+                    modifier = Modifier.height(380.dp),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(l10n("Close", "关闭"), color = colors.accentBlue)
+                    items(group.items.chunked(2)) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { item ->
+                                GroupGridNodeCard(
+                                    item = item,
+                                    selected = item.tag == group.selected,
+                                    enabled = group.selectable,
+                                    modifier = Modifier.weight(1f),
+                                    onSelect = { onSelect(item.tag) },
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
@@ -731,21 +826,19 @@ fun SubnetGroupEditorScreen(
 
             item {
                 SectionHeader(l10n("Basic", "基本设置"))
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    OutlinedTextField(
+                GroupedCard {
+                    FormTextFieldRow(
+                        label = l10n("Group Tag", "策略组名称"),
                         value = tag,
                         onValueChange = { tag = it },
-                        label = { Text(l10n("Group Tag", "策略组名称")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = l10n("Required", "必填"),
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
+                    CardDivider()
+                    FormTextFieldRow(
+                        label = l10n("Default Outbound", "默认出站节点"),
                         value = defaultOutbound,
                         onValueChange = { defaultOutbound = it },
-                        label = { Text(l10n("Default Outbound Tag", "默认出站节点")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "direct",
                     )
                 }
             }

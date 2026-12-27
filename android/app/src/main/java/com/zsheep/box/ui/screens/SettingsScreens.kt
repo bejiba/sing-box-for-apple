@@ -21,39 +21,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
 import android.net.Uri
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,9 +57,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zsheep.box.core.ConfigEditorStore
@@ -79,8 +75,11 @@ import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.ui.components.CardDivider
 import com.zsheep.box.ui.components.EmptyPlaceholderBox
+import com.zsheep.box.ui.components.FormTextFieldRow
 import com.zsheep.box.ui.components.FormValueRow
 import com.zsheep.box.ui.components.GroupedCard
+import com.zsheep.box.ui.components.IosSearchBar
+import com.zsheep.box.ui.components.IosSegmentedControl
 import com.zsheep.box.ui.components.SectionFooter
 import com.zsheep.box.ui.components.SectionHeader
 import com.zsheep.box.ui.components.SettingCheckRow
@@ -113,20 +112,30 @@ fun SettingsScreen(
     val colors = SurgeTheme.colors
     val meta by runtime.profileMeta.collectAsState()
 
+    val barBg = if (colors.isDark) Color(0xFF161618) else Color(0xFFF9F9F9)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.groupedBackground),
     ) {
-        Text(
-            text = l10n("Settings", "设置"),
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            color = colors.primaryText,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        Column(modifier = Modifier.fillMaxWidth().background(barBg)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = l10n("Settings", "设置"),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.primaryText,
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.separator)
+        }
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
@@ -139,18 +148,18 @@ fun SettingsScreen(
                         iconTint = colors.accentBlue,
                         onClick = onOpenProfiles,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("General Settings", "通用设置"),
                         icon = Icons.Default.Settings,
-                        iconTint = colors.secondaryText,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenGeneral,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Core Logs", "运行日志"),
                         icon = Icons.Default.Terminal,
-                        iconTint = colors.green,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenLogs,
                     )
                 }
@@ -162,28 +171,28 @@ fun SettingsScreen(
                     SettingNavigationRow(
                         title = l10n("VPN Tunnel", "VPN 隧道设置"),
                         icon = Icons.Default.VpnKey,
-                        iconTint = colors.indigo,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenVpnSettings,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Per-App Proxy", "分应用代理"),
                         icon = Icons.Default.Apps,
-                        iconTint = colors.orange,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenPerAppProxy,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Profile Reload", "配置热重载"),
                         icon = Icons.Default.Refresh,
-                        iconTint = colors.teal,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenProfileReload,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Profile Override", "路由覆写选项"),
                         icon = Icons.Default.Tune,
-                        iconTint = colors.purple,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenProfileOverride,
                     )
                 }
@@ -208,10 +217,10 @@ fun SettingsScreen(
                     SettingNavigationRow(
                         title = l10n("Core", "内核"),
                         icon = Icons.Default.Memory,
-                        iconTint = colors.orange,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenCoreInfo,
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Documentation", "查看文档"),
                         icon = Icons.Default.MenuBook,
@@ -222,11 +231,11 @@ fun SettingsScreen(
                             }
                         },
                     )
-                    CardDivider()
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Community", "加入群聊"),
                         icon = Icons.Default.Forum,
-                        iconTint = colors.teal,
+                        iconTint = colors.accentBlue,
                         onClick = {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SagerNet")))
@@ -242,7 +251,7 @@ fun SettingsScreen(
                     SettingNavigationRow(
                         title = l10n("Service Log", "服务日志"),
                         icon = Icons.Default.BugReport,
-                        iconTint = colors.red,
+                        iconTint = colors.accentBlue,
                         onClick = onOpenServiceLog,
                     )
                 }
@@ -321,16 +330,18 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
-                TextButton(
-                    onClick = {
-                        prefs.resetVpnSettings()
-                        ignoreMemoryLimit = prefs.isIgnoreMemoryLimit()
-                        bypassLan = prefs.isBypassLan()
-                        bootAutoConnect = prefs.isBootAutoConnect()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(l10n("Reset Defaults", "恢复默认设置"), color = colors.red)
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = l10n("Reset Defaults", "恢复默认设置"),
+                        titleColor = colors.red,
+                        showChevron = false,
+                        onClick = {
+                            prefs.resetVpnSettings()
+                            ignoreMemoryLimit = prefs.isIgnoreMemoryLimit()
+                            bypassLan = prefs.isBypassLan()
+                            bootAutoConnect = prefs.isBootAutoConnect()
+                        },
+                    )
                 }
             }
         }
@@ -398,27 +409,22 @@ fun PerAppProxyScreen(onBack: () -> Unit) {
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                PerAppProxyMode.entries.forEachIndexed { idx, m ->
-                    val label = when (m) {
-                        PerAppProxyMode.DISABLED -> l10n("Disabled", "全部代理")
-                        PerAppProxyMode.ALLOW_LIST -> l10n("Allow List", "仅代理选中")
-                        PerAppProxyMode.DISALLOW_LIST -> l10n("Bypass List", "绕过选中")
+            IosSegmentedControl(
+                options = PerAppProxyMode.entries.map { m ->
+                    when (m) {
+                        PerAppProxyMode.DISABLED -> l10n("All", "全部代理")
+                        PerAppProxyMode.ALLOW_LIST -> l10n("Allow", "仅代理选中")
+                        PerAppProxyMode.DISALLOW_LIST -> l10n("Bypass", "绕过选中")
                     }
-                    SegmentedButton(
-                        selected = mode == m,
-                        onClick = {
-                            mode = m
-                            prefs.setPerAppProxyMode(m)
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(idx, PerAppProxyMode.entries.size),
-                    ) {
-                        Text(label, fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-            }
+                },
+                selectedIndex = PerAppProxyMode.entries.indexOf(mode).coerceAtLeast(0),
+                onSelect = { idx ->
+                    val next = PerAppProxyMode.entries[idx]
+                    mode = next
+                    prefs.setPerAppProxyMode(next)
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
 
             if (mode == PerAppProxyMode.DISABLED) {
                 EmptyPlaceholderBox(
@@ -439,53 +445,77 @@ fun PerAppProxyScreen(onBack: () -> Unit) {
                         onCheckedChange = { showSystemApps = it },
                     )
                 }
-                OutlinedTextField(
+                IosSearchBar(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text(l10n("Search app name or package...", "搜索应用名或包名..."), fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    placeholder = l10n("Search app name or package...", "搜索应用名或包名..."),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
                 if (isLoading) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(color = colors.accentBlue)
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
+                        itemsIndexed(filteredApps, key = { _, app -> app.packageName }) { idx, app ->
                             val checked = app.packageName in selectedPackages
-                            GroupedCard {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val next = if (checked) selectedPackages - app.packageName else selectedPackages + app.packageName
-                                            selectedPackages = next
-                                            prefs.setPerAppPackages(next)
+                            val shape = when {
+                                filteredApps.size == 1 -> RoundedCornerShape(12.dp)
+                                idx == 0 -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                                idx == filteredApps.lastIndex -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+                                else -> RoundedCornerShape(0.dp)
+                            }
+                            Surface(
+                                shape = shape,
+                                color = colors.cardBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val next = if (checked) selectedPackages - app.packageName else selectedPackages + app.packageName
+                                                selectedPackages = next
+                                                prefs.setPerAppPackages(next)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = app.label,
+                                                fontSize = 15.sp,
+                                                color = colors.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = app.packageName,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = colors.tertiaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.primaryText)
-                                        Text(app.packageName, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = colors.secondaryText)
+                                        if (checked) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = colors.accentBlue,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { isChecked ->
-                                            val next = if (isChecked) selectedPackages + app.packageName else selectedPackages - app.packageName
-                                            selectedPackages = next
-                                            prefs.setPerAppPackages(next)
-                                        },
-                                    )
+                                    if (idx < filteredApps.lastIndex) CardDivider()
                                 }
                             }
                         }
+                        item { Spacer(modifier = Modifier.height(16.dp)) }
                     }
                 }
             }
@@ -620,31 +650,32 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
                         },
                     )
                     CardDivider()
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        OutlinedTextField(
-                            value = maxLinesStr,
-                            onValueChange = { raw ->
-                                val filtered = raw.filter(Char::isDigit)
-                                maxLinesStr = filtered
-                                filtered.toIntOrNull()?.let { prefs.setMaxLogLines(it) }
-                            },
-                            label = { Text(l10n("Max Log Lines (50 - 2000)", "最大日志保留行数 (50 - 2000)")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    FormTextFieldRow(
+                        label = l10n("Max Log Lines", "最大日志行数"),
+                        value = maxLinesStr,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter(Char::isDigit)
+                            maxLinesStr = filtered
+                            filtered.toIntOrNull()?.let { prefs.setMaxLogLines(it) }
+                        },
+                        placeholder = "50 - 2000",
+                        keyboardType = KeyboardType.Number,
+                        monospace = true,
+                    )
                 }
             }
             item {
-                TextButton(
-                    onClick = {
-                        prefs.resetGeneralSettings()
-                        systemProxy = prefs.isSystemProxyEnabled()
-                        maxLinesStr = prefs.getMaxLogLines().toString()
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(l10n("Reset Defaults", "恢复默认设置"), color = colors.red)
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = l10n("Reset Defaults", "恢复默认设置"),
+                        titleColor = colors.red,
+                        showChevron = false,
+                        onClick = {
+                            prefs.resetGeneralSettings()
+                            systemProxy = prefs.isSystemProxyEnabled()
+                            maxLinesStr = prefs.getMaxLogLines().toString()
+                        },
+                    )
                 }
             }
         }
@@ -771,21 +802,39 @@ fun ProfileReloadScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Button(
-                enabled = status == VpnConnectionState.STARTED,
-                onClick = {
-                    scope.launch {
-                        VpnController.reloadService()
-                        message = l10n("Reload signal dispatched to running VPN service.", "已向运行中的 VPN 服务发送热重载指令。")
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(l10n("Reload Running Service", "热重载当前运行配置"))
+            val isRunning = status == VpnConnectionState.STARTED
+            GroupedCard {
+                SettingNavigationRow(
+                    title = l10n("Reload Running Service", "热重载当前运行配置"),
+                    icon = Icons.Default.Refresh,
+                    iconTint = if (isRunning) colors.accentBlue else colors.tertiaryText,
+                    titleColor = if (isRunning) colors.accentBlue else colors.tertiaryText,
+                    showChevron = false,
+                    onClick = {
+                        if (!isRunning) {
+                            message = l10n("VPN service is not running.", "当前 VPN 服务未运行。")
+                            return@SettingNavigationRow
+                        }
+                        scope.launch {
+                            VpnController.reloadService()
+                            message = l10n("Reload signal dispatched to running VPN service.", "已向运行中的 VPN 服务发送热重载指令。")
+                        }
+                    },
+                )
             }
+            SectionFooter(
+                l10n(
+                    "Applies updated config changes without restarting the tunnel.",
+                    "在不中断 VPN 隧道的前提下重新加载最新配置。",
+                ),
+            )
             if (message != null) {
-                Text(message!!, fontSize = 13.sp, color = colors.green)
+                Text(
+                    text = message!!,
+                    fontSize = 13.sp,
+                    color = if (isRunning) colors.green else colors.secondaryText,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
     }
@@ -827,15 +876,17 @@ fun ProfileOverrideScreen(onBack: () -> Unit) {
                     },
                 )
             }
-            TextButton(
-                onClick = {
-                    prefs.resetProfileOverride()
-                    excludeDefault = prefs.isExcludeDefaultRoute()
-                    useSubRanges = prefs.isAutoRouteUseSubRanges()
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(l10n("Reset Defaults", "恢复默认设置"), color = colors.red)
+            GroupedCard {
+                SettingNavigationRow(
+                    title = l10n("Reset Defaults", "恢复默认设置"),
+                    titleColor = colors.red,
+                    showChevron = false,
+                    onClick = {
+                        prefs.resetProfileOverride()
+                        excludeDefault = prefs.isExcludeDefaultRoute()
+                        useSubRanges = prefs.isAutoRouteUseSubRanges()
+                    },
+                )
             }
         }
     }
@@ -871,62 +922,65 @@ fun ExternalControllerScreen(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GroupedCard(contentPadding = PaddingValues(14.dp)) {
+            GroupedCard {
                 SettingSwitchRow(
                     title = l10n("Enable Clash API Controller", "启用 Clash API 外部控制器"),
                     checked = config.enabled,
                     onCheckedChange = { config = config.copy(enabled = it) },
                 )
                 if (config.enabled) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    CardDivider()
+                    FormTextFieldRow(
+                        label = l10n("Listen Address", "监听地址"),
                         value = config.address,
                         onValueChange = { config = config.copy(address = it) },
-                        label = { Text(l10n("Listen Address", "监听地址")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "127.0.0.1:9090",
+                        monospace = true,
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    CardDivider()
+                    FormTextFieldRow(
+                        label = "Secret",
                         value = config.secret,
                         onValueChange = { config = config.copy(secret = it) },
-                        label = { Text("Secret") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = l10n("Optional", "可选"),
+                        monospace = true,
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    CardDivider()
+                    FormTextFieldRow(
+                        label = "External UI",
                         value = config.externalUI,
                         onValueChange = { config = config.copy(externalUI = it) },
-                        label = { Text("External UI") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = l10n("Optional", "可选"),
+                        monospace = true,
                     )
                 }
             }
-            Button(
-                onClick = {
-                    scope.launch {
-                        runCatching {
-                            val store = ConfigEditorStore(context, profile.id)
-                            store.load()
-                            val updated = ConfigJSONHelper.saveExternalController(config, store.formattedJSON())
-                            store.replaceRoot(updated)
-                            store.save(validateKernel = true)
-                            if (VpnController.status.value == VpnConnectionState.STARTED) VpnController.reloadService()
-                        }.onSuccess {
-                            savedFeedback = l10n("Saved.", "已保存。")
-                        }.onFailure {
-                            savedFeedback = it.message
+            GroupedCard {
+                SettingNavigationRow(
+                    title = l10n("Save", "保存配置"),
+                    titleColor = colors.accentBlue,
+                    showChevron = false,
+                    onClick = {
+                        scope.launch {
+                            runCatching {
+                                val store = ConfigEditorStore(context, profile.id)
+                                store.load()
+                                val updated = ConfigJSONHelper.saveExternalController(config, store.formattedJSON())
+                                store.replaceRoot(updated)
+                                store.save(validateKernel = true)
+                                if (VpnController.status.value == VpnConnectionState.STARTED) VpnController.reloadService()
+                            }.onSuccess {
+                                savedFeedback = l10n("Saved.", "已保存。")
+                            }.onFailure {
+                                savedFeedback = it.message
+                            }
                         }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(l10n("Save", "保存配置"))
+                    },
+                )
             }
-            if (savedFeedback != null) Text(savedFeedback!!, fontSize = 13.sp, color = colors.accentBlue)
+            if (savedFeedback != null) {
+                Text(savedFeedback!!, fontSize = 13.sp, color = colors.accentBlue, modifier = Modifier.padding(horizontal = 4.dp))
+            }
         }
     }
 }
@@ -960,59 +1014,67 @@ fun CoreScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GroupedCard(contentPadding = PaddingValues(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Info, contentDescription = null, tint = colors.accentBlue)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text("sing-box Core", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.primaryText)
-                        Text("libbox $version (Android 10+)", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = colors.secondaryText)
-                        Text(
-                            "${l10n("Working Data", "运行目录占用")}: $workingSize",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = colors.secondaryText,
-                        )
-                    }
-                }
+            GroupedCard {
+                FormValueRow(
+                    label = l10n("Version", "内核版本"),
+                    value = "libbox $version",
+                    showChevron = false,
+                    onClick = {},
+                )
+                CardDivider()
+                FormValueRow(
+                    label = l10n("Platform", "运行平台"),
+                    value = "Android 10+",
+                    showChevron = false,
+                    onClick = {},
+                )
+                CardDivider()
+                FormValueRow(
+                    label = l10n("Working Data", "运行目录占用"),
+                    value = workingSize,
+                    showChevron = false,
+                    onClick = {},
+                )
             }
-            OutlinedButton(
-                enabled = !isResetting,
-                onClick = {
-                    isResetting = true
-                    scope.launch {
-                        val wasRunning = VpnController.status.value == VpnConnectionState.STARTED
-                        val ok = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val app = context.applicationContext
-                                File(app.filesDir, "working").apply {
-                                    deleteRecursively()
-                                    mkdirs()
-                                }
-                                File(app.cacheDir, "tmp").apply {
-                                    deleteRecursively()
-                                    mkdirs()
-                                }
-                            }.isSuccess
+            GroupedCard {
+                SettingNavigationRow(
+                    title = if (isResetting) l10n("Resetting...", "正在重置...") else l10n("Reset Core Working State", "重置内核运行状态"),
+                    titleColor = if (isResetting) colors.tertiaryText else colors.accentBlue,
+                    showChevron = false,
+                    onClick = {
+                        if (isResetting) return@SettingNavigationRow
+                        isResetting = true
+                        scope.launch {
+                            val wasRunning = VpnController.status.value == VpnConnectionState.STARTED
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val app = context.applicationContext
+                                    File(app.filesDir, "working").apply {
+                                        deleteRecursively()
+                                        mkdirs()
+                                    }
+                                    File(app.cacheDir, "tmp").apply {
+                                        deleteRecursively()
+                                        mkdirs()
+                                    }
+                                }.isSuccess
+                            }
+                            if (ok && wasRunning) {
+                                VpnController.reloadService()
+                            }
+                            refreshKey++
+                            resetFeedback = if (ok) {
+                                l10n("Core working state cleared.", "已重置内核运行目录状态。")
+                            } else {
+                                l10n("Failed to clear working state.", "重置运行目录状态失败。")
+                            }
+                            isResetting = false
                         }
-                        if (ok && wasRunning) {
-                            VpnController.reloadService()
-                        }
-                        refreshKey++
-                        resetFeedback = if (ok) {
-                            l10n("Core working state cleared.", "已重置内核运行目录状态。")
-                        } else {
-                            l10n("Failed to clear working state.", "重置运行目录状态失败。")
-                        }
-                        isResetting = false
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(l10n("Reset Core Working State", "重置内核运行状态"), color = colors.accentBlue)
+                    },
+                )
             }
             if (resetFeedback != null) {
-                Text(resetFeedback!!, fontSize = 13.sp, color = colors.accentBlue)
+                Text(resetFeedback!!, fontSize = 13.sp, color = colors.accentBlue, modifier = Modifier.padding(horizontal = 4.dp))
             }
         }
     }

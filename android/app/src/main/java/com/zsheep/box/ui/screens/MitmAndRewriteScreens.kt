@@ -2,7 +2,9 @@ package com.zsheep.box.ui.screens
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -24,11 +26,12 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -36,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,7 +49,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,8 +68,9 @@ import com.zsheep.box.ui.components.BadgePill
 import com.zsheep.box.ui.components.CardDivider
 import com.zsheep.box.ui.components.EmptyPlaceholderBox
 import com.zsheep.box.ui.components.GroupedCard
+import com.zsheep.box.ui.components.IosSwitch
 import com.zsheep.box.ui.components.SectionFooter
-import com.zsheep.box.ui.components.SectionHeader
+import com.zsheep.box.ui.components.SettingNavigationRow
 import com.zsheep.box.ui.components.SurgeTopBar
 import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
@@ -148,78 +153,80 @@ fun MitMCertificateScreen(
             }
 
             item {
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            val generated = withContext(Dispatchers.Default) {
-                                MitMCACertificateGenerator.generate()
-                            }
-                            val updated = mitm.copy(
-                                caCommonName = "sing-box Local CA",
-                                caFingerprint = generated.fingerprint,
-                                caCreatedAtMs = generated.createdAtMs,
-                                caCertPEM = generated.certPEM,
-                                caKeyPEM = generated.keyPEM,
-                            )
-                            store.saveMitMSettings(updated, profileId)
-                            prefs.notifyProfileUpdated()
-                            mitm = updated
-                            busy = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (mitm.hasCertificate) l10n("Regenerate CA Certificate", "重新生成 CA 证书")
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = if (busy) l10n("Generating...", "正在生成...")
+                        else if (mitm.hasCertificate) l10n("Regenerate CA Certificate", "重新生成 CA 证书")
                         else l10n("Generate New CA Certificate", "生成新 CA 证书"),
-                    )
-                }
-
-                if (mitm.hasCertificate && !mitm.caCertPEM.isNullOrEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
+                        icon = Icons.Default.Key,
+                        iconTint = if (busy) colors.tertiaryText else colors.accentBlue,
+                        titleColor = if (busy) colors.tertiaryText else colors.accentBlue,
+                        showChevron = false,
                         onClick = {
-                            val certFile = File(context.cacheDir, "sing-box-ca.crt")
-                            certFile.writeText(mitm.caCertPEM!!, Charsets.UTF_8)
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", certFile)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/x-x509-ca-cert"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            if (busy) return@SettingNavigationRow
+                            busy = true
+                            scope.launch {
+                                val generated = withContext(Dispatchers.Default) {
+                                    MitMCACertificateGenerator.generate()
+                                }
+                                val updated = mitm.copy(
+                                    caCommonName = "sing-box Local CA",
+                                    caFingerprint = generated.fingerprint,
+                                    caCreatedAtMs = generated.createdAtMs,
+                                    caCertPEM = generated.certPEM,
+                                    caKeyPEM = generated.keyPEM,
+                                )
+                                store.saveMitMSettings(updated, profileId)
+                                prefs.notifyProfileUpdated()
+                                mitm = updated
+                                busy = false
                             }
-                            val chooserTitle = l10n("Export CA Certificate", "导出 CA 证书")
-                            context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(l10n("Export .crt Certificate", "导出 .crt 证书文件"), color = colors.accentBlue)
+                    )
+                    if (mitm.hasCertificate && !mitm.caCertPEM.isNullOrEmpty()) {
+                        val exportTitle = l10n("Export CA Certificate", "导出 CA 证书")
+                        CardDivider(startIndent = 47.dp)
+                        SettingNavigationRow(
+                            title = l10n("Export .crt Certificate", "导出 .crt 证书文件"),
+                            icon = Icons.Default.Download,
+                            iconTint = colors.accentBlue,
+                            onClick = {
+                                val certFile = File(context.cacheDir, "sing-box-ca.crt")
+                                certFile.writeText(mitm.caCertPEM!!, Charsets.UTF_8)
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", certFile)
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/x-x509-ca-cert"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, exportTitle))
+                            },
+                        )
+                        CardDivider(startIndent = 47.dp)
+                        SettingNavigationRow(
+                            title = l10n("Open Android Security Settings", "打开系统安全设置安装证书"),
+                            icon = Icons.Default.Settings,
+                            iconTint = colors.accentBlue,
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                            },
+                        )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(l10n("Open Android Security Settings", "打开系统安全设置安装证书"), color = colors.accentBlue)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(
-                        onClick = {
-                            val cleared = MitMSettings(enabled = false, hostnames = mitm.hostnames)
-                            store.saveMitMSettings(cleared, profileId)
-                            prefs.notifyProfileUpdated()
-                            mitm = cleared
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(l10n("Delete Certificate", "删除证书"), color = colors.red)
+                }
+                if (mitm.hasCertificate && !mitm.caCertPEM.isNullOrEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    GroupedCard {
+                        SettingNavigationRow(
+                            title = l10n("Delete Certificate", "删除证书"),
+                            titleColor = colors.red,
+                            showChevron = false,
+                            onClick = {
+                                val cleared = MitMSettings(enabled = false, hostnames = mitm.hostnames)
+                                store.saveMitMSettings(cleared, profileId)
+                                prefs.notifyProfileUpdated()
+                                mitm = cleared
+                            },
+                        )
                     }
                 }
                 SectionFooter(
@@ -244,36 +251,84 @@ fun MitMHostnamesScreen(
     val colors = SurgeTheme.colors
 
     var hostnames by remember(profileId) { mutableStateOf(store.mitmSettings(profileId).hostnames) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var hostInput by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {
             SurgeTopBar(
                 title = l10n("MitM Hostnames", "MitM 主机名"),
+                backLabel = l10n("Visual Editor", "可视化编辑"),
                 onBack = onBack,
-                actions = {
-                    IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = colors.accentBlue)
-                    }
-                },
             )
         },
     ) { padding ->
-        if (hostnames.isEmpty()) {
-            EmptyPlaceholderBox(
-                icon = Icons.Default.Public,
-                title = l10n("No Hostnames", "暂无解密域名"),
-                subtitle = l10n("Add domains or wildcard patterns like *.example.com.", "添加需要 HTTPS 解密的域名或通配符（如 *.example.com）。"),
-                modifier = Modifier.padding(padding),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-            ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                GroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (hostInput.isEmpty()) {
+                                Text(
+                                    text = l10n("Add hostname (e.g. *.apple.com)", "添加主机名（如 *.apple.com）"),
+                                    fontSize = 14.sp,
+                                    color = colors.tertiaryText,
+                                )
+                            }
+                            BasicTextField(
+                                value = hostInput,
+                                onValueChange = { hostInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = colors.primaryText,
+                                ),
+                                cursorBrush = SolidColor(colors.accentBlue),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        val canAdd = hostInput.isNotBlank()
+                        Text(
+                            text = l10n("Add", "添加"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canAdd) colors.accentBlue else colors.tertiaryText,
+                            modifier = Modifier.clickable(enabled = canAdd) {
+                                val clean = hostInput.trim()
+                                if (clean !in hostnames) {
+                                    val updated = hostnames + clean
+                                    hostnames = updated
+                                    store.saveHostnames(updated, profileId)
+                                    prefs.notifyProfileUpdated()
+                                }
+                                hostInput = ""
+                            },
+                        )
+                    }
+                }
+            }
+            if (hostnames.isEmpty()) {
+                item {
+                    EmptyPlaceholderBox(
+                        icon = Icons.Default.Public,
+                        title = l10n("No Hostnames", "暂无解密域名"),
+                        subtitle = l10n("Add domains or wildcard patterns like *.example.com.", "添加需要 HTTPS 解密的域名或通配符（如 *.example.com）。"),
+                    )
+                }
+            } else {
                 item {
                     GroupedCard {
                         hostnames.forEachIndexed { idx, host ->
@@ -299,35 +354,6 @@ fun MitMHostnamesScreen(
                 }
             }
         }
-    }
-
-    if (showAddDialog) {
-        var input by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text(l10n("Add Hostname", "添加主机名")) },
-            text = {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = { Text("e.g. *.apple.com") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                Button(enabled = input.isNotBlank(), onClick = {
-                    val clean = input.trim()
-                    if (clean !in hostnames) {
-                        val updated = hostnames + clean
-                        hostnames = updated
-                        store.saveHostnames(updated, profileId)
-                        prefs.notifyProfileUpdated()
-                    }
-                    showAddDialog = false
-                }) { Text(l10n("Add", "添加")) }
-            },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text(l10n("Cancel", "取消")) } },
-        )
     }
 }
 
@@ -388,7 +414,7 @@ fun RewriteRulesScreen(
                                     Text("-> ${rule.target}", fontSize = 12.sp, color = colors.secondaryText)
                                 }
                             }
-                            Switch(
+                            IosSwitch(
                                 checked = rule.enabled,
                                 onCheckedChange = { checked ->
                                     val updated = rules.map { if (it.id == rule.id) it.copy(enabled = checked) else it }
@@ -552,7 +578,7 @@ fun ModulesListScreen(
                                     Text(mod.sourceURL, fontSize = 12.sp, color = colors.secondaryText)
                                 }
                             }
-                            Switch(
+                            IosSwitch(
                                 checked = mod.enabled,
                                 onCheckedChange = { checked ->
                                     val updated = modules.map { if (it.id == mod.id) it.copy(enabled = checked) else it }

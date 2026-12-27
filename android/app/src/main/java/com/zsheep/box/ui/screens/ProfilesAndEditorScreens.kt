@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
@@ -46,8 +45,6 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +88,7 @@ import com.zsheep.box.ui.components.CircleMinusButton
 import com.zsheep.box.ui.components.FormTextFieldRow
 import com.zsheep.box.ui.components.FormValueRow
 import com.zsheep.box.ui.components.GroupedCard
+import com.zsheep.box.ui.components.IosTextArea
 import com.zsheep.box.ui.components.SectionHeader
 import com.zsheep.box.ui.components.SettingCheckRow
 import com.zsheep.box.ui.components.SettingNavigationRow
@@ -462,62 +461,70 @@ fun NewProfileScreen(
             }
 
             if (isRemote) {
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    OutlinedTextField(
+                GroupedCard {
+                    FormTextFieldRow(
+                        label = "URL",
                         value = remoteUrl,
                         onValueChange = { remoteUrl = it },
-                        label = { Text(l10n("Subscription / Config URL", "远程订阅 / 配置 URL")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "https://...",
+                        monospace = true,
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    CardDivider()
                     SettingSwitchRow(
                         title = l10n("Auto Update", "自动更新"),
                         checked = autoUpdate,
                         onCheckedChange = { autoUpdate = it },
                     )
                     if (autoUpdate) {
-                        OutlinedTextField(
+                        CardDivider()
+                        FormTextFieldRow(
+                            label = l10n("Interval (min)", "更新间隔（分钟）"),
                             value = intervalStr,
                             onValueChange = { intervalStr = it.filter(Char::isDigit) },
-                            label = { Text(l10n("Interval (minutes)", "更新间隔（分钟）")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "60",
+                            keyboardType = KeyboardType.Number,
+                            monospace = true,
                         )
                     }
                 }
             } else if (fileMode == "import") {
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    OutlinedButton(
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = l10n("Pick JSON File", "选择本地 JSON 文件"),
+                        icon = Icons.Default.FileOpen,
+                        iconTint = colors.accentBlue,
+                        titleColor = colors.accentBlue,
                         onClick = { filePicker.launch(arrayOf("application/json", "text/*")) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(l10n("Pick JSON File", "选择本地 JSON 文件"))
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = rawJsonText,
-                        onValueChange = { rawJsonText = it },
-                        label = { Text("JSON") },
-                        minLines = 6,
-                        maxLines = 12,
-                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                        modifier = Modifier.fillMaxWidth(),
                     )
+                    CardDivider()
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        IosTextArea(
+                            value = rawJsonText,
+                            onValueChange = { rawJsonText = it },
+                            placeholder = "{ ... }",
+                            minHeight = 160.dp,
+                            monospace = true,
+                        )
+                    }
                 }
             } else if (fileMode == "uri") {
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    OutlinedTextField(
-                        value = nodeUriText,
-                        onValueChange = { nodeUriText = it },
-                        label = { Text("ss:// / vmess:// / vless:// / trojan:// / hy2://") },
-                        minLines = 5,
-                        maxLines = 10,
-                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                GroupedCard {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "ss:// / vmess:// / vless:// / trojan:// / hy2://",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.tertiaryText,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        IosTextArea(
+                            value = nodeUriText,
+                            onValueChange = { nodeUriText = it },
+                            placeholder = l10n("Paste one share link per line...", "每行粘贴一条节点分享链接..."),
+                            minHeight = 150.dp,
+                            monospace = true,
+                        )
+                    }
                 }
             }
 
@@ -715,22 +722,21 @@ fun EditProfileScreen(
         ) {
             item {
                 SectionHeader(l10n("General", "基本属性"))
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    OutlinedTextField(
+                GroupedCard {
+                    FormTextFieldRow(
+                        label = l10n("Name", "名称"),
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text(l10n("Name", "名称")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = l10n("Required", "必填"),
                     )
                     if (p.profileType == ProfileType.REMOTE) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
+                        CardDivider()
+                        FormTextFieldRow(
+                            label = "URL",
                             value = remoteUrl,
                             onValueChange = { remoteUrl = it },
-                            label = { Text("URL") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "https://...",
+                            monospace = true,
                         )
                     }
                 }
@@ -746,20 +752,22 @@ fun EditProfileScreen(
                         )
                         if (autoUpdate) {
                             CardDivider()
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                OutlinedTextField(
-                                    value = intervalStr,
-                                    onValueChange = { intervalStr = it.filter(Char::isDigit) },
-                                    label = { Text(l10n("Interval (minutes)", "更新间隔（分钟）")) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                            FormTextFieldRow(
+                                label = l10n("Interval (min)", "更新间隔（分钟）"),
+                                value = intervalStr,
+                                onValueChange = { intervalStr = it.filter(Char::isDigit) },
+                                placeholder = "60",
+                                keyboardType = KeyboardType.Number,
+                                monospace = true,
+                            )
                         }
                         CardDivider()
                         SettingNavigationRow(
                             title = if (isUpdating) l10n("Updating...", "正在更新...") else l10n("Update Remote Profile Now", "立即更新远程订阅"),
                             icon = Icons.Default.Refresh,
+                            iconTint = colors.accentBlue,
+                            titleColor = if (isUpdating) colors.tertiaryText else colors.accentBlue,
+                            showChevron = false,
                             onClick = {
                                 if (isUpdating) return@SettingNavigationRow
                                 isUpdating = true
@@ -1002,7 +1010,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenProxies(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Policy Groups", "策略组"),
                         value = summary.groupsCount.toString(),
@@ -1010,7 +1018,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenGroups(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Rules", "规则"),
                         value = summary.rulesCount.toString(),
@@ -1018,7 +1026,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenRules(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Rule Sets", "规则源"),
                         value = summary.ruleSetsCount.toString(),
@@ -1026,7 +1034,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenRuleSets(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Hostnames", "主机名"),
                         value = summary.hostnamesCount.toString(),
@@ -1034,7 +1042,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenHostnames(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Rewrite", "重写"),
                         value = summary.rewritesCount.toString(),
@@ -1042,7 +1050,7 @@ fun VisualConfigEditorScreen(
                         iconTint = colors.accentBlue,
                         onClick = { onOpenRewriteRules(profileId) },
                     )
-                    CardDivider(startIndent = 56.dp)
+                    CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(
                         title = l10n("Modules", "模块"),
                         value = summary.modulesCount.toString(),
@@ -1060,7 +1068,7 @@ fun VisualConfigEditorScreen(
                     SettingNavigationRow(
                         title = l10n("Subnet Policy Groups", "子网策略组"),
                         icon = Icons.Default.Router,
-                        iconTint = colors.teal,
+                        iconTint = colors.accentBlue,
                         onClick = { onOpenSubnetList(profileId) },
                     )
                 }

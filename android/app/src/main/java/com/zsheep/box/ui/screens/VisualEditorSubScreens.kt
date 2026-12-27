@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -29,12 +32,10 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Rule
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -79,7 +83,9 @@ import com.zsheep.box.ui.components.FormValueRow
 import com.zsheep.box.ui.components.GreenBadgePill
 import com.zsheep.box.ui.components.GroupIconView
 import com.zsheep.box.ui.components.GroupedCard
+import com.zsheep.box.ui.components.IosTextArea
 import com.zsheep.box.ui.components.ReorderHandle
+import com.zsheep.box.ui.components.RowChevron
 import com.zsheep.box.ui.components.SectionFooter
 import com.zsheep.box.ui.components.SectionHeader
 import com.zsheep.box.ui.components.SettingCheckRow
@@ -153,6 +159,110 @@ fun VisualProxiesScreen(
                 }
             },
         )
+        return
+    }
+
+    if (showUriImportDialog) {
+        var uriInput by remember { mutableStateOf("") }
+        var parseErr by remember { mutableStateOf<String?>(null) }
+        var isImporting by remember { mutableStateOf(false) }
+        Scaffold(
+            containerColor = colors.groupedBackground,
+            topBar = {
+                SurgeTopBar(
+                    title = l10n("Batch Import Nodes", "批量导入节点"),
+                    leftText = l10n("Cancel", "取消"),
+                    onLeftClick = { showUriImportDialog = false },
+                    actions = {
+                        val canImport = uriInput.isNotBlank() && !isImporting
+                        TextButton(
+                            enabled = canImport,
+                            onClick = {
+                                val res = NodeURIParser.parseMultiple(uriInput)
+                                if (res.outbounds.isEmpty()) {
+                                    parseErr = res.errors.firstOrNull() ?: l10n("No valid share link found.", "未识别到有效的节点分享链接。")
+                                } else {
+                                    isImporting = true
+                                    parseErr = null
+                                    scope.launch {
+                                        runCatching {
+                                            store.appendProxies(res.outbounds)
+                                            persistAndMaybeReload(context, store, profileId)
+                                            refreshTick++
+                                            feedback = null
+                                            isImporting = false
+                                            showUriImportDialog = false
+                                        }.onFailure {
+                                            isImporting = false
+                                            parseErr = it.message
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                text = if (isImporting) l10n("Importing...", "导入中...") else l10n("Import", "导入"),
+                                color = if (canImport) colors.accentBlue else colors.tertiaryText,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                            )
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SectionHeader(l10n("Share Links", "节点分享链接"))
+                GroupedCard(contentPadding = PaddingValues(12.dp)) {
+                    Text(
+                        text = "ss:// · vmess:// · vless:// · trojan:// · hysteria:// · hy2://",
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = colors.tertiaryText,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    IosTextArea(
+                        value = uriInput,
+                        onValueChange = { uriInput = it; parseErr = null },
+                        placeholder = l10n("Paste one node URI per line...", "每行粘贴一条节点分享链接..."),
+                        minHeight = 200.dp,
+                        monospace = true,
+                    )
+                }
+                if (!parseErr.isNullOrEmpty()) {
+                    GroupedCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(text = parseErr!!, color = colors.red, fontSize = 12.5.sp)
+                    }
+                }
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = l10n("Insert Sample Links (incl. hy2 port-hop)", "填入示例链接（含 hy2 端口跳跃）"),
+                        titleColor = colors.accentBlue,
+                        showChevron = false,
+                        onClick = {
+                            uriInput = listOf(
+                                "hy2://example-pass@jp.example.com:443?sni=jp.example.com&mport=20000-40000&hop-interval=30s#JP-HY2-Hop",
+                                "vless://11111111-1111-1111-1111-111111111111@sg.example.com:443?encryption=none&security=tls&sni=sg.example.com#SG-VLESS",
+                            ).joinToString("\n")
+                            parseErr = null
+                        },
+                    )
+                }
+                SectionFooter(
+                    l10n(
+                        "Supports Hysteria2/Hysteria port hopping parameters (mport / ports / hop-interval). Duplicate tags are auto-renamed.",
+                        "自动识别 Hysteria2 / Hysteria 端口跳跃参数（mport / ports / hop-interval），重复节点名会自动去重。",
+                    ),
+                )
+            }
+        }
         return
     }
 
@@ -290,8 +400,10 @@ fun VisualProxiesScreen(
                                     ) {
                                         Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
                                     }
-                                } else {
+                                    Spacer(modifier = Modifier.width(2.dp))
                                     ReorderHandle()
+                                } else {
+                                    RowChevron()
                                 }
                             }
                             if (idx < proxies.lastIndex) CardDivider()
@@ -300,48 +412,6 @@ fun VisualProxiesScreen(
                 }
             }
         }
-    }
-
-    if (showUriImportDialog) {
-        var uriInput by remember { mutableStateOf("") }
-        var parseErr by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showUriImportDialog = false },
-            title = { Text(l10n("Import Share Links", "导入节点分享链接")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = uriInput,
-                        onValueChange = { uriInput = it },
-                        label = { Text("ss:// / vmess:// / vless:// / trojan:// / hy2://") },
-                        minLines = 5,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (parseErr != null) Text(parseErr!!, color = colors.red, fontSize = 12.sp)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val res = NodeURIParser.parseMultiple(uriInput)
-                    if (res.outbounds.isEmpty()) {
-                        parseErr = res.errors.firstOrNull() ?: "No valid URI"
-                    } else {
-                        scope.launch {
-                            runCatching {
-                                store.appendProxies(res.outbounds)
-                                persistAndMaybeReload(context, store, profileId)
-                                refreshTick++
-                                showUriImportDialog = false
-                            }.onFailure { parseErr = it.message }
-                        }
-                    }
-                }) { Text(l10n("Import", "导入")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUriImportDialog = false }) { Text(l10n("Cancel", "取消")) }
-            },
-        )
     }
 }
 
@@ -898,22 +968,15 @@ private fun ProxyEditorModal(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            OutlinedTextField(
+                            IosTextArea(
                                 value = rawJsonText,
                                 onValueChange = {
                                     rawJsonText = it
                                     rawJsonError = null
                                     rawJsonStatus = null
                                 },
-                                minLines = 8,
-                                maxLines = 18,
-                                textStyle = TextStyle(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 18.sp,
-                                    color = colors.primaryText,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
+                                minHeight = 168.dp,
+                                monospace = true,
                             )
                             if (!rawJsonError.isNullOrEmpty()) {
                                 Text(
@@ -932,33 +995,43 @@ private fun ProxyEditorModal(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
                             ) {
-                                Button(
-                                    onClick = {
-                                        val trimmed = rawJsonText.trim()
-                                        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-                                            rawJsonError = l10n("Raw Json must be a JSON object.", "Raw Json 必须是 JSON 对象（以 { } 包裹）。")
-                                            rawJsonStatus = null
-                                            return@Button
-                                        }
-                                        val parsed = ConfigJSONHelper.parseRoot(trimmed)
-                                        if (parsed == null) {
-                                            rawJsonError = l10n("Invalid JSON syntax.", "JSON 格式无效，请检查语法。")
-                                            rawJsonStatus = null
-                                            return@Button
-                                        }
-                                        val nextDraft = ConfigJSONHelper.extractProxyDraft(parsed)
-                                        rawBaseObject = parsed
-                                        draft = nextDraft
-                                        portText = nextDraft.serverPort.toString()
-                                        alterIdText = nextDraft.alterId.toString()
-                                        showAdvancedTls = nextDraft.tlsEnabled || nextDraft.transportType.isNotEmpty()
-                                        rawJsonText = ConfigJSONHelper.serializeRoot(parsed)
-                                        rawJsonError = null
-                                        validationError = null
-                                        rawJsonStatus = l10n("Applied to form.", "已应用到表单。")
-                                    },
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.accentBlue,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val trimmed = rawJsonText.trim()
+                                            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+                                                rawJsonError = l10n("Raw Json must be a JSON object.", "Raw Json 必须是 JSON 对象（以 { } 包裹）。")
+                                                rawJsonStatus = null
+                                            } else {
+                                                val parsed = ConfigJSONHelper.parseRoot(trimmed)
+                                                if (parsed == null) {
+                                                    rawJsonError = l10n("Invalid JSON syntax.", "JSON 格式无效，请检查语法。")
+                                                    rawJsonStatus = null
+                                                } else {
+                                                    val nextDraft = ConfigJSONHelper.extractProxyDraft(parsed)
+                                                    rawBaseObject = parsed
+                                                    draft = nextDraft
+                                                    portText = nextDraft.serverPort.toString()
+                                                    alterIdText = nextDraft.alterId.toString()
+                                                    showAdvancedTls = nextDraft.tlsEnabled || nextDraft.transportType.isNotEmpty()
+                                                    rawJsonText = ConfigJSONHelper.serializeRoot(parsed)
+                                                    rawJsonError = null
+                                                    validationError = null
+                                                    rawJsonStatus = l10n("Applied to form.", "已应用到表单。")
+                                                }
+                                            }
+                                        },
                                 ) {
-                                    Text(l10n("Apply to Form", "应用到表单"))
+                                    Text(
+                                        text = l10n("Apply to Form", "应用到表单"),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    )
                                 }
                             }
                         }
@@ -1159,6 +1232,8 @@ fun VisualGroupsScreen(
                                     }
                                     Spacer(modifier = Modifier.width(2.dp))
                                     ReorderHandle()
+                                } else if (!editMode) {
+                                    RowChevron()
                                 }
                             }
                             if (idx < groups.lastIndex) CardDivider()
@@ -1622,6 +1697,9 @@ fun VisualRulesScreen(
                                     Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(15.dp))
                                 }
                                 ReorderHandle()
+                            } else {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                RowChevron()
                             }
                         }
                         CardDivider()
@@ -1648,6 +1726,8 @@ fun VisualRulesScreen(
                             fontWeight = FontWeight.Medium,
                             color = colors.secondaryText,
                         )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        RowChevron()
                     }
                 }
             }
@@ -1971,25 +2051,48 @@ private fun ConditionValuesEditorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                GroupedCard(contentPadding = PaddingValues(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = input,
-                            onValueChange = { input = it },
-                            label = { Text(l10n("Add value", "添加匹配值")) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(onClick = {
-                            val trimmed = input.trim()
-                            if (trimmed.isNotEmpty() && trimmed !in values) {
-                                onChange(values + trimmed)
-                                input = ""
+                GroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (input.isEmpty()) {
+                                Text(
+                                    text = l10n("Add value", "添加匹配值"),
+                                    fontSize = 15.sp,
+                                    color = colors.tertiaryText,
+                                )
                             }
-                        }) {
-                            Text(l10n("Add", "添加"))
+                            BasicTextField(
+                                value = input,
+                                onValueChange = { input = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontSize = 15.sp,
+                                    color = colors.primaryText,
+                                ),
+                                cursorBrush = SolidColor(colors.accentBlue),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        val canAdd = input.isNotBlank()
+                        Text(
+                            text = l10n("Add", "添加"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canAdd) colors.accentBlue else colors.tertiaryText,
+                            modifier = Modifier.clickable(enabled = canAdd) {
+                                val trimmed = input.trim()
+                                if (trimmed.isNotEmpty() && trimmed !in values) {
+                                    onChange(values + trimmed)
+                                    input = ""
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -2215,7 +2318,11 @@ fun VisualRuleSetsScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     GreenBadgePill(text = rs.type.uppercase())
                                 }
-                                ReorderHandle()
+                                if (editMode) {
+                                    ReorderHandle()
+                                } else {
+                                    RowChevron()
+                                }
                             }
                             if (idx < ruleSets.lastIndex) CardDivider()
                         }

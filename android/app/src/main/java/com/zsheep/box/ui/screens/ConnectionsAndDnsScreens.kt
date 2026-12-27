@@ -22,17 +22,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +53,8 @@ import com.zsheep.box.ui.components.BadgePill
 import com.zsheep.box.ui.components.CardDivider
 import com.zsheep.box.ui.components.EmptyPlaceholderBox
 import com.zsheep.box.ui.components.GroupedCard
+import com.zsheep.box.ui.components.IosSearchBar
+import com.zsheep.box.ui.components.IosSegmentedControl
 import com.zsheep.box.ui.components.SectionHeader
 import com.zsheep.box.ui.components.SurgeTopBar
 import com.zsheep.box.ui.components.l10n
@@ -125,47 +122,28 @@ fun ConnectionListScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                ConnectionStateFilter.entries.forEachIndexed { idx, state ->
-                    val label = when (state) {
+            IosSegmentedControl(
+                options = ConnectionStateFilter.entries.map { state ->
+                    when (state) {
                         ConnectionStateFilter.ALL -> l10n("All", "全部")
                         ConnectionStateFilter.ACTIVE -> l10n("Active", "活跃")
                         ConnectionStateFilter.CLOSED -> l10n("Closed", "已关闭")
                     }
-                    SegmentedButton(
-                        selected = filterState == state,
-                        onClick = {
-                            filterState = state
-                            runtime.connectionsClient.connectionStateFilter = state
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(idx, ConnectionStateFilter.entries.size),
-                    ) {
-                        Text(label, fontSize = 12.sp)
-                    }
-                }
-            }
+                },
+                selectedIndex = ConnectionStateFilter.entries.indexOf(filterState).coerceAtLeast(0),
+                onSelect = { idx ->
+                    val next = ConnectionStateFilter.entries[idx]
+                    filterState = next
+                    runtime.connectionsClient.connectionStateFilter = next
+                },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
 
-            OutlinedTextField(
+            IosSearchBar(
                 value = searchText,
                 onValueChange = { searchText = it },
-                placeholder = { Text(l10n("Search domain, IP, outbound, rule...", "搜索域名、IP、出站、规则..."), fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchText.isNotEmpty()) {
-                        IconButton(onClick = { searchText = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                placeholder = l10n("Search domain, IP, outbound, rule...", "搜索域名、IP、出站、规则..."),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
             if (filtered.isEmpty()) {
@@ -392,16 +370,11 @@ fun DnsCacheScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            OutlinedTextField(
+            IosSearchBar(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text(l10n("Search domain or IP...", "搜索域名或 IP..."), fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                placeholder = l10n("Search domain or IP...", "搜索域名或 IP..."),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             if (filtered.isEmpty()) {
                 EmptyPlaceholderBox(
