@@ -609,7 +609,12 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             }
 
             override fun onLost(network: Network) {
-                listener.updateDefaultInterface("", -1, false, false)
+                val fallback = findUnderlyingDefaultNetwork(excluding = network)
+                if (fallback != null) {
+                    notifyInterfaceUpdate(fallback)
+                } else {
+                    listener.updateDefaultInterface("", -1, false, false)
+                }
             }
         }
         defaultNetworkCallback = cb
@@ -627,7 +632,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 connectivityManager.registerDefaultNetworkCallback(cb)
             }
         }
-        connectivityManager.activeNetwork?.let { notifyInterfaceUpdate(it) }
+        findUnderlyingDefaultNetwork()?.let { notifyInterfaceUpdate(it) }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
@@ -642,14 +647,72 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         defaultNetworkCallback = null
     }
 
+    private fun findUnderlyingDefaultNetwork(excluding: Network? = null): Network? {
+        val active = connectivityManager.activeNetwork
+        if (active != null && active != excluding) {
+            val activeCaps = connectivityManager.getNetworkCapabilities(active)
+            if (activeCaps != null &&
+                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                return active
+            }
+        }
+        @Suppress("DEPRECATION")
+        val networks = connectivityManager.allNetworks
+        var best: Network? = null
+        var bestPriority = Int.MAX_VALUE
+        for (net in networks) {
+            if (net == excluding) continue
+            val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val priority = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 0
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
+                else -> 3
+            }
+            if (priority < bestPriority) {
+                bestPriority = priority
+                best = net
+            }
+        }
+        return best
+    }
+
+    private fun resolveInterfaceIndex(ifaceName: String, sysIf: java.net.NetworkInterface?): Int {
+        val realIdx = sysIf?.index ?: 0
+        if (realIdx > 0) return realIdx
+        return (ifaceName.hashCode() and 0x3FFF) + 1000
+    }
+
+    private fun buildInterfaceFlags(sysIf: java.net.NetworkInterface?): Int {
+        var flags = IFF_UP or IFF_RUNNING
+        if (sysIf != null) {
+            if (runCatching { sysIf.supportsMulticast() }.getOrDefault(false)) {
+                flags = flags or IFF_MULTICAST
+            }
+            val isP2p = runCatching { sysIf.isPointToPoint }.getOrDefault(false)
+            flags = flags or if (isP2p) IFF_POINTOPOINT else IFF_BROADCAST
+        } else {
+            flags = flags or IFF_MULTICAST or IFF_BROADCAST
+        }
+        return flags
+    }
+
     private fun notifyInterfaceUpdate(network: Network, knownProps: LinkProperties? = null) {
         val listener = interfaceListener ?: return
         val caps = connectivityManager.getNetworkCapabilities(network) ?: return
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        ) return
         val props = knownProps ?: connectivityManager.getLinkProperties(network) ?: return
-        val ifaceName = props.interfaceName ?: return
+        val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: return
         val sysIf = runCatching { java.net.NetworkInterface.getByName(ifaceName) }.getOrNull()
-        val index = sysIf?.index ?: -1
+        val index = resolveInterfaceIndex(ifaceName, sysIf)
         val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val isConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -659,15 +722,68 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun getInterfaces(): NetworkInterfaceIterator {
         val list = ArrayList<NetworkInterface>()
-        val activeNetwork = connectivityManager.activeNetwork
-        val activeCaps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
-        val activeProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
+        val seenNames = HashSet<String>()
+
+        @Suppress("DEPRECATION")
+        val networks = connectivityManager.allNetworks
+        for (net in networks) {
+            val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val props = connectivityManager.getLinkProperties(net) ?: continue
+            val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: continue
+            if (ifaceName.startsWith("tun") || ifaceName.startsWith("dummy")) continue
+            if (!seenNames.add(ifaceName)) continue
+
+            val sysIf = runCatching { java.net.NetworkInterface.getByName(ifaceName) }.getOrNull()
+            val addrs = props.linkAddresses.mapNotNull { la ->
+                val rawIp = la.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$rawIp/${la.prefixLength}"
+            }.ifEmpty {
+                sysIf?.let {
+                    Collections.list(it.inetAddresses).mapNotNull { addr ->
+                        when (addr) {
+                            is Inet4Address -> "${addr.hostAddress}/32"
+                            is Inet6Address -> "${addr.hostAddress?.substringBefore('%')}/128"
+                            else -> null
+                        }
+                    }
+                }.orEmpty()
+            }
+            if (addrs.isEmpty()) continue
+
+            val dnsList = props.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
+            val netType = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
+            }
+            val resolvedMtu = props.mtu.takeIf { it > 0 }
+                ?: runCatching { sysIf?.mtu ?: 0 }.getOrDefault(0).takeIf { it > 0 }
+                ?: 1500
+
+            list.add(
+                NetworkInterface().apply {
+                    index = resolveInterfaceIndex(ifaceName, sysIf)
+                    mtu = resolvedMtu
+                    name = ifaceName
+                    addresses = StringListIterator(addrs)
+                    flags = buildInterfaceFlags(sysIf)
+                    type = netType
+                    dnsServer = StringListIterator(dnsList)
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                },
+            )
+        }
 
         val sysIfaces = runCatching { Collections.list(java.net.NetworkInterface.getNetworkInterfaces()) }
             .getOrDefault(emptyList())
         for (iface in sysIfaces) {
             if (!iface.isUp || iface.isLoopback) continue
-            if (iface.name.startsWith("tun")) continue
+            if (iface.name.startsWith("tun") || iface.name.startsWith("dummy")) continue
+            if (!seenNames.add(iface.name)) continue
             val addrs = Collections.list(iface.inetAddresses).mapNotNull { addr ->
                 when (addr) {
                     is Inet4Address -> "${addr.hostAddress}/32"
@@ -676,14 +792,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
             }
             if (addrs.isEmpty()) continue
-            val isDefault = activeProps?.interfaceName == iface.name
-            val dnsList = if (isDefault) {
-                activeProps?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
-            } else emptyList()
             val netType = when {
-                isDefault && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> Libbox.InterfaceTypeWIFI
-                isDefault && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> Libbox.InterfaceTypeCellular
-                isDefault && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> Libbox.InterfaceTypeEthernet
                 iface.name.startsWith("wlan") -> Libbox.InterfaceTypeWIFI
                 iface.name.startsWith("rmnet") || iface.name.startsWith("ccmni") -> Libbox.InterfaceTypeCellular
                 iface.name.startsWith("eth") -> Libbox.InterfaceTypeEthernet
@@ -692,12 +801,13 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             list.add(
                 NetworkInterface().apply {
                     index = iface.index
-                    mtu = iface.mtu
+                    mtu = iface.mtu.takeIf { it > 0 } ?: 1500
                     name = iface.name
                     addresses = StringListIterator(addrs)
+                    flags = buildInterfaceFlags(iface)
                     type = netType
-                    dnsServer = StringListIterator(dnsList)
-                    metered = isDefault && activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+                    dnsServer = StringListIterator(emptyList())
+                    metered = false
                 },
             )
         }
@@ -775,6 +885,12 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         const val ACTION_RELOAD = "com.zsheep.box.action.RELOAD"
         const val ACTION_FLUSH_DNS = "com.zsheep.box.action.FLUSH_DNS"
         private const val NOTIFICATION_ID = 1001
+        // Linux <net/if.h> interface flags (not exposed in public Android SDK OsConstants)
+        private const val IFF_UP = 0x1
+        private const val IFF_BROADCAST = 0x2
+        private const val IFF_POINTOPOINT = 0x10
+        private const val IFF_RUNNING = 0x40
+        private const val IFF_MULTICAST = 0x1000
 
         private val LAN_CIDRS = listOf(
             "10.0.0.0" to 8,
