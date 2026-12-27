@@ -187,7 +187,6 @@ fun AppNavHost(
             composable(AppRoutes.GROUPS) {
                 GroupsScreen(
                     runtime = runtime,
-                    onOpenSubnetList = { pid -> navController.navigate(AppRoutes.subnetList(pid)) },
                 )
             }
 

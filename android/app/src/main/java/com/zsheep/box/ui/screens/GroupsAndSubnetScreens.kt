@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -38,7 +40,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,7 +108,6 @@ import java.util.Locale
 @Composable
 fun GroupsScreen(
     runtime: DashboardRuntimeHolder,
-    onOpenSubnetList: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val prefs = remember { SharedPreferencesStore.getInstance(context) }
@@ -166,29 +166,6 @@ fun GroupsScreen(
                             floatingGroupTag = null
                         },
                 )
-                if (pid > 0) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onOpenSubnetList(pid) }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            tint = colors.accentBlue,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = l10n("Subnet", "子网"),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.accentBlue,
-                        )
-                    }
-                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.separator)
@@ -433,7 +410,6 @@ fun GroupsScreen(
             onUrlTest = { runtime.urlTest(activeFloatingGroup.tag) },
             onSelect = { outTag ->
                 runtime.selectOutbound(activeFloatingGroup.tag, outTag)
-                floatingGroupTag = null
             },
         )
     }
@@ -726,7 +702,10 @@ fun SubnetGroupEditorScreen(
 ) {
     val context = LocalContext.current
     val store = remember { SubnetPolicyStore.getInstance(context) }
-    val configStore = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val prefs = remember { SharedPreferencesStore.getInstance(context) }
+    val configStore = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val surgeStore = remember { SurgeStyleStore.getInstance(context) }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
@@ -735,36 +714,58 @@ fun SubnetGroupEditorScreen(
     val existing = remember(profileId, initialTag) {
         if (initialTag.isNotEmpty() && initialTag != "__new__") store.group(initialTag, profileId) else null
     }
-    var configLoadedTick by remember { mutableStateOf(0) }
+    var configLoadedTick by remember(profileId) { mutableStateOf(if (configStore.isLoaded) 1 else 0) }
+    var didInitialNormalize by remember(profileId, initialTag) { mutableStateOf(configStore.isLoaded) }
     LaunchedEffect(profileId) {
-        runCatching {
-            configStore.load()
-            configLoadedTick++
+        if (!configStore.isLoaded) {
+            runCatching {
+                configStore.load()
+                configLoadedTick++
+            }
         }
     }
 
-    var tag by remember {
+    var tag by remember(profileId, initialTag) {
         mutableStateOf(existing?.tag ?: if (initialTag != "__new__") initialTag else "")
     }
-    var defaultOutbound by remember {
+    var defaultOutbound by remember(profileId, initialTag) {
         mutableStateOf(
-            existing?.defaultOutbound?.ifEmpty { null } ?: "DIRECT",
+            existing?.defaultOutbound?.ifEmpty { null }?.let {
+                if (configStore.isLoaded) configStore.displayPolicyName(it) else it
+            } ?: "DIRECT",
         )
     }
-    var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
-    var interruptConnections by remember { mutableStateOf(existing?.interruptExistConnections ?: true) }
-    var rules by remember { mutableStateOf(existing?.rules ?: emptyList()) }
+    var enabled by remember(profileId, initialTag) { mutableStateOf(existing?.enabled ?: true) }
+    var interruptConnections by remember(profileId, initialTag) {
+        mutableStateOf(existing?.interruptExistConnections ?: true)
+    }
+    var rules by remember(profileId, initialTag) {
+        mutableStateOf(
+            existing?.rules?.map { rule ->
+                rule.copy(
+                    outboundTag = if (configStore.isLoaded) {
+                        configStore.displayPolicyName(rule.outboundTag)
+                    } else {
+                        rule.outboundTag
+                    },
+                )
+            } ?: emptyList(),
+        )
+    }
     var editRulesMode by remember { mutableStateOf(false) }
 
     // Inline add-rule builder state (matching iOS screenshot)
     var newCondType by remember { mutableStateOf(SubnetConditionType.TYPE) }
     var newPattern by remember { mutableStateOf(PhysicalNetworkType.CELLULAR.raw) }
     var newRuleOutbound by remember { mutableStateOf("DIRECT") }
+    var ruleBuilderDirty by remember { mutableStateOf(false) }
 
-    // Nested picker overlays
+    // Nested picker / existing-rule edit overlays
     var showDefaultOutboundPicker by remember { mutableStateOf(false) }
     var showCondTypePicker by remember { mutableStateOf(false) }
     var showRuleTargetOutboundPicker by remember { mutableStateOf(false) }
+    var editingRuleIndex by remember { mutableStateOf<Int?>(null) }
+    var quickRuleOutboundIndex by remember { mutableStateOf<Int?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val monitor = remember { NetworkEnvironmentMonitor(context) }
@@ -772,7 +773,7 @@ fun SubnetGroupEditorScreen(
     val needsLocPerm = (rules.any { it.type.requiresLocationPermission } || newCondType.requiresLocationPermission) &&
         !monitor.hasFineLocationPermission()
 
-    // Normalize display names once configStore finishes loading
+    // Normalize display names if async load fallback happened
     val groupIcons = remember(profileId, configLoadedTick) {
         surgeStore.groupMetadata(profileId).mapValues { it.value.icon }
     }
@@ -796,7 +797,8 @@ fun SubnetGroupEditorScreen(
     }
 
     LaunchedEffect(configLoadedTick) {
-        if (configStore.isLoaded && existing != null) {
+        if (!didInitialNormalize && configStore.isLoaded && existing != null) {
+            didInitialNormalize = true
             defaultOutbound = configStore.displayPolicyName(existing.defaultOutbound.ifEmpty { "DIRECT" })
             rules = existing.rules.map { it.copy(outboundTag = configStore.displayPolicyName(it.outboundTag)) }
         }
@@ -804,10 +806,22 @@ fun SubnetGroupEditorScreen(
 
     fun formatConditionLabel(t: SubnetConditionType): String = if (isZh) t.labelZh else t.labelEn
 
-    val previewConfig = remember(tag, rules, defaultOutbound, interruptConnections, enabled) {
+    val previewRules = remember(rules, ruleBuilderDirty, newCondType, newPattern, newRuleOutbound) {
+        if (ruleBuilderDirty && newPattern.isNotBlank() && newRuleOutbound.isNotBlank()) {
+            rules + SubnetRuleItem(
+                type = newCondType,
+                pattern = newPattern.trim(),
+                outboundTag = newRuleOutbound.trim(),
+            )
+        } else {
+            rules
+        }
+    }
+
+    val previewConfig = remember(tag, previewRules, defaultOutbound, interruptConnections, enabled) {
         SubnetGroupConfig(
             tag = tag.trim().ifEmpty { "Preview" },
-            rules = rules,
+            rules = previewRules,
             defaultOutbound = defaultOutbound.trim(),
             interruptExistConnections = interruptConnections,
             enabled = enabled,
@@ -815,6 +829,55 @@ fun SubnetGroupEditorScreen(
     }
     val matchResult = remember(previewConfig, envSnapshot) {
         SubnetMatcher.evaluate(previewConfig, envSnapshot)
+    }
+
+    editingRuleIndex?.let { rIdx ->
+        val targetRule = rules.getOrNull(rIdx)
+        if (targetRule == null) {
+            editingRuleIndex = null
+        } else {
+            SubnetRuleEditModal(
+                ruleIndex = rIdx,
+                initialRule = targetRule,
+                backLabel = tag.ifBlank { l10n("Subnet Group", "子网策略组") },
+                policyGroups = policyGroupOptions,
+                proxyNodes = proxyNodeOptions,
+                groupIcons = groupIcons,
+                onDismiss = { editingRuleIndex = null },
+                onDelete = {
+                    rules = rules.filterIndexed { i, _ -> i != rIdx }
+                    editingRuleIndex = null
+                },
+                onSave = { updatedRule ->
+                    rules = rules.mapIndexed { i, item -> if (i == rIdx) updatedRule else item }
+                    editingRuleIndex = null
+                },
+            )
+            return
+        }
+    }
+
+    quickRuleOutboundIndex?.let { rIdx ->
+        val targetRule = rules.getOrNull(rIdx)
+        if (targetRule == null) {
+            quickRuleOutboundIndex = null
+        } else {
+            BackHandler { quickRuleOutboundIndex = null }
+            SubnetOutboundPickerScreen(
+                title = l10n("Target Outbound", "目标出站"),
+                backLabel = tag.ifBlank { l10n("Subnet Group", "子网策略组") },
+                selectedOutbound = targetRule.outboundTag,
+                policyGroups = policyGroupOptions,
+                proxyNodes = proxyNodeOptions,
+                groupIcons = groupIcons,
+                onBack = { quickRuleOutboundIndex = null },
+                onSelect = { chosen ->
+                    rules = rules.mapIndexed { i, item -> if (i == rIdx) item.copy(outboundTag = chosen) else item }
+                    quickRuleOutboundIndex = null
+                },
+            )
+            return
+        }
     }
 
     if (showDefaultOutboundPicker) {
@@ -847,6 +910,7 @@ fun SubnetGroupEditorScreen(
             onBack = { showRuleTargetOutboundPicker = false },
             onSelect = {
                 newRuleOutbound = it
+                ruleBuilderDirty = true
                 showRuleTargetOutboundPicker = false
             },
         )
@@ -883,6 +947,7 @@ fun SubnetGroupEditorScreen(
                                     } else {
                                         ""
                                     }
+                                    ruleBuilderDirty = true
                                     showCondTypePicker = false
                                 },
                             )
@@ -922,6 +987,15 @@ fun SubnetGroupEditorScreen(
                                 errorMsg = if (isZh) "策略组名称 \"$cleanTag\" 已存在。" else "Group \"$cleanTag\" already exists."
                                 return@TextButton
                             }
+                            val committedRules = if (ruleBuilderDirty && newPattern.isNotBlank() && newRuleOutbound.isNotBlank()) {
+                                rules + SubnetRuleItem(
+                                    type = newCondType,
+                                    pattern = newPattern.trim(),
+                                    outboundTag = newRuleOutbound.trim(),
+                                )
+                            } else {
+                                rules
+                            }
                             scope.launch {
                                 runCatching {
                                     val resolvedDefault = if (configStore.isLoaded) {
@@ -933,7 +1007,7 @@ fun SubnetGroupEditorScreen(
                                             else -> defaultOutbound.trim()
                                         }
                                     }
-                                    val resolvedRules = rules.map { rule ->
+                                    val resolvedRules = committedRules.map { rule ->
                                         val out = if (configStore.isLoaded) {
                                             configStore.resolveOutboundTag(rule.outboundTag.trim())
                                         } else {
@@ -956,6 +1030,7 @@ fun SubnetGroupEditorScreen(
                                         enabled = enabled,
                                     )
                                     store.upsertGroup(config, profileId, originalTag = existing?.tag)
+                                    prefs.notifyProfileUpdated()
                                     VpnController.reloadSubnetPolicies()
                                 }.onSuccess {
                                     onBack()
@@ -1116,7 +1191,7 @@ fun SubnetGroupEditorScreen(
                 }
             }
 
-            // Matching Rules (existing + inline add card matching screenshot)
+            // Matching Rules (existing editable + inline add card matching screenshot)
             item {
                 SectionHeader(l10n("Matching Rules (top-to-bottom first match)", "匹配规则（自上而下首条命中生效）"))
                 if (rules.isNotEmpty()) {
@@ -1126,6 +1201,7 @@ fun SubnetGroupEditorScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable(enabled = !editRulesMode) { editingRuleIndex = idx }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1139,9 +1215,47 @@ fun SubnetGroupEditorScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = rule.pattern, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.primaryText)
-                                    Text(text = "-> ${rule.outboundTag}", fontSize = 12.sp, color = colors.accentBlue)
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable(enabled = !editRulesMode) { quickRuleOutboundIndex = idx }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "-> ${configStore.displayPolicyName(rule.outboundTag)}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.accentBlue,
+                                        )
+                                    }
                                 }
-                                if (!editRulesMode) {
+                                if (editRulesMode) {
+                                    IconButton(
+                                        enabled = idx > 0,
+                                        onClick = {
+                                            val list = rules.toMutableList()
+                                            val moved = list.removeAt(idx)
+                                            list.add(idx - 1, moved)
+                                            rules = list
+                                        },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        enabled = idx < rules.lastIndex,
+                                        onClick = {
+                                            val list = rules.toMutableList()
+                                            val moved = list.removeAt(idx)
+                                            list.add(idx + 1, moved)
+                                            rules = list
+                                        },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                } else {
                                     IconButton(onClick = {
                                         rules = rules.toMutableList().also { it.removeAt(idx) }
                                     }) {
@@ -1167,7 +1281,10 @@ fun SubnetGroupEditorScreen(
                             IosSegmentedControl(
                                 options = types.map { it.raw },
                                 selectedIndex = selectedIdx,
-                                onSelect = { idx -> newPattern = types[idx].raw },
+                                onSelect = { idx ->
+                                    newPattern = types[idx].raw
+                                    ruleBuilderDirty = true
+                                },
                             )
                         }
                     } else {
@@ -1180,7 +1297,10 @@ fun SubnetGroupEditorScreen(
                         FormTextFieldRow(
                             label = l10n("Pattern", "匹配值"),
                             value = newPattern,
-                            onValueChange = { newPattern = it },
+                            onValueChange = {
+                                newPattern = it
+                                ruleBuilderDirty = it.isNotBlank()
+                            },
                             placeholder = placeholder,
                             monospace = newCondType == SubnetConditionType.BSSID || newCondType == SubnetConditionType.ROUTER,
                         )
@@ -1205,6 +1325,7 @@ fun SubnetGroupEditorScreen(
                                     pattern = newPattern.trim(),
                                     outboundTag = newRuleOutbound.trim(),
                                 )
+                                ruleBuilderDirty = false
                                 if (newCondType != SubnetConditionType.TYPE) {
                                     newPattern = ""
                                 }
@@ -1258,6 +1379,7 @@ fun SubnetGroupEditorScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     store.deleteGroup(existing.tag, profileId)
+                                    prefs.notifyProfileUpdated()
                                     scope.launch { VpnController.reloadSubnetPolicies() }
                                     onBack()
                                 }
@@ -1310,6 +1432,198 @@ private fun DiagnosticInfoRow(
 }
 
 @Composable
+private fun SubnetRuleEditModal(
+    ruleIndex: Int,
+    initialRule: SubnetRuleItem,
+    backLabel: String,
+    policyGroups: List<String>,
+    proxyNodes: List<String>,
+    groupIcons: Map<String, String>,
+    onDismiss: () -> Unit,
+    onDelete: () -> Unit,
+    onSave: (SubnetRuleItem) -> Unit,
+) {
+    val colors = SurgeTheme.colors
+    val isZh = remember { Locale.getDefault().language.lowercase().startsWith("zh") }
+    var condType by remember(initialRule) { mutableStateOf(initialRule.type) }
+    var pattern by remember(initialRule) { mutableStateOf(initialRule.pattern) }
+    var outboundTag by remember(initialRule) { mutableStateOf(initialRule.outboundTag.ifEmpty { "DIRECT" }) }
+    var showCondPicker by remember { mutableStateOf(false) }
+    var showOutboundPicker by remember { mutableStateOf(false) }
+
+    fun formatConditionLabel(t: SubnetConditionType): String = if (isZh) t.labelZh else t.labelEn
+
+    BackHandler(enabled = true) { onDismiss() }
+
+    if (showCondPicker) {
+        BackHandler { showCondPicker = false }
+        Scaffold(
+            containerColor = colors.groupedBackground,
+            topBar = {
+                SurgeTopBar(
+                    title = l10n("Condition Type", "条件类型"),
+                    backLabel = l10n("Edit Rule", "编辑规则"),
+                    onBack = { showCondPicker = false },
+                )
+            },
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                item {
+                    GroupedCard {
+                        SubnetConditionType.entries.forEachIndexed { idx, t ->
+                            SettingCheckRow(
+                                title = formatConditionLabel(t),
+                                subtitle = t.raw,
+                                checked = condType == t,
+                                onClick = {
+                                    condType = t
+                                    if (t == SubnetConditionType.TYPE &&
+                                        PhysicalNetworkType.selectableCases.none { it.raw.equals(pattern, ignoreCase = true) }
+                                    ) {
+                                        pattern = PhysicalNetworkType.CELLULAR.raw
+                                    } else if (t != SubnetConditionType.TYPE &&
+                                        PhysicalNetworkType.selectableCases.any { it.raw.equals(pattern, ignoreCase = true) }
+                                    ) {
+                                        pattern = ""
+                                    }
+                                    showCondPicker = false
+                                },
+                            )
+                            if (idx < SubnetConditionType.entries.lastIndex) CardDivider()
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (showOutboundPicker) {
+        BackHandler { showOutboundPicker = false }
+        SubnetOutboundPickerScreen(
+            title = l10n("Target Outbound", "目标出站"),
+            backLabel = l10n("Edit Rule", "编辑规则"),
+            selectedOutbound = outboundTag,
+            policyGroups = policyGroups,
+            proxyNodes = proxyNodes,
+            groupIcons = groupIcons,
+            onBack = { showOutboundPicker = false },
+            onSelect = {
+                outboundTag = it
+                showOutboundPicker = false
+            },
+        )
+        return
+    }
+
+    Scaffold(
+        containerColor = colors.groupedBackground,
+        topBar = {
+            SurgeTopBar(
+                title = l10n("Edit Rule #${ruleIndex + 1}", "编辑规则 #${ruleIndex + 1}"),
+                backLabel = backLabel,
+                onBack = onDismiss,
+                actions = {
+                    val canSave = pattern.isNotBlank() && outboundTag.isNotBlank()
+                    TextButton(
+                        enabled = canSave,
+                        onClick = {
+                            onSave(
+                                initialRule.copy(
+                                    type = condType,
+                                    pattern = pattern.trim(),
+                                    outboundTag = outboundTag.trim(),
+                                ),
+                            )
+                        },
+                    ) {
+                        Text(
+                            text = l10n("Done", "确定"),
+                            color = if (canSave) colors.accentBlue else colors.tertiaryText,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                GroupedCard {
+                    FormValueRow(
+                        label = l10n("Condition Type", "条件类型"),
+                        value = formatConditionLabel(condType),
+                        onClick = { showCondPicker = true },
+                    )
+                    CardDivider()
+                    if (condType == SubnetConditionType.TYPE) {
+                        val types = PhysicalNetworkType.selectableCases
+                        val selectedIdx = types.indexOfFirst { it.raw.equals(pattern, ignoreCase = true) }.coerceAtLeast(0)
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            IosSegmentedControl(
+                                options = types.map { it.raw },
+                                selectedIndex = selectedIdx,
+                                onSelect = { idx -> pattern = types[idx].raw },
+                            )
+                        }
+                    } else {
+                        val placeholder = when (condType) {
+                            SubnetConditionType.SSID -> "HomeWiFi-*"
+                            SubnetConditionType.BSSID -> "aa:bb:cc:dd:ee:*"
+                            SubnetConditionType.ROUTER -> "192.168.1.1"
+                            else -> ""
+                        }
+                        FormTextFieldRow(
+                            label = l10n("Pattern", "匹配值"),
+                            value = pattern,
+                            onValueChange = { pattern = it },
+                            placeholder = placeholder,
+                            monospace = condType == SubnetConditionType.BSSID || condType == SubnetConditionType.ROUTER,
+                        )
+                    }
+                    CardDivider()
+                    FormValueRow(
+                        label = l10n("Target Outbound", "目标出站"),
+                        value = outboundTag,
+                        leadingContent = groupIcons[outboundTag]?.takeIf { it.isNotEmpty() }?.let { iconVal ->
+                            { GroupIconView(iconValue = iconVal, groupType = "selector", size = 18.dp) }
+                        },
+                        onClick = { showOutboundPicker = true },
+                    )
+                }
+            }
+            item {
+                GroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = l10n("Delete Rule", "删除规则"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.red,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SubnetOutboundPickerScreen(
     title: String,
     backLabel: String,
@@ -1321,6 +1635,7 @@ private fun SubnetOutboundPickerScreen(
     onSelect: (String) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    BackHandler(enabled = true) { onBack() }
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {

@@ -69,6 +69,12 @@ class ConfigEditorStore(
         pendingOutboundRemovals.clear()
     }
 
+    fun loadBlocking() {
+        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            load()
+        }
+    }
+
     fun formattedJSON(): String = serialize(rootObject)
 
     fun replaceRoot(rawJSON: String): String {

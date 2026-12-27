@@ -126,26 +126,30 @@ fun VisualProxiesScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
 
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember(profileId) { mutableStateOf(0) }
     var editMode by remember { mutableStateOf(false) }
     var editingProxy by remember { mutableStateOf<Pair<Boolean, VisualOutboundItem?>?>(null) } // isNew, item
     var showUriImportDialog by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profileId) {
-        runCatching {
-            store.load()
-            refreshTick++
-        }.onFailure { feedback = it.message }
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                refreshTick++
+            }.onFailure { feedback = it.message }
+        }
     }
 
-    val rawJSON = remember(refreshTick) { store.formattedJSON() }
-    val proxies = remember(rawJSON, refreshTick) { ConfigJSONHelper.proxies(rawJSON) }
-    val allOutboundTags = remember(rawJSON, refreshTick) { store.allOutboundTags }
+    val rawJSON = remember(refreshTick, profileId) { store.formattedJSON() }
+    val proxies = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.proxies(rawJSON) }
+    val allOutboundTags = remember(rawJSON, refreshTick, profileId) { store.allOutboundTags }
 
     editingProxy?.let { (isNew, target) ->
         BackHandler { editingProxy = null }
@@ -1063,21 +1067,28 @@ fun VisualGroupsScreen(
     onOpenSubnetEditor: (Long, String) -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val surgeStore = remember { SurgeStyleStore.getInstance(context) }
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember(profileId) { mutableStateOf(0) }
+    var hasLeftScreen by remember { mutableStateOf(false) }
     var editMode by remember { mutableStateOf(false) }
     var editingGroupTag by remember { mutableStateOf<Pair<Boolean, String?>?>(null) } // isNew, tag
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, profileId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                hasLeftScreen = true
+            } else if (event == Lifecycle.Event.ON_RESUME && hasLeftScreen) {
+                hasLeftScreen = false
+                runCatching { store.loadBlocking() }.onFailure { feedback = it.message }
                 refreshTick++
             }
         }
@@ -1085,21 +1096,24 @@ fun VisualGroupsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(profileId, refreshTick) {
-        runCatching {
-            store.load()
-        }.onFailure { feedback = it.message }
+    LaunchedEffect(profileId) {
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                refreshTick++
+            }.onFailure { feedback = it.message }
+        }
     }
 
-    val rawJSON = remember(refreshTick, store.isLoaded) { store.formattedJSON() }
-    val groups = remember(rawJSON, refreshTick) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore) }
-    val jsonGroups = remember(rawJSON, refreshTick) { store.groupOutbounds }
-    val subnetGroupTags = remember(refreshTick) { subnetStore.groups(profileId).map { it.tag } }
-    val allProxyTags = remember(rawJSON, refreshTick) { store.proxyOutbounds.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } }
-    val allGroupTags = remember(rawJSON, refreshTick) {
+    val rawJSON = remember(refreshTick, profileId) { store.formattedJSON() }
+    val groups = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore) }
+    val jsonGroups = remember(rawJSON, refreshTick, profileId) { store.groupOutbounds }
+    val subnetGroupTags = remember(refreshTick, profileId) { subnetStore.groups(profileId).map { it.tag } }
+    val allProxyTags = remember(rawJSON, refreshTick, profileId) { store.proxyOutbounds.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } }
+    val allGroupTags = remember(rawJSON, refreshTick, profileId) {
         (jsonGroups.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } + subnetGroupTags).distinct()
     }
-    val groupMetaMap = remember(refreshTick) { surgeStore.groupMetadata(profileId) }
+    val groupMetaMap = remember(refreshTick, profileId) { surgeStore.groupMetadata(profileId) }
 
     editingGroupTag?.let { (isNew, targetTag) ->
         BackHandler { editingGroupTag = null }
@@ -1584,34 +1598,38 @@ fun VisualRulesScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val surgeStore = remember { SurgeStyleStore.getInstance(context) }
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
 
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember(profileId) { mutableStateOf(0) }
     var editMode by remember { mutableStateOf(false) }
     var editingRuleIdx by remember { mutableStateOf<Int?>(null) } // -1 for new
     var showFinalPicker by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profileId) {
-        runCatching {
-            store.load()
-            refreshTick++
-        }.onFailure { feedback = it.message }
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                refreshTick++
+            }.onFailure { feedback = it.message }
+        }
     }
 
-    val rawJSON = remember(refreshTick) { store.formattedJSON() }
-    val rules = remember(rawJSON, refreshTick) { ConfigJSONHelper.routeRules(rawJSON) }
-    val rawRules = remember(rawJSON, refreshTick) { store.routeRules }
-    val availableRuleSets = remember(rawJSON, refreshTick) { ConfigJSONHelper.ruleSets(rawJSON).map { it.tag } }
-    val availableGroups = remember(rawJSON, refreshTick) {
+    val rawJSON = remember(refreshTick, profileId) { store.formattedJSON() }
+    val rules = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.routeRules(rawJSON) }
+    val rawRules = remember(rawJSON, refreshTick, profileId) { store.routeRules }
+    val availableRuleSets = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.ruleSets(rawJSON).map { it.tag } }
+    val availableGroups = remember(rawJSON, refreshTick, profileId) {
         ConfigJSONHelper.groups(rawJSON, profileId, subnetStore).map { it.tag }
     }
-    val groupMetaMap = remember(refreshTick) { surgeStore.groupMetadata(profileId) }
-    val routeFinal = remember(rawJSON, refreshTick) { store.routeFinal }
+    val groupMetaMap = remember(refreshTick, profileId) { surgeStore.groupMetadata(profileId) }
+    val routeFinal = remember(rawJSON, refreshTick, profileId) { store.routeFinal }
 
     if (showFinalPicker) {
         BackHandler { showFinalPicker = false }
@@ -1641,7 +1659,9 @@ fun VisualRulesScreen(
         BackHandler { editingRuleIdx = null }
         val isNew = idx < 0
         val baseObj = if (isNew) JSONObject() else rawRules.getOrNull(idx) ?: JSONObject()
-        val initialOut = if (isNew) "DIRECT" else store.displayPolicyName(baseObj.optString("outbound", ""))
+        val initialOut = if (isNew) "DIRECT" else store.displayPolicyName(
+            baseObj.optString("outbound", "").ifEmpty { baseObj.optString("action", "") },
+        )
         RouteRuleEditorModal(
             baseObject = baseObj,
             initialOutboundDisplay = initialOut,
@@ -2129,7 +2149,16 @@ private fun ConditionValuesEditorScreen(
     val colors = SurgeTheme.colors
     var input by remember { mutableStateOf("") }
 
-    BackHandler(enabled = true) { onBack() }
+    fun commitPendingAndBack() {
+        val trimmed = input.trim()
+        if (trimmed.isNotEmpty() && trimmed !in values) {
+            onChange(values + trimmed)
+            input = ""
+        }
+        onBack()
+    }
+
+    BackHandler(enabled = true) { commitPendingAndBack() }
 
     Scaffold(
         containerColor = colors.groupedBackground,
@@ -2137,7 +2166,7 @@ private fun ConditionValuesEditorScreen(
             SurgeTopBar(
                 title = conditionKey,
                 backLabel = l10n("Edit Rule", "编辑规则"),
-                onBack = onBack,
+                onBack = { commitPendingAndBack() },
             )
         },
     ) { padding ->
@@ -2296,28 +2325,32 @@ fun VisualRuleSetsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val surgeStore = remember { SurgeStyleStore.getInstance(context) }
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
 
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember(profileId) { mutableStateOf(0) }
     var editMode by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<Pair<Boolean, VisualRuleSetItem?>?>(null) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(profileId) {
-        runCatching {
-            store.load()
-            refreshTick++
-        }.onFailure { feedback = it.message }
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                refreshTick++
+            }.onFailure { feedback = it.message }
+        }
     }
 
-    val rawJSON = remember(refreshTick) { store.formattedJSON() }
-    val ruleSets = remember(rawJSON, refreshTick) { ConfigJSONHelper.ruleSets(rawJSON) }
-    val groupTags = remember(rawJSON, refreshTick) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore).map { it.tag } }
-    val groupIcons = remember(refreshTick) { surgeStore.groupMetadata(profileId).mapValues { it.value.icon } }
+    val rawJSON = remember(refreshTick, profileId) { store.formattedJSON() }
+    val ruleSets = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.ruleSets(rawJSON) }
+    val groupTags = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore).map { it.tag } }
+    val groupIcons = remember(refreshTick, profileId) { surgeStore.groupMetadata(profileId).mapValues { it.value.icon } }
 
     editingItem?.let { (isNew, target) ->
         BackHandler { editingItem = null }
@@ -2483,11 +2516,22 @@ private fun RuleSetEditorModal(
         PolicyOutboundPickerScreen(
             title = l10n("Download Detour", "下载策略"),
             backLabel = l10n("Rule Set", "规则源"),
-            selectedOutbound = downloadDetour.ifEmpty { "DIRECT" },
+            selectedOutbound = when (downloadDetour.trim().lowercase()) {
+                "", "direct" -> "DIRECT"
+                "block", "reject" -> "REJECT"
+                else -> downloadDetour
+            },
             groupTags = groupTags,
             groupIcons = groupIcons,
             onBack = { showDetourPicker = false },
-            onSelect = { downloadDetour = if (it == "DIRECT") "direct" else it; showDetourPicker = false },
+            onSelect = {
+                downloadDetour = when (it.trim().uppercase()) {
+                    "DIRECT" -> "direct"
+                    "REJECT" -> "block"
+                    else -> it
+                }
+                showDetourPicker = false
+            },
         )
         return
     }

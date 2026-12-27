@@ -920,24 +920,31 @@ fun EditProfileContentScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
 
-    var originalText by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(false) }
+    val initialFormatted = remember(profileId) {
+        if (store.isLoaded) store.formattedJSON() else ""
+    }
+    var originalText by remember(profileId) { mutableStateOf(initialFormatted) }
+    var text by remember(profileId) { mutableStateOf(initialFormatted) }
+    var loaded by remember(profileId) { mutableStateOf(store.isLoaded) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val isModified = loaded && text != originalText
 
     LaunchedEffect(profileId) {
-        runCatching {
-            store.load()
-            val formatted = store.formattedJSON()
-            originalText = formatted
-            text = formatted
-            loaded = true
-        }.onFailure { feedback = it.message }
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                val formatted = store.formattedJSON()
+                originalText = formatted
+                text = formatted
+                loaded = true
+            }.onFailure { feedback = it.message }
+        }
     }
 
     Scaffold(
@@ -1034,18 +1041,25 @@ fun VisualConfigEditorScreen(
     onOpenModules: (Long) -> Unit,
 ) {
     val context = LocalContext.current
-    val store = remember(profileId) { ConfigEditorStore(context, profileId) }
+    val store = remember(profileId) {
+        ConfigEditorStore(context, profileId).also { runCatching { it.loadBlocking() } }
+    }
     val surgeStore = remember { SurgeStyleStore.getInstance(context) }
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val colors = SurgeTheme.colors
 
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember(profileId) { mutableStateOf(0) }
+    var hasLeftScreen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, profileId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                hasLeftScreen = true
+            } else if (event == Lifecycle.Event.ON_RESUME && hasLeftScreen) {
+                hasLeftScreen = false
+                runCatching { store.loadBlocking() }.onFailure { feedback = it.message }
                 refreshTick++
             }
         }
@@ -1053,14 +1067,17 @@ fun VisualConfigEditorScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(profileId, refreshTick) {
-        runCatching {
-            store.load()
-        }.onFailure { feedback = it.message }
+    LaunchedEffect(profileId) {
+        if (!store.isLoaded) {
+            runCatching {
+                store.load()
+                refreshTick++
+            }.onFailure { feedback = it.message }
+        }
     }
 
-    val rawJSON = remember(refreshTick, store.isLoaded) { store.formattedJSON() }
-    val summary = remember(rawJSON, refreshTick) {
+    val rawJSON = remember(refreshTick, profileId) { store.formattedJSON() }
+    val summary = remember(rawJSON, refreshTick, profileId) {
         ConfigJSONHelper.summary(rawJSON, profileId, surgeStore, subnetStore)
     }
 
