@@ -346,8 +346,7 @@ fun HotspotShareScreen(
                                 if (runtimeState.fallbackChain.isNotEmpty()) {
                                     append(l10n("Fallback: ", "降级链路："))
                                     append(runtimeState.fallbackChain.joinToString(" → "))
-                                    if (!runtimeState.fallbackReason.isNullOrBlank()) append("
-")
+                                    if (!runtimeState.fallbackReason.isNullOrBlank()) append("\n")
                                 }
                                 runtimeState.fallbackReason?.let { append(it) }
                             }
