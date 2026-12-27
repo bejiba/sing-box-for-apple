@@ -169,6 +169,22 @@ class ConfigEditorStore(
             obj.optString("type", "").lowercase() in groupTypes
         }
 
+    val builtinOutbounds: List<JSONObject>
+        get() = outbounds.filter { obj ->
+            obj.optString("type", "").lowercase() in builtinOutboundTypes
+        }
+
+    val builtinOutboundTags: List<String>
+        get() = builtinOutbounds
+            .mapNotNull { it.optString("tag", "").takeIf(String::isNotEmpty) }
+            .distinct()
+
+    val defaultDirectTag: String
+        get() = outbounds.firstOrNull { it.optString("type", "").lowercase() == "direct" }
+            ?.optString("tag", "")
+            ?.takeIf(String::isNotEmpty)
+            ?: "direct"
+
     val allOutboundTags: List<String>
         get() {
             val seen = HashSet<String>()
@@ -503,6 +519,16 @@ class ConfigEditorStore(
             return "block"
         }
         return policyChoice
+    }
+
+    fun ensureDirectOutboundIfNeeded(tag: String) {
+        if (outbounds.any { it.optString("tag", "") == tag }) return
+        if (tag.equals("direct", ignoreCase = true)) {
+            outbounds = outbounds + JSONObject().apply {
+                put("type", "direct")
+                put("tag", tag)
+            }
+        }
     }
 
     fun displayPolicyName(outboundTag: String): String {

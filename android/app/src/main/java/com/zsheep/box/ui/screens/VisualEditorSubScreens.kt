@@ -76,6 +76,7 @@ import com.zsheep.box.model.RouteRuleConditionDraft
 import com.zsheep.box.model.SurgeStyleStore
 import com.zsheep.box.model.VisualOutboundItem
 import com.zsheep.box.model.VisualRuleSetItem
+import com.zsheep.box.model.toStringList
 import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.subnet.SubnetPolicyStore
@@ -1109,7 +1110,12 @@ fun VisualGroupsScreen(
     val groups = remember(rawJSON, refreshTick, profileId) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore) }
     val jsonGroups = remember(rawJSON, refreshTick, profileId) { store.groupOutbounds }
     val subnetGroupTags = remember(refreshTick, profileId) { subnetStore.groups(profileId).map { it.tag } }
-    val allProxyTags = remember(rawJSON, refreshTick, profileId) { store.proxyOutbounds.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } }
+    val allProxyTags = remember(rawJSON, refreshTick, profileId) {
+        store.proxyOutbounds.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) }.distinct()
+    }
+    val builtinTags = remember(rawJSON, refreshTick, profileId) { store.builtinOutboundTags }
+    val selectableBuiltinTags = remember(builtinTags) { builtinTags.ifEmpty { listOf("direct", "block") } }
+    val fallbackDirectTag = remember(rawJSON, refreshTick, profileId) { store.defaultDirectTag }
     val allGroupTags = remember(rawJSON, refreshTick, profileId) {
         (jsonGroups.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } + subnetGroupTags).distinct()
     }
@@ -1122,15 +1128,16 @@ fun VisualGroupsScreen(
         val hydrated = ConfigJSONHelper.hydrateGroupMetadata(
             groupObj = existingObj,
             existingMeta = existingMeta,
-            allGroupTags = allGroupTags.toSet() + setOf("direct", "block"),
+            allGroupTags = (allGroupTags + selectableBuiltinTags).toSet(),
             allProxyTags = allProxyTags.toSet(),
         )
         PolicyGroupEditorModal(
             initialObject = existingObj,
             originalTag = if (isNew) null else targetTag,
             initialMetadata = hydrated,
-            availableGroupTags = (allGroupTags.filter { it != targetTag } + listOf("direct", "block")).distinct(),
+            availableGroupTags = (allGroupTags.filter { it != targetTag } + selectableBuiltinTags).distinct(),
             availableProxyTags = allProxyTags,
+            fallbackDirectTag = fallbackDirectTag,
             onDismiss = { editingGroupTag = null },
             onSwitchToSubnet = if (isNew) {
                 { typedTag ->
@@ -1145,6 +1152,8 @@ fun VisualGroupsScreen(
                 scope.launch {
                     runCatching {
                         val newTag = builtObj.getString("tag")
+                        val resolvedOutboundsArr = builtObj.optJSONArray("outbounds")?.toStringList().orEmpty()
+                        resolvedOutboundsArr.forEach { store.ensureDirectOutboundIfNeeded(it) }
                         store.upsertOutbound(builtObj, originalTag = origTag)
                         surgeStore.saveGroupMetadata(meta, newTag, origTag, profileId)
                         persistAndMaybeReload(context, store, profileId)
@@ -1308,6 +1317,7 @@ private fun PolicyGroupEditorModal(
     initialMetadata: GroupEditorMetadata,
     availableGroupTags: List<String>,
     availableProxyTags: List<String>,
+    fallbackDirectTag: String = "direct",
     onDismiss: () -> Unit,
     onSwitchToSubnet: ((String) -> Unit)? = null,
     onSave: (JSONObject, GroupEditorMetadata, String?) -> Unit,
@@ -1402,8 +1412,8 @@ private fun PolicyGroupEditorModal(
         SingleChoiceListScreen(
             title = l10n("Default Outbound", "默认出站"),
             backLabel = l10n("Group", "策略组"),
-            options = candidateDefaultOutbounds.ifEmpty { listOf("direct") },
-            selected = defaultOutbound.ifEmpty { candidateDefaultOutbounds.firstOrNull() ?: "direct" },
+            options = candidateDefaultOutbounds.ifEmpty { listOf(fallbackDirectTag) },
+            selected = defaultOutbound.ifEmpty { candidateDefaultOutbounds.firstOrNull() ?: fallbackDirectTag },
             onBack = { showDefaultPicker = false },
             onSelect = { defaultOutbound = it; showDefaultPicker = false },
         )
@@ -1435,7 +1445,7 @@ private fun PolicyGroupEditorModal(
                             metadata = meta,
                             allProxyTags = availableProxyTags,
                             currentGroupTag = cleanTag,
-                        ).ifEmpty { listOf("direct") }
+                        ).ifEmpty { listOf(fallbackDirectTag) }
                         val built = ConfigJSONHelper.buildGroupObject(
                             base = initialObject,
                             tag = cleanTag,

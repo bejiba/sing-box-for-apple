@@ -936,8 +936,17 @@ object ConfigJSONHelper {
         allGroupTags: Set<String>,
         allProxyTags: Set<String>,
     ): GroupEditorMetadata {
-        if (existingMeta != null) return existingMeta
         val members = groupObj?.optJSONArray("outbounds")?.toStringList() ?: emptyList()
+        if (existingMeta != null) {
+            val validKnownGroupTags = existingMeta.selectedGroupTags.filter { it in allGroupTags }
+            val jsonMemberGroupTags = members.filter { it in allGroupTags }
+            val mergedGroupTags = (validKnownGroupTags + jsonMemberGroupTags).distinct()
+            return if (mergedGroupTags == existingMeta.selectedGroupTags) {
+                existingMeta
+            } else {
+                existingMeta.copy(selectedGroupTags = mergedGroupTags)
+            }
+        }
         val selectedGroups = members.filter { it in allGroupTags }
         val selectedProxies = members.filter { it in allProxyTags }
         return GroupEditorMetadata(
