@@ -678,6 +678,12 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         commandServer?.writeMessage("(notification) $title: $body")
     }
 
+    override fun writeLog(message: String?) {
+        if (!message.isNullOrEmpty()) {
+            runCatching { commandServer?.writeMessage(message) }
+        }
+    }
+
     override fun localDNSTransport(): LocalDNSTransport? = null
 
     override fun systemCertificates(): StringIterator {
