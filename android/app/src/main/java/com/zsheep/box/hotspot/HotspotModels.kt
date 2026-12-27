@@ -1205,8 +1205,21 @@ object HotspotConfigPreprocessor {
         val validUpstream = upstreamInterface?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) }
         if (validUpstream != null) {
             routeObj.put("default_interface", validUpstream)
+            // sing-box v1.11.0 rejects `default_network_strategy` combined with `default_interface`
+            routeObj.remove("default_network_strategy")
+            routeObj.remove("default_network_type")
+            routeObj.remove("default_fallback_network_type")
+            routeObj.remove("default_fallback_delay")
         } else {
             routeObj.remove("default_interface")
+        }
+
+        // Ensure standalone helper writes startup/runtime errors to stderr (captured in hotspot_root.log)
+        root.optJSONObject("log")?.let { logObj ->
+            logObj.remove("output")
+            if (logObj.optBoolean("disabled", false)) {
+                logObj.put("disabled", false)
+            }
         }
 
         // Experimental: isolate bbolt cache.db + bind clash_api strictly to loopback

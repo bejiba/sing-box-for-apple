@@ -52,6 +52,8 @@ class RootHotspotManager(context: Context) {
     private var lastTetherOffloadBackup: String? = null
     private var lastHelperPid: Int? = null
     private var lastApiSecret: String = ""
+    @Volatile
+    private var lastHelperStartError: String? = null
 
     fun cleanupScriptFile(): File = File(appContext.filesDir, "hotspot_cleanup.sh")
     private fun applyScriptFile(): File = File(appContext.filesDir, "hotspot_apply.sh")
@@ -463,15 +465,17 @@ class RootHotspotManager(context: Context) {
                 // or Tier 1.5 if pre-resolved decision already prepared libbox ports.
                 logger("(hotspot) Root helper failed to start; cleaning up and falling back.")
                 runCleanupFileLocked(logger)
+                val helperErr = lastHelperStartError?.takeIf { it.isNotBlank() } ?: readHelperLogTail()
+                val errSuffix = if (helperErr.isNotBlank()) " ($helperErr)" else ""
                 val libboxHasHybridPorts = preResolvedDecision?.effectiveMode == HotspotShareMode.ROOT_HYBRID_DIRECT
                 if (libboxHasHybridPorts && adm.hasNatTable && adm.hasXtRedirect) {
                     effectiveMode = HotspotShareMode.ROOT_HYBRID_DIRECT
                     fallbackChain = fallbackChain + listOf(HotspotShareMode.ROOT_DIRECT_TPROXY.name, HotspotShareMode.ROOT_HYBRID_DIRECT.name)
-                    fallbackReason = "Root helper failed to start; fell back to ROOT_HYBRID_DIRECT."
+                    fallbackReason = "Root helper failed to start$errSuffix; fell back to ROOT_HYBRID_DIRECT."
                 } else if (adm.hasNatTable && tunName.isNotEmpty()) {
                     effectiveMode = HotspotShareMode.ROOT_TUN_FORWARD
                     fallbackChain = fallbackChain + listOf(HotspotShareMode.ROOT_DIRECT_TPROXY.name, HotspotShareMode.ROOT_TUN_FORWARD.name)
-                    fallbackReason = "Root helper failed to start; fell back to ROOT_TUN_FORWARD."
+                    fallbackReason = "Root helper failed to start$errSuffix; fell back to ROOT_TUN_FORWARD."
                 } else {
                     releaseLocks()
                     val errState = HotspotRuntimeState(
@@ -496,7 +500,7 @@ class RootHotspotManager(context: Context) {
                         admission = adm,
                         fallbackChain = fallbackChain + "HELPER_START_FAILED",
                         fallbackReason = "Root helper failed to start. Check hotspot_root.log.",
-                        lastError = readHelperLogTail(),
+                        lastError = helperErr,
                         cleanupScriptReady = cleanupScriptFile().exists(),
                     )
                     _state.value = errState
@@ -608,7 +612,7 @@ class RootHotspotManager(context: Context) {
             admission = adm,
             fallbackChain = fallbackChain,
             fallbackReason = fallbackReason,
-            lastError = null,
+            lastError = if (helperPid == null && config.mode == HotspotShareMode.ROOT_DIRECT_TPROXY) lastHelperStartError else null,
             cleanupScriptReady = cleanupScriptFile().exists(),
         )
         _state.value = s
@@ -754,9 +758,12 @@ class RootHotspotManager(context: Context) {
         upstreamInterface: String?,
         logger: (String) -> Unit,
     ): Int? {
+        lastHelperStartError = null
         val bin = helperBinaryFile()
         if (!HotspotInterfaceMatcher.isSafeAbsolutePath(bin.absolutePath) || !bin.exists()) {
-            logger("(hotspot) helper binary missing at ${bin.absolutePath}")
+            val msg = "helper binary missing at ${bin.absolutePath}"
+            lastHelperStartError = msg
+            logger("(hotspot) $msg")
             return null
         }
 
@@ -788,30 +795,39 @@ class RootHotspotManager(context: Context) {
         val safeLog = logFile.absolutePath
         val safePid = pidFile.absolutePath
         if (listOf(safeBin, safeCfg, safeWork, safeLog, safePid).any { !HotspotInterfaceMatcher.isSafeAbsolutePath(it) }) {
-            logger("(hotspot) unsafe helper path detected")
+            val msg = "unsafe helper path detected"
+            lastHelperStartError = msg
+            logger("(hotspot) $msg")
             return null
         }
 
         val launchCmd = buildString {
-            append("rm -f '$safePid'; ")
+            append("rm -f '$safePid'; : > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
+            append("if command -v nohup >/dev/null 2>&1; then ")
             append("nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
-            append("echo \$! > '$safePid'; ")
-            append("cat '$safePid'")
+            append("else ")
+            append("'$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
+            append("fi; ")
+            append("HPID=\$!; echo \$HPID > '$safePid'; echo \$HPID")
         }
         val res = shell.exec(launchCmd, 5_000L)
         val pid = res.stdout.trim().lines().lastOrNull()?.trim()?.toIntOrNull()
         if (pid == null || pid <= 1) {
-            logger("(hotspot) failed to launch root helper: ${res.stderr.ifBlank { res.stdout }}")
+            val detail = res.stderr.ifBlank { res.stdout }.ifBlank { "exit=${res.exitCode}" }.take(240)
+            lastHelperStartError = "launch failed: $detail"
+            logger("(hotspot) failed to launch root helper: $detail")
             return null
         }
 
-        // Poll up to 3 seconds waiting for loopback clash_api port to accept TCP while PID stays alive
+        // Poll up to 5 seconds waiting for loopback clash_api port to accept TCP while PID stays alive
         val apiPort = config.helperApiPort
         var ready = false
-        for (attempt in 0 until 20) {
-            delay(150L)
+        for (attempt in 0 until 25) {
+            delay(200L)
             if (!isPidAlive(pid)) {
-                logger("(hotspot) root helper (pid=$pid) exited prematurely: ${readHelperLogTail()}")
+                val tail = readHelperLogTailViaRoot()
+                lastHelperStartError = "exited: $tail"
+                logger("(hotspot) root helper (pid=$pid) exited prematurely: $tail")
                 return null
             }
             if (isLoopbackPortOpen(apiPort)) {
@@ -820,7 +836,9 @@ class RootHotspotManager(context: Context) {
             }
         }
         if (!ready) {
-            logger("(hotspot) root helper (pid=$pid) did not open 127.0.0.1:$apiPort within 3s")
+            val tail = readHelperLogTailViaRoot()
+            lastHelperStartError = "timeout waiting 127.0.0.1:$apiPort: $tail"
+            logger("(hotspot) root helper (pid=$pid) did not open 127.0.0.1:$apiPort within 5s: $tail")
             stopHelperProcessLocked()
             return null
         }
@@ -875,6 +893,19 @@ class RootHotspotManager(context: Context) {
             }.getOrDefault("")
             runCatching { logFile.writeText(tail, Charsets.UTF_8) }
         }
+    }
+
+    private suspend fun readHelperLogTailViaRoot(): String {
+        val f = helperLogFile()
+        val safeLog = f.absolutePath
+        if (HotspotInterfaceMatcher.isSafeAbsolutePath(safeLog)) {
+            val res = shell.exec("tail -n 20 '$safeLog' 2>/dev/null || cat '$safeLog' 2>/dev/null || true", 3_000L)
+            val txt = res.stdout.trim()
+            if (txt.isNotEmpty()) {
+                return if (txt.length > 600) txt.takeLast(600) else txt
+            }
+        }
+        return readHelperLogTail()
     }
 
     private fun readHelperLogTail(): String = runCatching {

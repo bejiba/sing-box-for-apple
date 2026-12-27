@@ -290,7 +290,12 @@ class HotspotSharingTest {
                 { "type": "selector", "tag": "proxy", "outbounds": ["node-a", "direct"] },
                 { "type": "direct", "tag": "direct" }
               ],
+              "log": {
+                "disabled": true,
+                "output": "/data/user/0/com.zsheep.box/files/box.log"
+              },
               "route": {
+                "default_network_strategy": "prefer_wifi",
                 "rules": [
                   { "protocol": "dns", "action": "hijack-dns" }
                 ]
@@ -347,6 +352,9 @@ class HotspotSharingTest {
         assertTrue(route.getBoolean("override_android_vpn"))
         assertTrue(route.getBoolean("auto_detect_interface"))
         assertEquals("rmnet_data0", route.getString("default_interface"))
+        assertFalse(route.has("default_network_strategy"))
+        assertFalse(root.getJSONObject("log").has("output"))
+        assertFalse(root.getJSONObject("log").getBoolean("disabled"))
 
         // Cache isolation + Clash API on loopback
         val exp = root.getJSONObject("experimental")
