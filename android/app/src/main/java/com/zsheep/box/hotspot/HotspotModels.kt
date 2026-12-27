@@ -374,6 +374,24 @@ object HotspotInterfaceMatcher {
 
     fun isValidPort(port: Int): Boolean = port in 1..65535
 
+    fun isValidIpv4Cidr(cidr: String): Boolean {
+        val parts = cidr.split('/')
+        if (parts.size != 2) return false
+        val prefix = parts[1].toIntOrNull() ?: return false
+        return prefix in 1..32 && isValidIpv4(parts[0])
+    }
+
+    fun toNetworkCidr(ipv4: String, prefixLength: Int): String? {
+        if (prefixLength !in 1..30) return null
+        val m = ipv4Regex.matchEntire(ipv4) ?: return null
+        val octets = (1..4).map { m.groupValues[it].toIntOrNull() ?: return null }
+        if (octets.any { it !in 0..255 }) return null
+        val ipInt = (octets[0] shl 24) or (octets[1] shl 16) or (octets[2] shl 8) or octets[3]
+        val mask = -1 shl (32 - prefixLength)
+        val net = ipInt and mask
+        return "${(net ushr 24) and 0xFF}.${(net ushr 16) and 0xFF}.${(net ushr 8) and 0xFF}.${net and 0xFF}/$prefixLength"
+    }
+
     fun isExcludedInterface(name: String, upstreamInterface: String? = null): Boolean {
         val lower = name.lowercase()
         if (lower.isEmpty()) return true
@@ -435,6 +453,8 @@ object HotspotInterfaceMatcher {
 object HotspotFirewallBuilder {
     const val ROUTE_TABLE_ID = 2025
     const val IP_RULE_PRIORITY = 9000
+    const val ROUTE_RETURN_TABLE_ID = 2026
+    const val IP_RULE_RETURN_PRIORITY = 8950
 
     /**
      * Strictly disjoint dual-mark scheme (bitwise AND == 0, full 32-bit exact match):
@@ -510,6 +530,7 @@ object HotspotFirewallBuilder {
         ip6tablesBin: String,
         hotspotIface: String,
         tunIface: String,
+        hotspotSubnet: String = "",
         redirPort: Int,
         tproxyPort: Int = HotspotShareConfig.DEFAULT_TPROXY_PORT,
         dnsPort: Int,
@@ -521,6 +542,10 @@ object HotspotFirewallBuilder {
         require(mode.requiresRoot) { "Firewall script only applies to root modes." }
         require(HotspotInterfaceMatcher.isValidIfaceName(hotspotIface)) { "Invalid hotspot interface: $hotspotIface" }
         require(tunIface.isEmpty() || HotspotInterfaceMatcher.isValidIfaceName(tunIface)) { "Invalid tun interface: $tunIface" }
+        val cleanSubnet = hotspotSubnet.trim()
+        require(cleanSubnet.isEmpty() || HotspotInterfaceMatcher.isValidIpv4Cidr(cleanSubnet)) {
+            "Invalid hotspot subnet: $cleanSubnet"
+        }
         require(HotspotInterfaceMatcher.isValidPort(redirPort)) { "Invalid redirPort: $redirPort" }
         require(HotspotInterfaceMatcher.isValidPort(tproxyPort)) { "Invalid tproxyPort: $tproxyPort" }
         require(HotspotInterfaceMatcher.isValidPort(dnsPort)) { "Invalid dnsPort: $dnsPort" }
@@ -698,6 +723,23 @@ object HotspotFirewallBuilder {
         }
         sb.appendLine()
 
+        // Return-path bypass rule (priority 8950 < Android VPN 10000+): ensure reply packets
+        // from Root helper (e.g. TPROXYWriteBack) or TUN forward destined to hotspot clients
+        // always leave via $hotspotIface instead of getting sucked into VPN tun*.
+        sb.appendLine("HS_SUBNET='$cleanSubnet'")
+        sb.appendLine("if [ -z \"\$HS_SUBNET\" ]; then")
+        sb.appendLine("  HS_SUBNET=\"\$(ip -4 route show table all dev \"\$IFACE\" scope link 2>/dev/null | while read -r net _rest; do case \"\$net\" in */*) echo \"\$net\"; break ;; esac; done || true)\"")
+        sb.appendLine("fi")
+        sb.appendLine("while ip rule show | grep -q 'lookup $ROUTE_RETURN_TABLE_ID'; do")
+        sb.appendLine("  ip rule del lookup $ROUTE_RETURN_TABLE_ID priority $IP_RULE_RETURN_PRIORITY 2>/dev/null || ip rule del lookup $ROUTE_RETURN_TABLE_ID 2>/dev/null || break")
+        sb.appendLine("done")
+        sb.appendLine("ip route flush table $ROUTE_RETURN_TABLE_ID 2>/dev/null || true")
+        sb.appendLine("if [ -n \"\$HS_SUBNET\" ]; then")
+        sb.appendLine("  ip route replace \"\$HS_SUBNET\" dev \"\$IFACE\" scope link table $ROUTE_RETURN_TABLE_ID 2>/dev/null || true")
+        sb.appendLine("  ip rule add to \"\$HS_SUBNET\" lookup $ROUTE_RETURN_TABLE_ID priority $IP_RULE_RETURN_PRIORITY 2>/dev/null || true")
+        sb.appendLine("fi")
+        sb.appendLine()
+
         // Policy routing table 2025
         if (isTier1) {
             sb.appendLine("ip rule del fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
@@ -808,6 +850,10 @@ object HotspotFirewallBuilder {
         sb.appendLine("  ip rule del lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || ip rule del lookup $ROUTE_TABLE_ID 2>/dev/null || break")
         sb.appendLine("done")
         sb.appendLine("ip route flush table $ROUTE_TABLE_ID 2>/dev/null || true")
+        sb.appendLine("while ip rule show | grep -q 'lookup $ROUTE_RETURN_TABLE_ID'; do")
+        sb.appendLine("  ip rule del lookup $ROUTE_RETURN_TABLE_ID priority $IP_RULE_RETURN_PRIORITY 2>/dev/null || ip rule del lookup $ROUTE_RETURN_TABLE_ID 2>/dev/null || break")
+        sb.appendLine("done")
+        sb.appendLine("ip route flush table $ROUTE_RETURN_TABLE_ID 2>/dev/null || true")
 
         if (safeTun.isNotEmpty()) {
             sb.appendLine("\$IPT -t nat -D POSTROUTING -o '$safeTun' -j $CHAIN_NAT_POST 2>/dev/null || true")
@@ -1101,21 +1147,9 @@ object HotspotConfigPreprocessor {
         val dnsPort = sanitizePort(config.dnsPort, HotspotShareConfig.DEFAULT_DNS_PORT, "DNS", warnings)
         val safeApiPort = sanitizePort(apiPort, HotspotShareConfig.DEFAULT_HELPER_API_PORT, "helper API", warnings)
 
-        // Strip all tun inbounds and previously injected hotspot inbounds
+        // Standalone Root helper must NEVER inherit any profile inbounds (e.g. redirect-in:7891,
+        // tproxy-in, dns-in, tun-in, mixed-in) because in-process libbox already binds them.
         val newInbounds = JSONArray()
-        val existingInbounds = root.optJSONArray("inbounds")
-        if (existingInbounds != null) {
-            for (i in 0 until existingInbounds.length()) {
-                val obj = existingInbounds.optJSONObject(i) ?: continue
-                val type = obj.optString("type", "").lowercase()
-                val tag = obj.optString("tag", "")
-                // Drop tun and any local listener inbounds that would collide with BoxVpnService
-                if (type == "tun" || type == "socks" || type == "http" || type == "mixed" || tag in ALL_HOTSPOT_TAGS) {
-                    continue
-                }
-                newInbounds.put(obj)
-            }
-        }
 
         val sniffTags = ArrayList<String>()
         val prependedRules = ArrayList<JSONObject>()

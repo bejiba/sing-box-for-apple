@@ -522,12 +522,16 @@ class RootHotspotManager(context: Context) {
             }
         }
 
+        val hotspotSubnet = chosen.ipv4
+            ?.let { HotspotInterfaceMatcher.toNetworkCidr(it, chosen.prefixLength) }
+            .orEmpty()
         val applyScript = HotspotFirewallBuilder.buildApplyScript(
             mode = effectiveMode,
             iptablesBin = adm.iptablesBinary,
             ip6tablesBin = adm.ip6tablesBinary,
             hotspotIface = chosen.name,
             tunIface = tunName,
+            hotspotSubnet = hotspotSubnet,
             redirPort = config.redirPort,
             tproxyPort = config.tproxyPort,
             dnsPort = config.dnsPort,
@@ -895,15 +899,18 @@ class RootHotspotManager(context: Context) {
         }
     }
 
+    private fun cleanHelperLog(raw: String): String {
+        val stripped = raw.replace(Regex("\u001B\\[[0-9;]*[A-Za-z]"), "").trim()
+        return if (stripped.length > 600) stripped.takeLast(600) else stripped
+    }
+
     private suspend fun readHelperLogTailViaRoot(): String {
         val f = helperLogFile()
         val safeLog = f.absolutePath
         if (HotspotInterfaceMatcher.isSafeAbsolutePath(safeLog)) {
             val res = shell.exec("tail -n 20 '$safeLog' 2>/dev/null || cat '$safeLog' 2>/dev/null || true", 3_000L)
-            val txt = res.stdout.trim()
-            if (txt.isNotEmpty()) {
-                return if (txt.length > 600) txt.takeLast(600) else txt
-            }
+            val txt = cleanHelperLog(res.stdout)
+            if (txt.isNotEmpty()) return txt
         }
         return readHelperLogTail()
     }
@@ -911,8 +918,7 @@ class RootHotspotManager(context: Context) {
     private fun readHelperLogTail(): String = runCatching {
         val f = helperLogFile()
         if (!f.exists()) return@runCatching "no helper log"
-        val text = f.readText(Charsets.UTF_8).trim()
-        if (text.length > 600) text.takeLast(600) else text.ifEmpty { "helper log empty" }
+        cleanHelperLog(f.readText(Charsets.UTF_8)).ifEmpty { "helper log empty" }
     }.getOrDefault("unable to read helper log")
 
     private suspend fun runCleanupFileLocked(logger: (String) -> Unit) {

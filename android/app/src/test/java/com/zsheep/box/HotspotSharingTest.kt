@@ -88,6 +88,15 @@ class HotspotSharingTest {
         assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~a'b/libsingbox_root.so"))
         assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~a$(id)/libsingbox_root.so"))
         assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/../etc/passwd"))
+
+        assertEquals("192.168.43.0/24", HotspotInterfaceMatcher.toNetworkCidr("192.168.43.1", 24))
+        assertEquals("192.168.42.0/24", HotspotInterfaceMatcher.toNetworkCidr("192.168.42.129", 24))
+        assertEquals("10.10.0.0/16", HotspotInterfaceMatcher.toNetworkCidr("10.10.5.9", 16))
+        assertNull(HotspotInterfaceMatcher.toNetworkCidr("192.168.43.1", 0))
+        assertNull(HotspotInterfaceMatcher.toNetworkCidr("192.168.43.1", 32))
+        assertTrue(HotspotInterfaceMatcher.isValidIpv4Cidr("192.168.43.0/24"))
+        assertFalse(HotspotInterfaceMatcher.isValidIpv4Cidr("192.168.43.0/33"))
+        assertFalse(HotspotInterfaceMatcher.isValidIpv4Cidr("192.168.43.0/24;id"))
     }
 
     @Test
@@ -126,6 +135,7 @@ class HotspotSharingTest {
             ip6tablesBin = "ip6tables-nft",
             hotspotIface = "wlan2",
             tunIface = "",
+            hotspotSubnet = "192.168.43.0/24",
             redirPort = 17892,
             tproxyPort = 17893,
             dnsPort = 15353,
@@ -143,6 +153,8 @@ class HotspotSharingTest {
         assertTrue(scriptDefault.contains("-p tcp -j REDIRECT --to-ports 17892"))
         assertTrue(scriptDefault.contains("--dport 53 -j REDIRECT --to-ports 15353"))
         assertTrue(scriptDefault.contains("ip route replace local 0.0.0.0/0 dev lo table 2025"))
+        assertTrue(scriptDefault.contains("ip route replace \"192.168.43.0/24\" dev \"\$IFACE\" scope link table 2026"))
+        assertTrue(scriptDefault.contains("ip rule add to \"192.168.43.0/24\" lookup 2026 priority 8950"))
         assertTrue(scriptDefault.contains("ip rule add fwmark 0x1000/0xffffffff lookup 2025 priority 9000"))
         assertFalse(scriptDefault.contains("198.18.0.0/15"))
         assertFalse(scriptDefault.contains("rmnet_data"))
@@ -199,6 +211,8 @@ class HotspotSharingTest {
         assertTrue(cleanup.contains("hotspot_root.pid"))
         assertTrue(cleanup.contains("ip rule del fwmark 0x1000/0xffffffff lookup 2025 priority 9000"))
         assertTrue(cleanup.contains("ip route flush table 2025"))
+        assertTrue(cleanup.contains("lookup 2026"))
+        assertTrue(cleanup.contains("ip route flush table 2026"))
         assertTrue(cleanup.contains("SB_HS_TPROXY"))
         assertTrue(cleanup.contains("SB_HS_NAT"))
         assertTrue(cleanup.contains("SB_HS_POST"))
@@ -284,6 +298,9 @@ class HotspotSharingTest {
                 { "type": "mixed", "tag": "local-mixed", "listen": "127.0.0.1", "listen_port": 7890 },
                 { "type": "socks", "tag": "local-socks", "listen": "127.0.0.1", "listen_port": 1080 },
                 { "type": "http", "tag": "local-http", "listen": "127.0.0.1", "listen_port": 8080 },
+                { "type": "redirect", "tag": "redirect-in", "listen": "0.0.0.0", "listen_port": 7891 },
+                { "type": "tproxy", "tag": "tproxy-in", "listen": "0.0.0.0", "listen_port": 7894 },
+                { "type": "direct", "tag": "dns-in", "listen": "0.0.0.0", "listen_port": 5353 },
                 { "type": "redirect", "tag": "__hotspot_redir_in", "listen": "0.0.0.0", "listen_port": 9999 }
               ],
               "outbounds": [

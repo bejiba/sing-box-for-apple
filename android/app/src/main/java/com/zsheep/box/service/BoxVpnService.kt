@@ -25,6 +25,7 @@ import com.zsheep.box.data.db.ProfileRepository
 import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.hotspot.HotspotConfigPreprocessor
+import com.zsheep.box.hotspot.HotspotInterfaceMatcher
 import com.zsheep.box.hotspot.HotspotRuntimeState
 import com.zsheep.box.hotspot.HotspotShareMode
 import com.zsheep.box.hotspot.RootHotspotManager
@@ -575,6 +576,22 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                             builder.excludeRoute(
                                 android.net.IpPrefix(java.net.InetAddress.getByName(cidr), prefixLen),
                             )
+                        }
+                    }
+                } else if (hsConfig.enabled && hsConfig.mode.requiresRoot) {
+                    hotspotManager.selectActiveHotspotInterface(hsConfig)?.let { hsIf ->
+                        val ip = hsIf.ipv4
+                        if (!ip.isNullOrEmpty()) {
+                            HotspotInterfaceMatcher.toNetworkCidr(ip, hsIf.prefixLength)?.let { cidr ->
+                                val slashIdx = cidr.indexOf('/')
+                                val netIp = cidr.substring(0, slashIdx)
+                                val netLen = cidr.substring(slashIdx + 1).toInt()
+                                runCatching {
+                                    builder.excludeRoute(
+                                        android.net.IpPrefix(java.net.InetAddress.getByName(netIp), netLen),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
