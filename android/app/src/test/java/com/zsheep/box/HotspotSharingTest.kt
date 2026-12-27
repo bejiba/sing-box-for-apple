@@ -4,8 +4,10 @@ import com.zsheep.box.hotspot.HotspotConfigPreprocessor
 import com.zsheep.box.hotspot.HotspotFirewallBuilder
 import com.zsheep.box.hotspot.HotspotInterfaceInfo
 import com.zsheep.box.hotspot.HotspotInterfaceMatcher
+import com.zsheep.box.hotspot.HotspotModeResolver
 import com.zsheep.box.hotspot.HotspotShareConfig
 import com.zsheep.box.hotspot.HotspotShareMode
+import com.zsheep.box.hotspot.TProxyAdmissionReport
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HotspotSharingTest {
+
+    @Test
+    fun enumValuesRemainBackwardCompatibleAndDefaultsUseHighPorts() {
+        assertEquals(HotspotShareMode.OFF, HotspotShareMode.fromValue(0))
+        assertEquals(HotspotShareMode.ROOT_HYBRID_DIRECT, HotspotShareMode.fromValue(1))
+        assertEquals(HotspotShareMode.ROOT_TUN_FORWARD, HotspotShareMode.fromValue(2))
+        assertEquals(HotspotShareMode.LAN_PROXY, HotspotShareMode.fromValue(3))
+        assertEquals(HotspotShareMode.SYSTEM_COMPAT, HotspotShareMode.fromValue(4))
+        assertEquals(HotspotShareMode.ROOT_DIRECT_TPROXY, HotspotShareMode.fromValue(5))
+
+        assertEquals(17892, HotspotShareConfig.DEFAULT_REDIR_PORT)
+        assertEquals(17893, HotspotShareConfig.DEFAULT_TPROXY_PORT)
+        assertEquals(15353, HotspotShareConfig.DEFAULT_DNS_PORT)
+        assertEquals(19090, HotspotShareConfig.DEFAULT_HELPER_API_PORT)
+    }
+
+    @Test
+    fun dualMarksAreStrictlyDisjointWithFullMask() {
+        assertTrue(HotspotFirewallBuilder.MARK_TPROXY != 0)
+        assertTrue(HotspotFirewallBuilder.MARK_BYPASS != 0)
+        assertEquals(0, HotspotFirewallBuilder.MARK_TPROXY and HotspotFirewallBuilder.MARK_BYPASS)
+        assertEquals("0x1000", HotspotFirewallBuilder.MARK_TPROXY_HEX)
+        assertEquals("0x2026", HotspotFirewallBuilder.MARK_BYPASS_HEX)
+        assertEquals("0xffffffff", HotspotFirewallBuilder.MARK_MASK_FULL)
+    }
 
     @Test
     fun interfaceMatcherFiltersUpstreamAndPrefersActiveAp() {
@@ -36,7 +63,7 @@ class HotspotSharingTest {
     }
 
     @Test
-    fun interfaceMatcherRejectsInvalidOrInjectedNames() {
+    fun interfaceMatcherRejectsInvalidOrInjectedNamesAndPaths() {
         assertTrue(HotspotInterfaceMatcher.isValidIfaceName("wlan1"))
         assertTrue(HotspotInterfaceMatcher.isValidIfaceName("ap0"))
         assertTrue(HotspotInterfaceMatcher.isValidIfaceName("p2p-wlan0-0"))
@@ -49,9 +76,13 @@ class HotspotSharingTest {
         assertFalse(HotspotInterfaceMatcher.isValidIpv4("999.168.43.1"))
         assertFalse(HotspotInterfaceMatcher.isValidIpv4("192.168.43.1;id"))
 
-        assertTrue(HotspotInterfaceMatcher.isValidPort(7892))
+        assertTrue(HotspotInterfaceMatcher.isValidPort(17892))
         assertFalse(HotspotInterfaceMatcher.isValidPort(0))
         assertFalse(HotspotInterfaceMatcher.isValidPort(65536))
+
+        assertTrue(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/user/0/com.zsheep.box/files/hotspot_root.pid"))
+        assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("relative/path.pid"))
+        assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/tmp/a;rm -rf /"))
     }
 
     @Test
@@ -62,8 +93,8 @@ class HotspotSharingTest {
             ip6tablesBin = "ip6tables-nft",
             hotspotIface = "wlan2",
             tunIface = "tun42",
-            redirPort = 7892,
-            dnsPort = 1053,
+            redirPort = 17892,
+            dnsPort = 15353,
             hijackDns = true,
             blockIpv6 = true,
             enableSysctlTuning = false,
@@ -71,29 +102,77 @@ class HotspotSharingTest {
 
         assertTrue(script.contains("iptables-nft-restore"))
         assertTrue(script.contains("--dport 67:68 -j RETURN"))
-        assertTrue(script.contains("--dport 53 -j REDIRECT --to-ports 1053"))
-        assertTrue(script.contains("-p tcp -j REDIRECT --to-ports 7892"))
+        assertTrue(script.contains("--dport 53 -j REDIRECT --to-ports 15353"))
+        assertTrue(script.contains("-p tcp -j REDIRECT --to-ports 17892"))
         assertTrue(script.contains("ip route replace default dev \$TUN table 2025"))
         assertTrue(script.contains("TUN='tun42'"))
         assertFalse(script.contains("tun0"))
         assertTrue(script.contains("TCPMSS --clamp-mss-to-pmtu"))
         assertTrue(script.contains("SB_HS_FWD6"))
-        // Fake-IP 198.18.0.0/15 MUST NOT appear in RETURN or throw rules
         assertFalse(script.contains("198.18.0.0/15"))
-        // Optional sysctl high-BDP tuning off by default
         assertFalse(script.contains("net.core.rmem_max"))
     }
 
     @Test
-    fun firewallTunForwardOmitsRedirectAndCleanupReversesState() {
+    fun firewallDirectTProxyUsesDisjointMarksPolicyRoutingAndNoHardcodedUpstream() {
+        val scriptDefault = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            tproxyTcpEnabled = false,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+        )
+
+        assertTrue(scriptDefault.contains("SB_HS_TPROXY"))
+        assertTrue(scriptDefault.contains("-A SB_HS_TPROXY -m mark --mark 0x2026/0xffffffff -j RETURN"))
+        assertTrue(scriptDefault.contains("--dport 67:68 -j RETURN"))
+        assertTrue(scriptDefault.contains("-i wlan2 -p udp -j TPROXY --on-port 17893 --on-ip 0.0.0.0 --tproxy-mark 0x1000/0xffffffff"))
+        assertFalse(scriptDefault.contains("-i wlan2 -p tcp -j TPROXY"))
+        assertTrue(scriptDefault.contains("-p tcp -j REDIRECT --to-ports 17892"))
+        assertTrue(scriptDefault.contains("--dport 53 -j REDIRECT --to-ports 15353"))
+        assertTrue(scriptDefault.contains("ip route replace local 0.0.0.0/0 dev lo table 2025"))
+        assertTrue(scriptDefault.contains("ip rule add fwmark 0x1000/0xffffffff lookup 2025 priority 9000"))
+        assertFalse(scriptDefault.contains("198.18.0.0/15"))
+        assertFalse(scriptDefault.contains("rmnet_data"))
+        assertFalse(scriptDefault.contains("wlan0"))
+
+        val scriptFullTproxy = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            tproxyTcpEnabled = true,
+            hijackDns = false,
+            blockIpv6 = false,
+            enableSysctlTuning = false,
+        )
+        assertTrue(scriptFullTproxy.contains("-i wlan2 -p udp -j TPROXY --on-port 17893 --on-ip 0.0.0.0 --tproxy-mark 0x1000/0xffffffff"))
+        assertTrue(scriptFullTproxy.contains("-i wlan2 -p tcp -j TPROXY --on-port 17893 --on-ip 0.0.0.0 --tproxy-mark 0x1000/0xffffffff"))
+        assertFalse(scriptFullTproxy.contains("REDIRECT --to-ports 17892"))
+        assertFalse(scriptFullTproxy.contains("REDIRECT --to-ports 15353"))
+    }
+
+    @Test
+    fun firewallTunForwardOmitsRedirectAndCleanupReversesStateAndKillsHelper() {
         val apply = HotspotFirewallBuilder.buildApplyScript(
             mode = HotspotShareMode.ROOT_TUN_FORWARD,
             iptablesBin = "iptables-legacy",
             ip6tablesBin = "",
             hotspotIface = "rndis0",
             tunIface = "tun9",
-            redirPort = 7892,
-            dnsPort = 1053,
+            redirPort = 17892,
+            dnsPort = 15353,
             hijackDns = true,
             blockIpv6 = true,
             enableSysctlTuning = true,
@@ -110,8 +189,12 @@ class HotspotSharingTest {
             tunIface = "tun9",
             sysctlSnapshot = HotspotFirewallBuilder.SysctlSnapshot(ipForward = "0", rpFilterAll = "1"),
             previousTetherOffload = "0",
+            pidFilePath = "/data/user/0/com.zsheep.box/files/hotspot_root.pid",
         )
+        assertTrue(cleanup.contains("hotspot_root.pid"))
+        assertTrue(cleanup.contains("ip rule del fwmark 0x1000/0xffffffff lookup 2025 priority 9000"))
         assertTrue(cleanup.contains("ip route flush table 2025"))
+        assertTrue(cleanup.contains("SB_HS_TPROXY"))
         assertTrue(cleanup.contains("SB_HS_NAT"))
         assertTrue(cleanup.contains("SB_HS_POST"))
         assertTrue(cleanup.contains("SB_HS_FWD"))
@@ -122,7 +205,7 @@ class HotspotSharingTest {
     }
 
     @Test
-    fun preprocessorInjectsHybridInboundsIdempotentlyWithoutTouchingOutbounds() {
+    fun preprocessorInjectsHybridInboundsIdempotentlyAndSkipsTier1InProcess() {
         val raw = """
             {
               "inbounds": [
@@ -140,14 +223,24 @@ class HotspotSharingTest {
             }
         """.trimIndent()
 
-        val cfg = HotspotShareConfig(
+        // Tier 1 mode must NOT inject redirect/tproxy/dns/default_mark into in-process libbox
+        val tproxyCfg = HotspotShareConfig(
             enabled = true,
-            mode = HotspotShareMode.ROOT_HYBRID_DIRECT,
-            redirPort = 7892,
-            dnsPort = 1053,
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
             hijackDns = true,
         )
+        val tier1InProc = HotspotConfigPreprocessor.prepareConfigForKernel(raw, tproxyCfg)
+        assertTrue(tier1InProc.injectedInboundTags.isEmpty())
+        assertFalse(tier1InProc.kernelJSON.contains("default_mark"))
+        assertFalse(tier1InProc.kernelJSON.contains("\"tproxy\""))
+        assertFalse(tier1InProc.kernelJSON.contains("17892"))
+        assertFalse(tier1InProc.kernelJSON.contains("15353"))
 
+        // Tier 1.5 injects redirect + direct idempotently without default_mark or tproxy
+        val cfg = tproxyCfg.copy(mode = HotspotShareMode.ROOT_HYBRID_DIRECT)
         val first = HotspotConfigPreprocessor.prepareConfigForKernel(raw, cfg)
         val second = HotspotConfigPreprocessor.prepareConfigForKernel(first.kernelJSON, cfg)
 
@@ -160,17 +253,14 @@ class HotspotSharingTest {
         assertEquals("direct", inbounds.getJSONObject(2).getString("type"))
         assertEquals(HotspotConfigPreprocessor.TAG_DNS, inbounds.getJSONObject(2).getString("tag"))
 
-        // Verify outbounds order untouched
         val outbounds = root.getJSONArray("outbounds")
         assertEquals(2, outbounds.length())
         assertEquals("proxy", outbounds.getJSONObject(0).getString("tag"))
         assertEquals("direct", outbounds.getJSONObject(1).getString("tag"))
 
-        // Verify no default_mark or tproxy
         assertFalse(second.kernelJSON.contains("default_mark"))
         assertFalse(second.kernelJSON.contains("\"tproxy\""))
 
-        // Verify route rules prepended cleanly without duplicates
         val rules = root.getJSONObject("route").getJSONArray("rules")
         assertEquals(3, rules.length())
         assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"))
@@ -178,6 +268,218 @@ class HotspotSharingTest {
         assertEquals("sniff", rules.getJSONObject(1).getString("action"))
         assertEquals(HotspotConfigPreprocessor.TAG_REDIR, rules.getJSONObject(1).getJSONArray("inbound").getString(0))
         assertEquals("dns", rules.getJSONObject(2).getString("protocol"))
+    }
+
+    @Test
+    fun preprocessorRootHelperIsolatesCacheSetsMarksAndPreservesOutbounds() {
+        val raw = """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] },
+                { "type": "mixed", "tag": "local-mixed", "listen": "127.0.0.1", "listen_port": 7890 },
+                { "type": "socks", "tag": "local-socks", "listen": "127.0.0.1", "listen_port": 1080 },
+                { "type": "http", "tag": "local-http", "listen": "127.0.0.1", "listen_port": 8080 },
+                { "type": "redirect", "tag": "__hotspot_redir_in", "listen": "0.0.0.0", "listen_port": 9999 }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["node-a", "direct"] },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              },
+              "experimental": {
+                "cache_file": {
+                  "enabled": true,
+                  "path": "/data/user/0/com.zsheep.box/files/cache.db"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val cfg = HotspotShareConfig(
+            enabled = true,
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            helperApiPort = 19090,
+            tproxyTcpEnabled = false,
+            hijackDns = true,
+        )
+        val res = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg,
+            upstreamInterface = "rmnet_data0",
+            cacheDbPath = "/data/user/0/com.zsheep.box/files/hotspot_helper/hotspot_cache.db",
+            apiPort = 19090,
+            apiSecret = "secret123",
+        )
+        val root = JSONObject(res.kernelJSON)
+        val inbounds = root.getJSONArray("inbounds")
+        assertEquals(3, inbounds.length())
+        assertEquals(HotspotConfigPreprocessor.TAG_TPROXY, inbounds.getJSONObject(0).getString("tag"))
+        assertEquals("tproxy", inbounds.getJSONObject(0).getString("type"))
+        assertEquals(17893, inbounds.getJSONObject(0).getInt("listen_port"))
+        assertEquals(HotspotConfigPreprocessor.TAG_REDIR, inbounds.getJSONObject(1).getString("tag"))
+        assertEquals("redirect", inbounds.getJSONObject(1).getString("type"))
+        assertEquals(17892, inbounds.getJSONObject(1).getInt("listen_port"))
+        assertEquals(HotspotConfigPreprocessor.TAG_DNS, inbounds.getJSONObject(2).getString("tag"))
+        assertEquals("direct", inbounds.getJSONObject(2).getString("type"))
+        assertEquals(15353, inbounds.getJSONObject(2).getInt("listen_port"))
+
+        // Outbounds untouched
+        val outbounds = root.getJSONArray("outbounds")
+        assertEquals(2, outbounds.length())
+        assertEquals("proxy", outbounds.getJSONObject(0).getString("tag"))
+        assertEquals("direct", outbounds.getJSONObject(1).getString("tag"))
+
+        // Route marks & upstream binding
+        val route = root.getJSONObject("route")
+        assertEquals("0x2026", route.getString("default_mark"))
+        assertTrue(route.getBoolean("override_android_vpn"))
+        assertTrue(route.getBoolean("auto_detect_interface"))
+        assertEquals("rmnet_data0", route.getString("default_interface"))
+
+        // Cache isolation + Clash API on loopback
+        val exp = root.getJSONObject("experimental")
+        assertEquals(
+            "/data/user/0/com.zsheep.box/files/hotspot_helper/hotspot_cache.db",
+            exp.getJSONObject("cache_file").getString("path"),
+        )
+        val clashApi = exp.getJSONObject("clash_api")
+        assertEquals("127.0.0.1:19090", clashApi.getString("external_controller"))
+        assertEquals("secret123", clashApi.getString("secret"))
+
+        // Full TPROXY without DNS hijack omits redirect inbound
+        val fullRes = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg.copy(tproxyTcpEnabled = true, hijackDns = false),
+            upstreamInterface = "wlan0",
+        )
+        val fullInbounds = JSONObject(fullRes.kernelJSON).getJSONArray("inbounds")
+        assertEquals(1, fullInbounds.length())
+        assertEquals("tproxy", fullInbounds.getJSONObject(0).getString("type"))
+    }
+
+    @Test
+    fun modeResolverCoversFullFallbackChain() {
+        val fullAdm = TProxyAdmissionReport(
+            hasRootUid0 = true,
+            hasHelperBinary = true,
+            iptablesBinary = "iptables-nft",
+            ip6tablesBinary = "ip6tables-nft",
+            hasNatTable = true,
+            hasMangleTable = true,
+            hasXtRedirect = true,
+            hasXtTProxy = true,
+            hasXtMark = true,
+            hasPolicyRouting = true,
+            canIpForward = true,
+            canDisableRpFilter = true,
+            tetherOffloadStatus = "1",
+            hasIp6Tables = true,
+        )
+
+        // All 4 groups pass -> Tier 1
+        val ok = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm,
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_DIRECT_TPROXY, ok.effectiveMode)
+        assertTrue(ok.fallbackChain.isEmpty())
+
+        // Missing helper binary -> falls back to Tier 1.5
+        val noHelper = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasHelperBinary = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_HYBRID_DIRECT, noHelper.effectiveMode)
+        assertEquals(listOf("ROOT_DIRECT_TPROXY", "ROOT_HYBRID_DIRECT"), noHelper.fallbackChain)
+
+        // Missing xt_TPROXY -> Tier 1.5
+        val noTproxy = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasXtTProxy = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_HYBRID_DIRECT, noTproxy.effectiveMode)
+
+        // Missing ip rule -> Tier 1.5
+        val noRule = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasPolicyRouting = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_HYBRID_DIRECT, noRule.effectiveMode)
+
+        // Full TPROXY + no DNS hijack does NOT need xt_REDIRECT or nat table
+        val fullTproxyNoRedirect = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasNatTable = false, hasXtRedirect = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+            tproxyTcpEnabled = true,
+            hijackDns = false,
+        )
+        assertEquals(HotspotShareMode.ROOT_DIRECT_TPROXY, fullTproxyNoRedirect.effectiveMode)
+
+        // Missing xt_REDIRECT in default mode -> Tier 1 -> Tier 1.5 -> Tier 2
+        val noRedirect = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasXtRedirect = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_TUN_FORWARD, noRedirect.effectiveMode)
+        assertEquals(
+            listOf("ROOT_DIRECT_TPROXY", "ROOT_HYBRID_DIRECT", "ROOT_TUN_FORWARD"),
+            noRedirect.fallbackChain,
+        )
+
+        // VPN active with no upstream interface -> cannot bind root helper, falls back to Tier 1.5
+        val noUpstream = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm,
+            hasHotspotIface = true,
+            hasUpstreamIface = false,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.ROOT_HYBRID_DIRECT, noUpstream.effectiveMode)
+
+        // Missing su -> OFF with NO_ROOT
+        val noRoot = HotspotModeResolver.resolveEffectiveMode(
+            requested = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            report = fullAdm.copy(hasRootUid0 = false),
+            hasHotspotIface = true,
+            hasUpstreamIface = true,
+            vpnActive = true,
+            hasTunIface = true,
+        )
+        assertEquals(HotspotShareMode.OFF, noRoot.effectiveMode)
+        assertTrue(noRoot.fallbackChain.contains("NO_ROOT"))
+        assertNotNull(noRoot.error)
     }
 
     @Test
@@ -200,7 +502,6 @@ class HotspotSharingTest {
         assertEquals("p1", mixed.getJSONArray("users").getJSONObject(0).getString("password"))
         assertTrue(res.warnings.isEmpty())
 
-        // Disabled mode strips injected inbound cleanly
         val disabled = HotspotConfigPreprocessor.prepareConfigForKernel(
             res.kernelJSON,
             cfg.copy(enabled = false, mode = HotspotShareMode.OFF),

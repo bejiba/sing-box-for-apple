@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
@@ -33,6 +34,7 @@ class RootShellExecutor {
     private var reader: BufferedReader? = null
     private var stderrReader: BufferedReader? = null
     private var cachedCaps: RootCapabilities? = null
+    private var cachedHotspotIface: String = ""
 
     suspend fun exec(command: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ShellResult =
         withContext(Dispatchers.IO) {
@@ -41,78 +43,234 @@ class RootShellExecutor {
             }
         }
 
-    suspend fun probeCapabilities(forceRefresh: Boolean = false): RootCapabilities =
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (!forceRefresh) {
-                    cachedCaps?.let { return@withLock it }
-                }
-                val idRes = execLocked("id -u", 5_000L)
-                if (!idRes.isSuccess || idRes.stdout.trim() != "0") {
-                    val caps = RootCapabilities(
-                        rootAvailable = false,
-                        detail = if (idRes.timedOut) {
-                            "su timed out (permission denied or awaiting prompt)"
-                        } else {
-                            idRes.stderr.ifBlank { "root unavailable (exit=${idRes.exitCode})" }
-                        },
-                    )
-                    cachedCaps = caps
-                    return@withLock caps
-                }
+    suspend fun probeCapabilities(
+        forceRefresh: Boolean = false,
+        helperBinaryPath: String = "",
+        hotspotIface: String = "",
+        tproxyPort: Int = HotspotShareConfig.DEFAULT_TPROXY_PORT,
+        redirPort: Int = HotspotShareConfig.DEFAULT_REDIR_PORT,
+    ): RootCapabilities = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!forceRefresh && cachedHotspotIface == hotspotIface) {
+                cachedCaps?.let { return@withLock it }
+            }
 
-                val probeCmd = """
-                    pick_bin() {
-                      for b in "${'$'}@"; do
-                        if command -v "${'$'}b" >/dev/null 2>&1; then
-                          command -v "${'$'}b"
-                          return 0
-                        fi
-                      done
-                      return 1
+            // 1. Check helper ELF existence & magic header locally first
+            val safeHelperPath = helperBinaryPath.trim()
+                .takeIf { it.isNotEmpty() && HotspotInterfaceMatcher.isSafeAbsolutePath(it) }
+                .orEmpty()
+            var localElfOk = false
+            var helperDetail = "missing"
+            if (safeHelperPath.isNotEmpty()) {
+                val f = File(safeHelperPath)
+                if (f.exists() && f.length() > 4) {
+                    val isElf = runCatching {
+                        f.inputStream().use { ins ->
+                            val magic = ByteArray(4)
+                            ins.read(magic) == 4 &&
+                                magic[0] == 0x7f.toByte() &&
+                                magic[1] == 'E'.code.toByte() &&
+                                magic[2] == 'L'.code.toByte() &&
+                                magic[3] == 'F'.code.toByte()
+                        }
+                    }.getOrDefault(false)
+                    localElfOk = isElf && f.canExecute()
+                    helperDetail = when {
+                        !isElf -> "not an ELF binary"
+                        !f.canExecute() -> "not executable"
+                        else -> "ELF ready (${f.length() / 1024}KB)"
                     }
-                    IPT="${'$'}(pick_bin iptables-nft iptables iptables-legacy || true)"
-                    IP6T="${'$'}(pick_bin ip6tables-nft ip6tables ip6tables-legacy || true)"
-                    HAS_REDIR=0
+                }
+            }
+
+            val idRes = execLocked("id -u", 5_000L)
+            if (!idRes.isSuccess || idRes.stdout.trim() != "0") {
+                val report = TProxyAdmissionReport(
+                    hasRootUid0 = false,
+                    hasHelperBinary = false,
+                    helperBinaryDetail = helperDetail,
+                    detail = if (idRes.timedOut) {
+                        "su timed out (permission denied or awaiting prompt)"
+                    } else {
+                        idRes.stderr.ifBlank { "root unavailable (exit=${idRes.exitCode})" }
+                    },
+                )
+                val caps = RootCapabilities(report)
+                cachedCaps = caps
+                cachedHotspotIface = hotspotIface
+                return@withLock caps
+            }
+
+            val safeIface = hotspotIface.trim().takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) }.orEmpty()
+            val safeTProxyPort = if (HotspotInterfaceMatcher.isValidPort(tproxyPort)) tproxyPort else HotspotShareConfig.DEFAULT_TPROXY_PORT
+            val safeRedirPort = if (HotspotInterfaceMatcher.isValidPort(redirPort)) redirPort else HotspotShareConfig.DEFAULT_REDIR_PORT
+            val tableId = HotspotFirewallBuilder.ROUTE_TABLE_ID
+            val prio = HotspotFirewallBuilder.IP_RULE_PRIORITY
+            val tproxyMark = "${HotspotFirewallBuilder.MARK_TPROXY_HEX}/${HotspotFirewallBuilder.MARK_MASK_FULL}"
+            val bypassMark = "${HotspotFirewallBuilder.MARK_BYPASS_HEX}/${HotspotFirewallBuilder.MARK_MASK_FULL}"
+
+            val probeCmd = """
+                pick_bin() {
+                  for b in "${'$'}@"; do
+                    if command -v "${'$'}b" >/dev/null 2>&1; then
+                      command -v "${'$'}b"
+                      return 0
+                    fi
+                  done
+                  return 1
+                }
+                HELPER_RUN_OK=0
+                if [ -n '$safeHelperPath' ] && [ -x '$safeHelperPath' ]; then
+                  if '$safeHelperPath' version >/dev/null 2>&1; then
+                    HELPER_RUN_OK=1
+                  fi
+                fi
+
+                IPT="${'$'}(pick_bin iptables-nft iptables iptables-legacy || true)"
+                IP6T="${'$'}(pick_bin ip6tables-nft ip6tables ip6tables-legacy || true)"
+                HAS_NAT=0
+                HAS_MANGLE=0
+                HAS_REDIR=0
+                HAS_TPROXY=0
+                HAS_MARK=0
+                HAS_POLICY_ROUTE=0
+                CAN_IP_FWD=0
+                CAN_RP_FILTER=0
+                OFFLOAD_STATUS="unknown"
+
+                if [ -n "${'$'}IPT" ]; then
+                  if "${'$'}IPT" -t nat -S >/dev/null 2>&1; then
+                    HAS_NAT=1
+                  fi
+                  if "${'$'}IPT" -t mangle -S >/dev/null 2>&1; then
+                    HAS_MANGLE=1
+                  fi
+
+                  # xt_REDIRECT probe
+                  if [ "${'$'}HAS_NAT" = "1" ]; then
                     if [ -r /proc/net/ip_tables_targets ] && grep -q '^REDIRECT${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
                       HAS_REDIR=1
-                    elif [ -n "${'$'}IPT" ]; then
-                      TEST_CH="SB_PROBE_${'$'}${'$'}"
-                      "${'$'}IPT" -t nat -N "${'$'}TEST_CH" >/dev/null 2>&1 || true
-                      if "${'$'}IPT" -t nat -A "${'$'}TEST_CH" -p tcp -j REDIRECT --to-ports 7892 >/dev/null 2>&1; then
+                    else
+                      TC="SB_PR_R_${'$'}${'$'}"
+                      "${'$'}IPT" -t nat -N "${'$'}TC" >/dev/null 2>&1 || true
+                      if "${'$'}IPT" -t nat -A "${'$'}TC" -p tcp -j REDIRECT --to-ports $safeRedirPort >/dev/null 2>&1; then
                         HAS_REDIR=1
                       fi
-                      "${'$'}IPT" -t nat -F "${'$'}TEST_CH" >/dev/null 2>&1 || true
-                      "${'$'}IPT" -t nat -X "${'$'}TEST_CH" >/dev/null 2>&1 || true
+                      "${'$'}IPT" -t nat -F "${'$'}TC" >/dev/null 2>&1 || true
+                      "${'$'}IPT" -t nat -X "${'$'}TC" >/dev/null 2>&1 || true
                     fi
-                    echo "IPT=${'$'}IPT"
-                    echo "IP6T=${'$'}IP6T"
-                    echo "HAS_REDIR=${'$'}HAS_REDIR"
-                """.trimIndent()
+                  fi
 
-                val capRes = execLocked(probeCmd, 8_000L)
-                val map = HashMap<String, String>()
-                capRes.stdout.lineSequence().forEach { line ->
-                    val idx = line.indexOf('=')
-                    if (idx > 0) {
-                        map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
-                    }
+                  # xt_TPROXY probe
+                  if [ "${'$'}HAS_MANGLE" = "1" ]; then
+                    if [ -r /proc/net/ip_tables_targets ] && grep -q '^TPROXY${'$'}' /proc/net/ip_tables_targets 2>/dev/null; then
+                      HAS_TPROXY=1
+                    else
+                      TC="SB_PR_T_${'$'}${'$'}"
+                      "${'$'}IPT" -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
+                      if "${'$'}IPT" -t mangle -A "${'$'}TC" -p udp -j TPROXY --on-port $safeTProxyPort --on-ip 0.0.0.0 --tproxy-mark $tproxyMark >/dev/null 2>&1; then
+                        HAS_TPROXY=1
+                      fi
+                      "${'$'}IPT" -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
+                      "${'$'}IPT" -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
+                    fi
+
+                    # xt_mark probe (anti-loop rule)
+                    TC="SB_PR_M_${'$'}${'$'}"
+                    "${'$'}IPT" -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if "${'$'}IPT" -t mangle -A "${'$'}TC" -m mark --mark $bypassMark -j RETURN >/dev/null 2>&1; then
+                      HAS_MARK=1
+                    fi
+                    "${'$'}IPT" -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}IPT" -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
+                  fi
+                fi
+
+                # Policy routing probe (ip rule fwmark + local route in temp table)
+                if command -v ip >/dev/null 2>&1; then
+                  PT_TBL=2099
+                  PT_PRIO=9099
+                  if ip route replace local 0.0.0.0/0 dev lo table "${'$'}PT_TBL" >/dev/null 2>&1 \
+                    && ip rule add fwmark $tproxyMark lookup "${'$'}PT_TBL" priority "${'$'}PT_PRIO" >/dev/null 2>&1; then
+                    HAS_POLICY_ROUTE=1
+                  fi
+                  ip rule del fwmark $tproxyMark lookup "${'$'}PT_TBL" priority "${'$'}PT_PRIO" >/dev/null 2>&1 || true
+                  ip route flush table "${'$'}PT_TBL" >/dev/null 2>&1 || true
+                fi
+
+                # Kernel sysctl probes (read current value & verify write with exact same value)
+                CUR_FWD="${'$'}(sysctl -n net.ipv4.ip_forward 2>/dev/null || true)"
+                if [ -n "${'$'}CUR_FWD" ] && sysctl -w "net.ipv4.ip_forward=${'$'}CUR_FWD" >/dev/null 2>&1; then
+                  CAN_IP_FWD=1
+                fi
+                CUR_RP_ALL="${'$'}(sysctl -n net.ipv4.conf.all.rp_filter 2>/dev/null || true)"
+                if [ -n "${'$'}CUR_RP_ALL" ] && sysctl -w "net.ipv4.conf.all.rp_filter=${'$'}CUR_RP_ALL" >/dev/null 2>&1; then
+                  CAN_RP_FILTER=1
+                  if [ -n '$safeIface' ] && [ -e "/proc/sys/net/ipv4/conf/$safeIface/rp_filter" ]; then
+                    CUR_RP_HS="${'$'}(sysctl -n "net.ipv4.conf.$safeIface.rp_filter" 2>/dev/null || true)"
+                    if [ -n "${'$'}CUR_RP_HS" ] && ! sysctl -w "net.ipv4.conf.$safeIface.rp_filter=${'$'}CUR_RP_HS" >/dev/null 2>&1; then
+                      CAN_RP_FILTER=0
+                    fi
+                  fi
+                fi
+
+                OFFLOAD_STATUS="${'$'}(settings get global tether_offload_disabled 2>/dev/null || echo unknown)"
+                echo "HELPER_RUN_OK=${'$'}HELPER_RUN_OK"
+                echo "IPT=${'$'}IPT"
+                echo "IP6T=${'$'}IP6T"
+                echo "HAS_NAT=${'$'}HAS_NAT"
+                echo "HAS_MANGLE=${'$'}HAS_MANGLE"
+                echo "HAS_REDIR=${'$'}HAS_REDIR"
+                echo "HAS_TPROXY=${'$'}HAS_TPROXY"
+                echo "HAS_MARK=${'$'}HAS_MARK"
+                echo "HAS_POLICY_ROUTE=${'$'}HAS_POLICY_ROUTE"
+                echo "CAN_IP_FWD=${'$'}CAN_IP_FWD"
+                echo "CAN_RP_FILTER=${'$'}CAN_RP_FILTER"
+                echo "OFFLOAD_STATUS=${'$'}OFFLOAD_STATUS"
+            """.trimIndent()
+
+            val capRes = execLocked(probeCmd, 10_000L)
+            val map = HashMap<String, String>()
+            capRes.stdout.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
                 }
-                val iptBin = map["IPT"].orEmpty()
-                val ip6tBin = map["IP6T"].orEmpty()
-                val hasRedir = map["HAS_REDIR"] == "1"
-                val caps = RootCapabilities(
-                    rootAvailable = true,
-                    iptablesBinary = iptBin,
-                    ip6tablesBinary = ip6tBin,
-                    hasXtRedirect = hasRedir,
-                    hasIp6Tables = ip6tBin.isNotEmpty(),
-                    detail = "uid=0 ipt=$iptBin redir=$hasRedir ip6t=${ip6tBin.isNotEmpty()}",
-                )
-                cachedCaps = caps
-                caps
             }
+
+            val helperRunOk = map["HELPER_RUN_OK"] == "1"
+            val finalHelperOk = localElfOk && helperRunOk
+            val finalHelperDetail = when {
+                finalHelperOk -> helperDetail
+                localElfOk && !helperRunOk -> "ELF found but `version` failed under su"
+                else -> helperDetail
+            }
+            val iptBin = map["IPT"].orEmpty()
+            val ip6tBin = map["IP6T"].orEmpty()
+            val report = TProxyAdmissionReport(
+                hasRootUid0 = true,
+                hasHelperBinary = finalHelperOk,
+                helperBinaryDetail = finalHelperDetail,
+                iptablesBinary = iptBin,
+                ip6tablesBinary = ip6tBin,
+                hasNatTable = map["HAS_NAT"] == "1",
+                hasMangleTable = map["HAS_MANGLE"] == "1",
+                hasXtRedirect = map["HAS_REDIR"] == "1",
+                hasXtTProxy = map["HAS_TPROXY"] == "1",
+                hasXtMark = map["HAS_MARK"] == "1",
+                hasPolicyRouting = map["HAS_POLICY_ROUTE"] == "1",
+                canIpForward = map["CAN_IP_FWD"] == "1",
+                canDisableRpFilter = map["CAN_RP_FILTER"] == "1",
+                tetherOffloadStatus = map["OFFLOAD_STATUS"].orEmpty().ifBlank { "unknown" },
+                hasIp6Tables = ip6tBin.isNotEmpty(),
+                detail = "uid=0 helper=$finalHelperOk ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} iprule=${map["HAS_POLICY_ROUTE"]} tbl=$tableId prio=$prio",
+            )
+            val caps = RootCapabilities(report)
+            cachedCaps = caps
+            cachedHotspotIface = hotspotIface
+            caps
         }
+    }
 
     fun close() {
         closeProcessLocked()
@@ -134,7 +292,6 @@ class RootShellExecutor {
         val readerDone = AtomicBoolean(false)
 
         return try {
-            // Drain any stale stderr before running
             if (er != null) {
                 while (er.ready()) {
                     er.readLine() ?: break

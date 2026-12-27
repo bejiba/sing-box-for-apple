@@ -84,8 +84,15 @@ jobs:
             android/app/libs/libbox-sources.jar
           key: libbox-android-${{ env.SING_BOX_REF }}-go1.22.7-${{ hashFiles('patches/**') }}
 
+      - name: Cache libsingbox_root.so (arm64-v8a helper)
+        id: cache-root-bin
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libsingbox_root.so
+          key: singbox-root-android-${{ env.SING_BOX_REF }}-go1.22.7-v1-${{ hashFiles('patches/**') }}
+
       - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
-        if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
+        if: (steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == '') || steps.cache-root-bin.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: "1.22.7"
@@ -151,9 +158,52 @@ jobs:
             if [ -f "$SOURCES_JAR" ]; then
               cp "$SOURCES_JAR" android/app/libs/libbox-sources.jar
             fi
-            rm -rf /tmp/sb-build
           fi
           ls -lh android/app/libs/
+
+      - name: Build libsingbox_root.so (arm64-v8a standalone ELF helper)
+        if: steps.cache-root-bin.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          WORKSPACE_DIR="$(pwd)"
+          OUT_DIR="${WORKSPACE_DIR}/android/app/src/main/jniLibs/arm64-v8a"
+          OUT_BIN="${OUT_DIR}/libsingbox_root.so"
+          mkdir -p "${OUT_DIR}"
+
+          if [ ! -d "/tmp/sb-build/sing-box-core" ]; then
+            echo "Cloning SagerNet/sing-box (${SING_BOX_REF}) for root helper build..."
+            rm -rf /tmp/sb-build
+            mkdir -p /tmp/sb-build
+            git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sb-build/sing-box-core
+            pushd /tmp/sb-build/sing-box-core
+            SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
+            if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
+              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
+                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
+                exit 1
+              fi
+              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
+              git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
+            fi
+            popd
+          fi
+
+          pushd /tmp/sb-build/sing-box-core
+          CLANG_CC="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          if [ ! -x "${CLANG_CC}" ]; then
+            echo "::error::NDK clang not found at ${CLANG_CC}"
+            exit 1
+          fi
+          echo "Building ARM64 standalone ELF binary libsingbox_root.so..."
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="${CLANG_CC}"             go build               -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_ech,with_utls,with_reality_server,with_acme,with_clash_api"               -trimpath               -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF}' -s -w -buildid="               -o "${OUT_BIN}"               ./cmd/sing-box
+          popd
+
+          file "${OUT_BIN}"
+          readelf -h "${OUT_BIN}" | head -n 12
+          ls -lh "${OUT_BIN}"
+          rm -rf /tmp/sb-build
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4

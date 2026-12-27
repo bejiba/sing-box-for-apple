@@ -78,6 +78,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var interfaceListener: InterfaceUpdateListener? = null
     private var currentActiveProfileId: Long = -1L
+    @Volatile
+    private var currentBaseKernelJSON: String? = null
+    @Volatile
+    private var lastUpstreamIface: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -255,15 +259,26 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             server.writeMessage("(subnet) active group(s): ${prepResult.injectedTags.joinToString(", ")}")
         }
 
+        currentBaseKernelJSON = prepResult.kernelJSON
+        lastUpstreamIface = hotspotManager.findUpstreamInterface()
+
         val hotspotConfig = prefs.getHotspotShareConfig()
-        val hotspotIp = if (hotspotConfig.enabled && hotspotConfig.mode == HotspotShareMode.LAN_PROXY) {
-            hotspotManager.selectActiveHotspotInterface(hotspotConfig)?.ipv4
+        val hsDecision = hotspotManager.resolveEffectiveModeForStart(
+            config = hotspotConfig,
+            vpnActive = true,
+        )
+        if (!hsDecision.fallbackReason.isNullOrBlank()) {
+            server.writeMessage("(hotspot) ${hsDecision.fallbackReason}")
+        }
+        val effectiveHotspotConfig = hotspotConfig.copy(mode = hsDecision.effectiveMode)
+        val hotspotIp = if (effectiveHotspotConfig.enabled && effectiveHotspotConfig.mode == HotspotShareMode.LAN_PROXY) {
+            hotspotManager.selectActiveHotspotInterface(effectiveHotspotConfig)?.ipv4
         } else {
             null
         }
         val hsPrep = HotspotConfigPreprocessor.prepareConfigForKernel(
             rawJSON = prepResult.kernelJSON,
-            config = hotspotConfig,
+            config = effectiveHotspotConfig,
             hotspotIp = hotspotIp,
         )
         for (warning in hsPrep.warnings) {
@@ -286,13 +301,17 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
         ).also { it.start() }
 
-        val hsState = hotspotManager.applyAfterTunnelStarted { msg ->
-            runCatching { commandServer?.writeMessage(msg) }
-        }
+        val hsState = hotspotManager.applyAfterTunnelStarted(
+            baseKernelJSON = prepResult.kernelJSON,
+            preResolvedDecision = hsDecision,
+            logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
+        )
         VpnController.updateHotspotState(hsState)
     }
 
     private suspend fun stopCoreLocked() {
+        currentBaseKernelJSON = null
+        lastUpstreamIface = null
         if (::hotspotManager.isInitialized) {
             hotspotManager.stopAndCleanup { msg ->
                 runCatching { commandServer?.writeMessage(msg) }
@@ -312,6 +331,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun cleanupSynchronously() {
+        currentBaseKernelJSON = null
+        lastUpstreamIface = null
         runCatching {
             if (::hotspotManager.isInitialized) {
                 hotspotManager.cleanupSynchronously()
@@ -786,6 +807,17 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
         } else false
         listener.updateDefaultInterface(ifaceName, index, isExpensive, isConstrained)
+        val baseJson = currentBaseKernelJSON
+        if (baseJson != null && ifaceName != lastUpstreamIface && ::hotspotManager.isInitialized) {
+            lastUpstreamIface = ifaceName
+            serviceScope.launch {
+                hotspotManager.onUpstreamNetworkChanged(
+                    newUpstreamIface = ifaceName,
+                    baseKernelJSON = baseJson,
+                    logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
+                )
+            }
+        }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {

@@ -9,10 +9,12 @@ enum class HotspotShareMode(val value: Int) {
     ROOT_TUN_FORWARD(2),
     LAN_PROXY(3),
     SYSTEM_COMPAT(4),
+    // Keep value=5 for backward compatibility with existing SharedPreferences entries (0..4)
+    ROOT_DIRECT_TPROXY(5),
     ;
 
     val requiresRoot: Boolean
-        get() = this == ROOT_HYBRID_DIRECT || this == ROOT_TUN_FORWARD
+        get() = this == ROOT_DIRECT_TPROXY || this == ROOT_HYBRID_DIRECT || this == ROOT_TUN_FORWARD
 
     companion object {
         fun fromValue(v: Int): HotspotShareMode =
@@ -30,11 +32,14 @@ enum class HotspotBandHint {
 
 data class HotspotShareConfig(
     val enabled: Boolean = false,
-    val mode: HotspotShareMode = HotspotShareMode.ROOT_HYBRID_DIRECT,
+    val mode: HotspotShareMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
     val manualInterface: String = "",
     val redirPort: Int = DEFAULT_REDIR_PORT,
+    val tproxyPort: Int = DEFAULT_TPROXY_PORT,
     val dnsPort: Int = DEFAULT_DNS_PORT,
     val lanProxyPort: Int = DEFAULT_LAN_PROXY_PORT,
+    val helperApiPort: Int = DEFAULT_HELPER_API_PORT,
+    val tproxyTcpEnabled: Boolean = false,
     val lanProxyUsername: String = "",
     val lanProxyPassword: String = "",
     val hijackDns: Boolean = true,
@@ -45,9 +50,11 @@ data class HotspotShareConfig(
     val systemCompatZeroRoute: Boolean = false,
 ) {
     companion object {
-        const val DEFAULT_REDIR_PORT = 7892
-        const val DEFAULT_DNS_PORT = 1053
+        const val DEFAULT_REDIR_PORT = 17892
+        const val DEFAULT_TPROXY_PORT = 17893
+        const val DEFAULT_DNS_PORT = 15353
         const val DEFAULT_LAN_PROXY_PORT = 7890
+        const val DEFAULT_HELPER_API_PORT = 19090
     }
 }
 
@@ -60,14 +67,239 @@ data class HotspotInterfaceInfo(
     val isWifiAp: Boolean = false,
 )
 
-data class RootCapabilities(
-    val rootAvailable: Boolean = false,
+/**
+ * 4-group admission probe for Tier 1 ROOT_DIRECT_TPROXY + bonus IPv6 probe.
+ *
+ * Group 1 (Root & Helper ELF): hasRootUid0, hasHelperBinary
+ * Group 2 (Firewall & Policy Routing): iptablesBinary, hasNatTable, hasMangleTable,
+ *                                      hasXtRedirect, hasXtTProxy, hasXtMark, hasPolicyRouting
+ * Group 3 (Kernel & Platform): canIpForward, canDisableRpFilter, tetherOffloadStatus
+ * Group 4 (Network Topology): evaluated dynamically against active hotspot & upstream interfaces
+ * Bonus (non-blocking): hasIp6Tables
+ */
+data class TProxyAdmissionReport(
+    val hasRootUid0: Boolean = false,
+    val hasHelperBinary: Boolean = false,
+    val helperBinaryDetail: String = "",
     val iptablesBinary: String = "",
     val ip6tablesBinary: String = "",
+    val hasNatTable: Boolean = false,
+    val hasMangleTable: Boolean = false,
     val hasXtRedirect: Boolean = false,
+    val hasXtTProxy: Boolean = false,
+    val hasXtMark: Boolean = false,
+    val hasPolicyRouting: Boolean = false,
+    val canIpForward: Boolean = false,
+    val canDisableRpFilter: Boolean = false,
+    val tetherOffloadStatus: String = "unknown",
     val hasIp6Tables: Boolean = false,
     val detail: String = "",
+) {
+    fun needsRedirect(tproxyTcpEnabled: Boolean, hijackDns: Boolean): Boolean =
+        !tproxyTcpEnabled || hijackDns
+
+    fun canRunTProxy(
+        tproxyTcpEnabled: Boolean,
+        hijackDns: Boolean,
+        hasHotspotIface: Boolean,
+        hasUpstreamIface: Boolean,
+        vpnActive: Boolean,
+    ): Boolean = missingTProxyItems(
+        tproxyTcpEnabled = tproxyTcpEnabled,
+        hijackDns = hijackDns,
+        hasHotspotIface = hasHotspotIface,
+        hasUpstreamIface = hasUpstreamIface,
+        vpnActive = vpnActive,
+    ).isEmpty()
+
+    fun missingTProxyItems(
+        tproxyTcpEnabled: Boolean,
+        hijackDns: Boolean,
+        hasHotspotIface: Boolean,
+        hasUpstreamIface: Boolean,
+        vpnActive: Boolean,
+    ): List<String> {
+        val missing = ArrayList<String>()
+        if (!hasRootUid0) missing.add("su (uid=0)")
+        if (!hasHelperBinary) missing.add("libsingbox_root.so")
+        if (iptablesBinary.isEmpty()) missing.add("iptables")
+        if (!hasMangleTable) missing.add("mangle table")
+        if (!hasXtTProxy) missing.add("xt_TPROXY")
+        if (!hasXtMark) missing.add("xt_mark")
+        if (!hasPolicyRouting) missing.add("ip rule / local route")
+        if (needsRedirect(tproxyTcpEnabled, hijackDns)) {
+            if (!hasNatTable) missing.add("nat table")
+            if (!hasXtRedirect) missing.add("xt_REDIRECT")
+        }
+        if (!canIpForward) missing.add("ip_forward=1")
+        if (!canDisableRpFilter) missing.add("rp_filter=0")
+        if (!hasHotspotIface) missing.add("hotspot interface")
+        if (vpnActive && !hasUpstreamIface) missing.add("physical upstream interface")
+        return missing
+    }
+
+    fun canRunHybridDirect(): Boolean =
+        hasRootUid0 && iptablesBinary.isNotEmpty() && hasNatTable && hasXtRedirect && canIpForward && canDisableRpFilter
+
+    fun canRunTunForward(): Boolean =
+        hasRootUid0 && iptablesBinary.isNotEmpty() && hasNatTable && canIpForward && canDisableRpFilter
+}
+
+data class RootCapabilities(
+    val admission: TProxyAdmissionReport = TProxyAdmissionReport(),
+) {
+    val rootAvailable: Boolean get() = admission.hasRootUid0
+    val hasHelperBinary: Boolean get() = admission.hasHelperBinary
+    val iptablesBinary: String get() = admission.iptablesBinary
+    val ip6tablesBinary: String get() = admission.ip6tablesBinary
+    val hasNatTable: Boolean get() = admission.hasNatTable
+    val hasMangleTable: Boolean get() = admission.hasMangleTable
+    val hasXtRedirect: Boolean get() = admission.hasXtRedirect
+    val hasXtTProxy: Boolean get() = admission.hasXtTProxy
+    val hasXtMark: Boolean get() = admission.hasXtMark
+    val hasPolicyRouting: Boolean get() = admission.hasPolicyRouting
+    val hasIp6Tables: Boolean get() = admission.hasIp6Tables
+    val detail: String get() = admission.detail
+}
+
+data class ModeDecision(
+    val effectiveMode: HotspotShareMode,
+    val fallbackChain: List<String> = emptyList(),
+    val fallbackReason: String? = null,
+    val error: String? = null,
 )
+
+object HotspotModeResolver {
+    fun resolveEffectiveMode(
+        requested: HotspotShareMode,
+        report: TProxyAdmissionReport,
+        hasHotspotIface: Boolean,
+        hasUpstreamIface: Boolean,
+        vpnActive: Boolean,
+        hasTunIface: Boolean,
+        tproxyTcpEnabled: Boolean = false,
+        hijackDns: Boolean = true,
+    ): ModeDecision {
+        if (requested == HotspotShareMode.OFF) {
+            return ModeDecision(HotspotShareMode.OFF)
+        }
+        if (!requested.requiresRoot) {
+            return ModeDecision(requested)
+        }
+
+        if (!report.hasRootUid0) {
+            return ModeDecision(
+                effectiveMode = HotspotShareMode.OFF,
+                fallbackChain = listOf(requested.name, "NO_ROOT"),
+                fallbackReason = "Root unavailable (${report.detail.ifBlank { "uid != 0" }}). Switch to System Compat or LAN Proxy.",
+                error = "Root (su uid=0) is unavailable.",
+            )
+        }
+
+        if (report.iptablesBinary.isEmpty()) {
+            return ModeDecision(
+                effectiveMode = HotspotShareMode.OFF,
+                fallbackChain = listOf(requested.name, "NO_IPTABLES"),
+                fallbackReason = "iptables binary not found in root PATH. Switch to System Compat or LAN Proxy.",
+                error = "iptables binary not found.",
+            )
+        }
+
+        if (!hasHotspotIface) {
+            return ModeDecision(
+                effectiveMode = HotspotShareMode.OFF,
+                fallbackChain = listOf(requested.name, "NO_HOTSPOT_IFACE"),
+                error = "No hotspot/tether downstream interface detected. Turn on Wi-Fi Hotspot or USB Tethering first, or pick an interface manually.",
+            )
+        }
+
+        if (!report.canIpForward || !report.canDisableRpFilter) {
+            val sysctlMissing = buildList {
+                if (!report.canIpForward) add("ip_forward=1")
+                if (!report.canDisableRpFilter) add("rp_filter=0")
+            }.joinToString(", ")
+            return ModeDecision(
+                effectiveMode = HotspotShareMode.OFF,
+                fallbackChain = listOf(requested.name, "SYSCTL_DENIED"),
+                fallbackReason = "Kernel sysctl prerequisite failed: $sysctlMissing.",
+                error = "Cannot configure kernel forwarding ($sysctlMissing).",
+            )
+        }
+
+        val chain = ArrayList<String>()
+        val reasons = ArrayList<String>()
+        var current = requested
+
+        if (current == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+            val missing = report.missingTProxyItems(
+                tproxyTcpEnabled = tproxyTcpEnabled,
+                hijackDns = hijackDns,
+                hasHotspotIface = hasHotspotIface,
+                hasUpstreamIface = hasUpstreamIface,
+                vpnActive = vpnActive,
+            )
+            if (missing.isEmpty()) {
+                return ModeDecision(effectiveMode = HotspotShareMode.ROOT_DIRECT_TPROXY)
+            }
+            chain.add(HotspotShareMode.ROOT_DIRECT_TPROXY.name)
+            reasons.add("ROOT_DIRECT_TPROXY missing: ${missing.joinToString(", ")}")
+            current = HotspotShareMode.ROOT_HYBRID_DIRECT
+        }
+
+        if (current == HotspotShareMode.ROOT_HYBRID_DIRECT) {
+            if (report.hasNatTable && report.hasXtRedirect) {
+                chain.add(HotspotShareMode.ROOT_HYBRID_DIRECT.name)
+                if (reasons.isNotEmpty()) {
+                    reasons.add("Fell back to ROOT_HYBRID_DIRECT (TCP/DNS REDIRECT + UDP TUN).")
+                }
+                return ModeDecision(
+                    effectiveMode = HotspotShareMode.ROOT_HYBRID_DIRECT,
+                    fallbackChain = if (chain.size > 1) chain else emptyList(),
+                    fallbackReason = reasons.takeIf { it.isNotEmpty() }?.joinToString(" "),
+                )
+            }
+            chain.add(HotspotShareMode.ROOT_HYBRID_DIRECT.name)
+            val hybridMissing = buildList {
+                if (!report.hasNatTable) add("nat table")
+                if (!report.hasXtRedirect) add("xt_REDIRECT")
+            }.joinToString(", ")
+            reasons.add("ROOT_HYBRID_DIRECT missing: $hybridMissing")
+            current = HotspotShareMode.ROOT_TUN_FORWARD
+        }
+
+        if (current == HotspotShareMode.ROOT_TUN_FORWARD) {
+            if (!report.hasNatTable) {
+                chain.add("NO_NAT_TABLE")
+                return ModeDecision(
+                    effectiveMode = HotspotShareMode.OFF,
+                    fallbackChain = chain,
+                    fallbackReason = (reasons + "nat table unavailable; switch to LAN Proxy or System Compat.").joinToString(" "),
+                    error = "iptables nat table unavailable.",
+                )
+            }
+            if (!hasTunIface) {
+                chain.add("NO_TUN_IFACE")
+                return ModeDecision(
+                    effectiveMode = HotspotShareMode.OFF,
+                    fallbackChain = chain,
+                    fallbackReason = (reasons + "VPN tun interface not found for ROOT_TUN_FORWARD.").joinToString(" "),
+                    error = "VPN tun interface not found.",
+                )
+            }
+            chain.add(HotspotShareMode.ROOT_TUN_FORWARD.name)
+            if (reasons.isNotEmpty()) {
+                reasons.add("Fell back to ROOT_TUN_FORWARD.")
+            }
+            return ModeDecision(
+                effectiveMode = HotspotShareMode.ROOT_TUN_FORWARD,
+                fallbackChain = if (chain.size > 1) chain else emptyList(),
+                fallbackReason = reasons.takeIf { it.isNotEmpty() }?.joinToString(" "),
+            )
+        }
+
+        return ModeDecision(HotspotShareMode.OFF)
+    }
+}
 
 data class HotspotRuntimeState(
     val enabled: Boolean = false,
@@ -75,15 +307,25 @@ data class HotspotRuntimeState(
     val effectiveMode: HotspotShareMode = HotspotShareMode.OFF,
     val isActive: Boolean = false,
     val rootAvailable: Boolean? = null,
+    val helperBinaryAvailable: Boolean? = null,
     val hasXtRedirect: Boolean? = null,
+    val hasXtTProxy: Boolean? = null,
+    val hasXtMark: Boolean? = null,
+    val hasPolicyRouting: Boolean? = null,
     val hasIp6Tables: Boolean? = null,
     val iptablesBinary: String = "",
     val activeInterface: String = "",
     val activeInterfaceIp: String = "",
+    val upstreamInterface: String = "",
     val vpnTunInterface: String = "",
+    val helperPid: Int? = null,
+    val helperRunning: Boolean = false,
+    val helperApiPort: Int = HotspotShareConfig.DEFAULT_HELPER_API_PORT,
     val detectedInterfaces: List<HotspotInterfaceInfo> = emptyList(),
     val connectedClients: Int = 0,
     val bandHint: HotspotBandHint = HotspotBandHint.UNKNOWN,
+    val admission: TProxyAdmissionReport? = null,
+    val fallbackChain: List<String> = emptyList(),
     val fallbackReason: String? = null,
     val lastError: String? = null,
     val lanProxyEndpoint: String? = null,
@@ -92,6 +334,7 @@ data class HotspotRuntimeState(
 
 object HotspotInterfaceMatcher {
     private val ifaceNameRegex = Regex("^[a-zA-Z0-9._-]{1,15}$")
+    private val safePathRegex = Regex("^/[a-zA-Z0-9._/\\-]+$")
     private val ipv4Regex = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
     private val excludedPrefixes = listOf(
@@ -116,6 +359,9 @@ object HotspotInterfaceMatcher {
     private val usbPrefixes = listOf("rndis", "ncm", "usb", "bnep", "eth")
 
     fun isValidIfaceName(name: String): Boolean = ifaceNameRegex.matches(name)
+
+    fun isSafeAbsolutePath(path: String): Boolean =
+        safePathRegex.matches(path) && !path.contains("..")
 
     fun isValidIpv4(ip: String): Boolean {
         val m = ipv4Regex.matchEntire(ip) ?: return false
@@ -190,15 +436,29 @@ object HotspotFirewallBuilder {
     const val ROUTE_TABLE_ID = 2025
     const val IP_RULE_PRIORITY = 9000
 
+    /**
+     * Strictly disjoint dual-mark scheme (bitwise AND == 0, full 32-bit exact match):
+     * - MARK_TPROXY (0x1000 / 4096): marks diverted hotspot packets to route into local lo table 2025.
+     * - MARK_BYPASS (0x2026 / 8230): marks Root sing-box outbound packets to prevent loops and bypass VPN tun.
+     *
+     * NEVER set both marks to the same value or use bit-overlapping masks (e.g. 0x1/0x1 with 0x2025).
+     */
+    const val MARK_TPROXY = 0x1000
+    const val MARK_TPROXY_HEX = "0x1000"
+    const val MARK_BYPASS = 0x2026
+    const val MARK_BYPASS_HEX = "0x2026"
+    const val MARK_MASK_FULL = "0xffffffff"
+
     const val CHAIN_NAT_PRE = "SB_HS_NAT"
     const val CHAIN_NAT_POST = "SB_HS_POST"
+    const val CHAIN_MANGLE_TPROXY = "SB_HS_TPROXY"
+    const val CHAIN_MANGLE_FWD = "SB_HS_MANGLE"
     const val CHAIN_FILTER_INPUT = "SB_HS_INPUT"
     const val CHAIN_FILTER_FWD = "SB_HS_FWD"
-    const val CHAIN_MANGLE_FWD = "SB_HS_MANGLE"
     const val CHAIN_FILTER6_FWD = "SB_HS_FWD6"
 
     /**
-     * Private/link-local/multicast/broadcast CIDRs returned before REDIRECT.
+     * Private/link-local/multicast/broadcast CIDRs returned before REDIRECT / TPROXY.
      * IMPORTANT: 198.18.0.0/15 (Fake-IP) MUST NEVER be included here.
      */
     val PRIVATE_RETURN_CIDRS = listOf(
@@ -214,7 +474,7 @@ object HotspotFirewallBuilder {
     )
 
     /**
-     * Route throw prefixes in table 2025 so local/LAN/multicast fall through to normal routing.
+     * Route throw prefixes in table 2025 for TUN-forwarding modes so LAN/multicast fall through.
      * IMPORTANT: 198.18.0.0/15 (Fake-IP) MUST NEVER be thrown so it routes into the VPN tun interface.
      */
     val TABLE_THROW_CIDRS = listOf(
@@ -240,17 +500,10 @@ object HotspotFirewallBuilder {
         val netdevMaxBacklog: String? = null,
     )
 
-    data class FirewallPlan(
-        val effectiveMode: HotspotShareMode,
-        val iptablesBinary: String,
-        val ip6tablesBinary: String,
-        val hotspotIface: String,
-        val tunIface: String,
-        val applyScript: String,
-        val cleanupScript: String,
-        val fallbackReason: String? = null,
-    )
-
+    /**
+     * Builds an atomic apply script for ROOT_DIRECT_TPROXY, ROOT_HYBRID_DIRECT, or ROOT_TUN_FORWARD.
+     * Note: Physical upstream interface is intentionally NOT hardcoded in iptables rules.
+     */
     fun buildApplyScript(
         mode: HotspotShareMode,
         iptablesBin: String,
@@ -258,7 +511,9 @@ object HotspotFirewallBuilder {
         hotspotIface: String,
         tunIface: String,
         redirPort: Int,
+        tproxyPort: Int = HotspotShareConfig.DEFAULT_TPROXY_PORT,
         dnsPort: Int,
+        tproxyTcpEnabled: Boolean = false,
         hijackDns: Boolean,
         blockIpv6: Boolean,
         enableSysctlTuning: Boolean,
@@ -267,89 +522,149 @@ object HotspotFirewallBuilder {
         require(HotspotInterfaceMatcher.isValidIfaceName(hotspotIface)) { "Invalid hotspot interface: $hotspotIface" }
         require(tunIface.isEmpty() || HotspotInterfaceMatcher.isValidIfaceName(tunIface)) { "Invalid tun interface: $tunIface" }
         require(HotspotInterfaceMatcher.isValidPort(redirPort)) { "Invalid redirPort: $redirPort" }
+        require(HotspotInterfaceMatcher.isValidPort(tproxyPort)) { "Invalid tproxyPort: $tproxyPort" }
         require(HotspotInterfaceMatcher.isValidPort(dnsPort)) { "Invalid dnsPort: $dnsPort" }
 
         val ipt = iptablesBin.ifEmpty { "iptables" }
         val iptRestore = deriveRestoreBinary(ipt)
         val ip6t = ip6tablesBin.ifEmpty { "ip6tables" }
         val ip6tRestore = deriveRestoreBinary(ip6t)
-        val hasTun = tunIface.isNotEmpty()
+        val isTier1 = mode == HotspotShareMode.ROOT_DIRECT_TPROXY
+        val useNatTable = when (mode) {
+            HotspotShareMode.ROOT_DIRECT_TPROXY -> !tproxyTcpEnabled || hijackDns
+            else -> true
+        }
+        val hasTunForForward = !isTier1 && tunIface.isNotEmpty()
 
         val sb = StringBuilder()
         sb.appendLine("#!/system/bin/sh")
         sb.appendLine("IPT='$ipt'")
         sb.appendLine("IPT_RESTORE='$iptRestore'")
         sb.appendLine("IFACE='$hotspotIface'")
-        if (hasTun) {
+        if (hasTunForForward) {
             sb.appendLine("TUN='$tunIface'")
         }
         sb.appendLine()
 
-        // Ensure custom chains exist before atomic restore
-        sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_PRE 2>/dev/null || true")
-        sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_POST 2>/dev/null || true")
+        // Ensure custom chains exist before atomic iptables-restore --noflush
+        if (useNatTable) {
+            sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_PRE 2>/dev/null || true")
+            if (hasTunForForward) {
+                sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_POST 2>/dev/null || true")
+            }
+        }
         sb.appendLine("\$IPT -t filter -N $CHAIN_FILTER_INPUT 2>/dev/null || true")
-        sb.appendLine("\$IPT -t filter -N $CHAIN_FILTER_FWD 2>/dev/null || true")
-        sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_FWD 2>/dev/null || true")
+        if (hasTunForForward) {
+            sb.appendLine("\$IPT -t filter -N $CHAIN_FILTER_FWD 2>/dev/null || true")
+        }
+        if (isTier1) {
+            sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+        }
+        if (hasTunForForward) {
+            sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_FWD 2>/dev/null || true")
+        }
         sb.appendLine()
 
-        // Build atomic iptables-restore --noflush payload for custom chains only
+        // Atomic iptables-restore --noflush payload scoped strictly to our custom chains
         val restore = StringBuilder()
-        restore.appendLine("*nat")
-        restore.appendLine(":$CHAIN_NAT_PRE - [0:0]")
-        restore.appendLine(":$CHAIN_NAT_POST - [0:0]")
-        restore.appendLine("-F $CHAIN_NAT_PRE")
-        restore.appendLine("-F $CHAIN_NAT_POST")
-
-        if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
-            // Always bypass DHCP before anything else
-            restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p udp --dport 67:68 -j RETURN")
-            // DNS hijack to sing-box direct inbound (must run before private CIDR returns)
-            if (hijackDns) {
-                restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p udp --dport 53 -j REDIRECT --to-ports $dnsPort")
-                restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp --dport 53 -j REDIRECT --to-ports $dnsPort")
+        if (useNatTable) {
+            restore.appendLine("*nat")
+            restore.appendLine(":$CHAIN_NAT_PRE - [0:0]")
+            restore.appendLine("-F $CHAIN_NAT_PRE")
+            if (hasTunForForward) {
+                restore.appendLine(":$CHAIN_NAT_POST - [0:0]")
+                restore.appendLine("-F $CHAIN_NAT_POST")
             }
-            // Return local/private/multicast/broadcast CIDRs (198.18.0.0/15 Fake-IP is intentionally NOT listed)
-            for (cidr in PRIVATE_RETURN_CIDRS) {
-                restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -d $cidr -j RETURN")
-            }
-            // Redirect all remaining TCP straight to sing-box redirect inbound (bypasses tun*)
-            restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp -j REDIRECT --to-ports $redirPort")
-        }
 
-        if (hasTun) {
-            restore.appendLine("-A $CHAIN_NAT_POST -o $tunIface -j MASQUERADE")
+            if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT || mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                // Always bypass DHCP before anything else
+                restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p udp --dport 67:68 -j RETURN")
+                // DNS hijack to sing-box direct inbound (must run before private CIDR returns)
+                if (hijackDns) {
+                    restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p udp --dport 53 -j REDIRECT --to-ports $dnsPort")
+                    restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp --dport 53 -j REDIRECT --to-ports $dnsPort")
+                }
+                // Return local/private/multicast/broadcast CIDRs (198.18.0.0/15 Fake-IP is intentionally NOT listed)
+                for (cidr in PRIVATE_RETURN_CIDRS) {
+                    restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -d $cidr -j RETURN")
+                }
+                if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT || (isTier1 && !tproxyTcpEnabled)) {
+                    restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp -j REDIRECT --to-ports $redirPort")
+                }
+            }
+
+            if (hasTunForForward) {
+                restore.appendLine("-A $CHAIN_NAT_POST -o $tunIface -j MASQUERADE")
+            }
+            restore.appendLine("COMMIT")
         }
-        restore.appendLine("COMMIT")
 
         restore.appendLine("*filter")
         restore.appendLine(":$CHAIN_FILTER_INPUT - [0:0]")
-        restore.appendLine(":$CHAIN_FILTER_FWD - [0:0]")
         restore.appendLine("-F $CHAIN_FILTER_INPUT")
-        restore.appendLine("-F $CHAIN_FILTER_FWD")
+        if (hasTunForForward) {
+            restore.appendLine(":$CHAIN_FILTER_FWD - [0:0]")
+            restore.appendLine("-F $CHAIN_FILTER_FWD")
+        }
 
-        if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
-            // Allow redirected TCP & DNS packets into local sing-box sockets on OEM firewalls
+        if (isTier1) {
+            // Permit redirected/tproxied packets arriving at local Root sing-box sockets on OEM firewalls
+            restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $tproxyPort -j ACCEPT")
+            if (tproxyTcpEnabled) {
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $tproxyPort -j ACCEPT")
+            } else {
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $redirPort -j ACCEPT")
+            }
+            if (hijackDns) {
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $dnsPort -j ACCEPT")
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
+            }
+        } else if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
             restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $redirPort -j ACCEPT")
             if (hijackDns) {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $dnsPort -j ACCEPT")
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
             }
         }
-        if (hasTun) {
+
+        if (hasTunForForward) {
             restore.appendLine("-A $CHAIN_FILTER_FWD -i $hotspotIface -o $tunIface -j ACCEPT")
             restore.appendLine("-A $CHAIN_FILTER_FWD -i $tunIface -o $hotspotIface -m state --state RELATED,ESTABLISHED -j ACCEPT")
         }
         restore.appendLine("COMMIT")
 
-        restore.appendLine("*mangle")
-        restore.appendLine(":$CHAIN_MANGLE_FWD - [0:0]")
-        restore.appendLine("-F $CHAIN_MANGLE_FWD")
-        if (hasTun) {
-            restore.appendLine("-A $CHAIN_MANGLE_FWD -i $hotspotIface -o $tunIface -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
-            restore.appendLine("-A $CHAIN_MANGLE_FWD -i $tunIface -o $hotspotIface -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+        if (isTier1 || hasTunForForward) {
+            restore.appendLine("*mangle")
+            if (isTier1) {
+                restore.appendLine(":$CHAIN_MANGLE_TPROXY - [0:0]")
+                restore.appendLine("-F $CHAIN_MANGLE_TPROXY")
+                // 1. Anti-loop: never re-intercept packets carrying Root sing-box outbound bypass mark
+                restore.appendLine("-A $CHAIN_MANGLE_TPROXY -m mark --mark $MARK_BYPASS_HEX/$MARK_MASK_FULL -j RETURN")
+                // 2. Always bypass DHCP
+                restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp --dport 67:68 -j RETURN")
+                // 3. When DNS is hijacked via nat REDIRECT, skip TPROXY for port 53
+                if (hijackDns) {
+                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp --dport 53 -j RETURN")
+                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp --dport 53 -j RETURN")
+                }
+                // 4. Bypass private/local/multicast/broadcast (198.18.0.0/15 Fake-IP is NOT returned)
+                for (cidr in PRIVATE_RETURN_CIDRS) {
+                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -d $cidr -j RETURN")
+                }
+                // 5. Divert UDP (and TCP if tproxyTcpEnabled) to local Root sing-box TPROXY socket
+                restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                if (tproxyTcpEnabled) {
+                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                }
+            }
+            if (hasTunForForward) {
+                restore.appendLine(":$CHAIN_MANGLE_FWD - [0:0]")
+                restore.appendLine("-F $CHAIN_MANGLE_FWD")
+                restore.appendLine("-A $CHAIN_MANGLE_FWD -i $hotspotIface -o $tunIface -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+                restore.appendLine("-A $CHAIN_MANGLE_FWD -i $tunIface -o $hotspotIface -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu")
+            }
+            restore.appendLine("COMMIT")
         }
-        restore.appendLine("COMMIT")
 
         sb.appendLine("\$IPT_RESTORE --noflush << 'SB_HS_EOF'")
         sb.append(restore.toString())
@@ -361,22 +676,38 @@ object HotspotFirewallBuilder {
         sb.appendLine()
 
         // Idempotent single jump hook at top of built-in chains
-        sb.appendLine("\$IPT -t nat -D PREROUTING -i \$IFACE -j $CHAIN_NAT_PRE 2>/dev/null || true")
-        sb.appendLine("\$IPT -t nat -I PREROUTING 1 -i \$IFACE -j $CHAIN_NAT_PRE")
-        if (hasTun) {
-            sb.appendLine("\$IPT -t nat -D POSTROUTING -o \$TUN -j $CHAIN_NAT_POST 2>/dev/null || true")
-            sb.appendLine("\$IPT -t nat -I POSTROUTING 1 -o \$TUN -j $CHAIN_NAT_POST")
+        if (useNatTable) {
+            sb.appendLine("\$IPT -t nat -D PREROUTING -i \$IFACE -j $CHAIN_NAT_PRE 2>/dev/null || true")
+            sb.appendLine("\$IPT -t nat -I PREROUTING 1 -i \$IFACE -j $CHAIN_NAT_PRE")
+            if (hasTunForForward) {
+                sb.appendLine("\$IPT -t nat -D POSTROUTING -o \$TUN -j $CHAIN_NAT_POST 2>/dev/null || true")
+                sb.appendLine("\$IPT -t nat -I POSTROUTING 1 -o \$TUN -j $CHAIN_NAT_POST")
+            }
         }
         sb.appendLine("\$IPT -t filter -D INPUT -i \$IFACE -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -I INPUT 1 -i \$IFACE -j $CHAIN_FILTER_INPUT")
-        sb.appendLine("\$IPT -t filter -D FORWARD -j $CHAIN_FILTER_FWD 2>/dev/null || true")
-        sb.appendLine("\$IPT -t filter -I FORWARD 1 -j $CHAIN_FILTER_FWD")
-        sb.appendLine("\$IPT -t mangle -D FORWARD -j $CHAIN_MANGLE_FWD 2>/dev/null || true")
-        sb.appendLine("\$IPT -t mangle -I FORWARD 1 -j $CHAIN_MANGLE_FWD")
+        if (isTier1) {
+            sb.appendLine("\$IPT -t mangle -D PREROUTING -i \$IFACE -j $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+            sb.appendLine("\$IPT -t mangle -I PREROUTING 1 -i \$IFACE -j $CHAIN_MANGLE_TPROXY")
+        }
+        if (hasTunForForward) {
+            sb.appendLine("\$IPT -t filter -D FORWARD -j $CHAIN_FILTER_FWD 2>/dev/null || true")
+            sb.appendLine("\$IPT -t filter -I FORWARD 1 -j $CHAIN_FILTER_FWD")
+            sb.appendLine("\$IPT -t mangle -D FORWARD -j $CHAIN_MANGLE_FWD 2>/dev/null || true")
+            sb.appendLine("\$IPT -t mangle -I FORWARD 1 -j $CHAIN_MANGLE_FWD")
+        }
         sb.appendLine()
 
-        // Policy routing table for hotspot UDP (in HYBRID) or all IPv4 (in TUN_FORWARD)
-        if (hasTun) {
+        // Policy routing table 2025
+        if (isTier1) {
+            sb.appendLine("ip rule del fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
+            sb.appendLine("ip rule del iif \$IFACE lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
+            sb.appendLine("ip route flush table $ROUTE_TABLE_ID 2>/dev/null || true")
+            sb.appendLine("ip route replace local 0.0.0.0/0 dev lo table $ROUTE_TABLE_ID")
+            sb.appendLine("ip rule add fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY")
+            sb.appendLine()
+        } else if (hasTunForForward) {
+            sb.appendLine("ip rule del fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
             sb.appendLine("ip rule del iif \$IFACE lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
             sb.appendLine("ip route flush table $ROUTE_TABLE_ID 2>/dev/null || true")
             for (cidr in TABLE_THROW_CIDRS) {
@@ -408,7 +739,7 @@ object HotspotFirewallBuilder {
         sb.appendLine("sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.\$IFACE.rp_filter=0 >/dev/null 2>&1 || true")
-        if (hasTun) {
+        if (hasTunForForward) {
             sb.appendLine("sysctl -w net.ipv4.conf.\$TUN.rp_filter=0 >/dev/null 2>&1 || true")
         }
 
@@ -431,21 +762,48 @@ object HotspotFirewallBuilder {
         tunIface: String,
         sysctlSnapshot: SysctlSnapshot? = null,
         previousTetherOffload: String? = null,
+        pidFilePath: String = "",
     ): String {
         val ipt = iptablesBin.ifEmpty { "iptables" }
         val ip6t = ip6tablesBin.ifEmpty { "ip6tables" }
         val safeIface = if (HotspotInterfaceMatcher.isValidIfaceName(hotspotIface)) hotspotIface else ""
         val safeTun = if (HotspotInterfaceMatcher.isValidIfaceName(tunIface)) tunIface else ""
+        val safePidFile = if (pidFilePath.isNotEmpty() && HotspotInterfaceMatcher.isSafeAbsolutePath(pidFilePath)) pidFilePath else ""
 
         val sb = StringBuilder()
         sb.appendLine("#!/system/bin/sh")
+
+        // 1. Stop Root sing-box helper process cleanly if PID file exists
+        if (safePidFile.isNotEmpty()) {
+            sb.appendLine("PID_FILE='$safePidFile'")
+            sb.appendLine("if [ -f \"\$PID_FILE\" ]; then")
+            sb.appendLine("  HPID=\$(cat \"\$PID_FILE\" 2>/dev/null | tr -cd '0-9')")
+            sb.appendLine("  if [ -n \"\$HPID\" ] && kill -0 \"\$HPID\" 2>/dev/null; then")
+            sb.appendLine("    kill -TERM \"\$HPID\" 2>/dev/null || true")
+            sb.appendLine("    i=0")
+            sb.appendLine("    while kill -0 \"\$HPID\" 2>/dev/null && [ \$i -lt 10 ]; do")
+            sb.appendLine("      sleep 0.1")
+            sb.appendLine("      i=\$((i+1))")
+            sb.appendLine("    done")
+            sb.appendLine("    if kill -0 \"\$HPID\" 2>/dev/null; then")
+            sb.appendLine("      kill -KILL \"\$HPID\" 2>/dev/null || true")
+            sb.appendLine("    fi")
+            sb.appendLine("  fi")
+            sb.appendLine("  rm -f \"\$PID_FILE\"")
+            sb.appendLine("fi")
+            sb.appendLine()
+        }
+
         sb.appendLine("IPT='$ipt'")
         if (safeIface.isNotEmpty()) {
             sb.appendLine("ip rule del iif '$safeIface' lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
             sb.appendLine("\$IPT -t nat -D PREROUTING -i '$safeIface' -j $CHAIN_NAT_PRE 2>/dev/null || true")
+            sb.appendLine("\$IPT -t mangle -D PREROUTING -i '$safeIface' -j $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
             sb.appendLine("\$IPT -t filter -D INPUT -i '$safeIface' -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
         }
-        // Also sweep any leftover priority-9000 table-2025 rule regardless of iface name
+        sb.appendLine("ip rule del fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
+
+        // Sweep any leftover table-2025 policy rules regardless of interface name
         sb.appendLine("while ip rule show | grep -q 'lookup $ROUTE_TABLE_ID'; do")
         sb.appendLine("  ip rule del lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || ip rule del lookup $ROUTE_TABLE_ID 2>/dev/null || break")
         sb.appendLine("done")
@@ -455,23 +813,26 @@ object HotspotFirewallBuilder {
             sb.appendLine("\$IPT -t nat -D POSTROUTING -o '$safeTun' -j $CHAIN_NAT_POST 2>/dev/null || true")
         }
 
-        // Sweep any stale jump references targeting our chains in PREROUTING/POSTROUTING/INPUT/FORWARD
+        // Sweep any stale jump references targeting our custom chains
         sb.appendLine("\$IPT -t filter -D FORWARD -j $CHAIN_FILTER_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -D FORWARD -j $CHAIN_MANGLE_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_NAT_PRE' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t nat \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t nat -S POSTROUTING 2>/dev/null | grep ' -j $CHAIN_NAT_POST' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t nat \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t mangle -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_MANGLE_TPROXY' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t filter -S INPUT 2>/dev/null | grep ' -j $CHAIN_FILTER_INPUT' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t filter \$rule 2>/dev/null || true; done")
 
         sb.appendLine("\$IPT -t nat -F $CHAIN_NAT_PRE 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -X $CHAIN_NAT_PRE 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -F $CHAIN_NAT_POST 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -X $CHAIN_NAT_POST 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_FWD 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -F $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -X $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -F $CHAIN_FILTER_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -X $CHAIN_FILTER_FWD 2>/dev/null || true")
-        sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_FWD 2>/dev/null || true")
-        sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_FWD 2>/dev/null || true")
 
         if (ip6tablesBin.isNotEmpty()) {
             sb.appendLine("IP6T='$ip6t'")
@@ -524,10 +885,11 @@ object HotspotFirewallBuilder {
 
 object HotspotConfigPreprocessor {
     const val TAG_REDIR = "__hotspot_redir_in"
+    const val TAG_TPROXY = "__hotspot_tproxy_in"
     const val TAG_DNS = "__hotspot_dns_in"
     const val TAG_MIXED = "__hotspot_mixed_in"
 
-    private val ALL_HOTSPOT_TAGS = setOf(TAG_REDIR, TAG_DNS, TAG_MIXED)
+    private val ALL_HOTSPOT_TAGS = setOf(TAG_REDIR, TAG_TPROXY, TAG_DNS, TAG_MIXED)
 
     data class InjectionResult(
         val kernelJSON: String,
@@ -537,9 +899,9 @@ object HotspotConfigPreprocessor {
     )
 
     /**
-     * Injects hotspot share inbounds & route rules for sing-box v1.11.0.
+     * Injects hotspot share inbounds & route rules for in-process libbox (sing-box v1.11.0).
      * - NEVER modifies `outbounds` array or its order (preserves outbounds[0] default behavior).
-     * - NEVER sets `route.default_mark` or uses `type: "tproxy"` inside libbox.
+     * - NEVER sets `route.default_mark` or uses `type: "tproxy"` inside unprivileged libbox.
      * - Idempotent: strips any previously injected `__hotspot_*` inbounds and rules first.
      */
     fun prepareConfigForKernel(
@@ -553,7 +915,6 @@ object HotspotConfigPreprocessor {
         val warnings = ArrayList<String>()
         val injectedTags = ArrayList<String>()
 
-        // 1. Strip any previously injected hotspot inbounds (idempotency)
         val existingInbounds = root.optJSONArray("inbounds")
         val cleanedInbounds = JSONArray()
         if (existingInbounds != null) {
@@ -568,7 +929,6 @@ object HotspotConfigPreprocessor {
             }
         }
 
-        // 2. Strip any previously injected hotspot route rules (idempotency)
         val routeObj = root.optJSONObject("route")
         val cleanedRules = JSONArray()
         if (routeObj != null) {
@@ -591,67 +951,58 @@ object HotspotConfigPreprocessor {
 
         if (config.enabled) {
             when (config.mode) {
-                HotspotShareMode.ROOT_HYBRID_DIRECT -> {
-                    val redirPort = if (HotspotInterfaceMatcher.isValidPort(config.redirPort)) {
-                        config.redirPort
-                    } else {
-                        warnings.add("Invalid redir port ${config.redirPort}, using ${HotspotShareConfig.DEFAULT_REDIR_PORT}.")
-                        HotspotShareConfig.DEFAULT_REDIR_PORT
-                    }
-                    val dnsPort = if (HotspotInterfaceMatcher.isValidPort(config.dnsPort)) {
-                        config.dnsPort
-                    } else {
-                        warnings.add("Invalid DNS port ${config.dnsPort}, using ${HotspotShareConfig.DEFAULT_DNS_PORT}.")
-                        HotspotShareConfig.DEFAULT_DNS_PORT
-                    }
+                // Inject redirect + direct into in-process libbox for ROOT_HYBRID_DIRECT,
+                // and also as ready fallback when user selected ROOT_DIRECT_TPROXY (so fallback
+                // to Tier 1.5 doesn't require reloading the main VPN tunnel!).
+                HotspotShareMode.ROOT_HYBRID_DIRECT,
+                HotspotShareMode.ROOT_DIRECT_TPROXY,
+                -> {
+                    val redirPort = sanitizePort(config.redirPort, HotspotShareConfig.DEFAULT_REDIR_PORT, "redir", warnings)
+                    val dnsPort = sanitizePort(config.dnsPort, HotspotShareConfig.DEFAULT_DNS_PORT, "DNS", warnings)
 
-                    // Bind to 0.0.0.0 because iptables REDIRECT rewrites dst IP to the hotspot interface IP
-                    cleanedInbounds.put(
-                        JSONObject().apply {
-                            put("type", "redirect")
-                            put("tag", TAG_REDIR)
-                            put("listen", "0.0.0.0")
-                            put("listen_port", redirPort)
-                        },
-                    )
-                    injectedTags.add(TAG_REDIR)
-                    listenIpUsed = "0.0.0.0"
-
-                    if (config.hijackDns) {
+                    // Only inject into libbox for ROOT_HYBRID_DIRECT; for ROOT_DIRECT_TPROXY the
+                    // standalone Root helper owns these ports so we must NOT collide on 17892/15353!
+                    if (config.mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
                         cleanedInbounds.put(
                             JSONObject().apply {
-                                put("type", "direct")
-                                put("tag", TAG_DNS)
+                                put("type", "redirect")
+                                put("tag", TAG_REDIR)
                                 put("listen", "0.0.0.0")
-                                put("listen_port", dnsPort)
+                                put("listen_port", redirPort)
                             },
                         )
-                        injectedTags.add(TAG_DNS)
+                        injectedTags.add(TAG_REDIR)
+                        listenIpUsed = "0.0.0.0"
+
+                        if (config.hijackDns) {
+                            cleanedInbounds.put(
+                                JSONObject().apply {
+                                    put("type", "direct")
+                                    put("tag", TAG_DNS)
+                                    put("listen", "0.0.0.0")
+                                    put("listen_port", dnsPort)
+                                },
+                            )
+                            injectedTags.add(TAG_DNS)
+                            prependedRules.add(
+                                JSONObject().apply {
+                                    put("inbound", JSONArray().put(TAG_DNS))
+                                    put("action", "hijack-dns")
+                                },
+                            )
+                        }
+
                         prependedRules.add(
                             JSONObject().apply {
-                                put("inbound", JSONArray().put(TAG_DNS))
-                                put("action", "hijack-dns")
+                                put("inbound", JSONArray().put(TAG_REDIR))
+                                put("action", "sniff")
                             },
                         )
                     }
-
-                    // Sniff TCP on redirect inbound so domain routing works even without Fake-IP
-                    prependedRules.add(
-                        JSONObject().apply {
-                            put("inbound", JSONArray().put(TAG_REDIR))
-                            put("action", "sniff")
-                        },
-                    )
                 }
 
                 HotspotShareMode.LAN_PROXY -> {
-                    val port = if (HotspotInterfaceMatcher.isValidPort(config.lanProxyPort)) {
-                        config.lanProxyPort
-                    } else {
-                        warnings.add("Invalid LAN proxy port ${config.lanProxyPort}, using ${HotspotShareConfig.DEFAULT_LAN_PROXY_PORT}.")
-                        HotspotShareConfig.DEFAULT_LAN_PROXY_PORT
-                    }
-
+                    val port = sanitizePort(config.lanProxyPort, HotspotShareConfig.DEFAULT_LAN_PROXY_PORT, "LAN proxy", warnings)
                     val validIp = hotspotIp?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIpv4(it) }
                     val listenAddr = validIp ?: "0.0.0.0"
                     if (validIp == null) {
@@ -710,20 +1061,193 @@ object HotspotConfigPreprocessor {
             finalRoute.put("rules", mergedRules)
         }
 
-        val serialized = root.toString(2).replace("\\/", "/")
         return InjectionResult(
-            kernelJSON = serialized,
+            kernelJSON = root.toString(2).replace("\\/", "/"),
             injectedInboundTags = injectedTags,
             warnings = warnings,
             listenIpUsed = listenIpUsed,
         )
     }
 
+    /**
+     * Generates the isolated configuration for the standalone Root sing-box ELF helper
+     * (libsingbox_root.so) used in Tier 1 ROOT_DIRECT_TPROXY.
+     *
+     * Guarantees:
+     * - Strips all `tun` inbounds and prior `__hotspot_*` inbounds/rules.
+     * - Never touches `outbounds` order.
+     * - Uses `route.default_mark = "0x2026"` (strictly disjoint from TPROXY mark 0x1000).
+     * - Enables `route.override_android_vpn = true` + `auto_detect_interface = true`
+     *   (+ `default_interface` when a physical upstream interface is supplied).
+     * - Rewrites `experimental.cache_file.path` to an isolated DB (`hotspot_cache.db`) so
+     *   two sing-box processes never collide on the same bbolt lock.
+     * - Exposes `experimental.clash_api` strictly on `127.0.0.1:<apiPort>` with `secret`.
+     */
+    fun prepareConfigForRootHelper(
+        rawJSON: String,
+        config: HotspotShareConfig,
+        upstreamInterface: String? = null,
+        cacheDbPath: String = "hotspot_cache.db",
+        apiPort: Int = config.helperApiPort,
+        apiSecret: String = "",
+    ): InjectionResult {
+        val root = runCatching { JSONObject(rawJSON) }.getOrNull()
+            ?: return InjectionResult(rawJSON, emptyList(), listOf("Failed to parse JSON config."))
+
+        val warnings = ArrayList<String>()
+        val injectedTags = ArrayList<String>()
+        val redirPort = sanitizePort(config.redirPort, HotspotShareConfig.DEFAULT_REDIR_PORT, "redir", warnings)
+        val tproxyPort = sanitizePort(config.tproxyPort, HotspotShareConfig.DEFAULT_TPROXY_PORT, "tproxy", warnings)
+        val dnsPort = sanitizePort(config.dnsPort, HotspotShareConfig.DEFAULT_DNS_PORT, "DNS", warnings)
+        val safeApiPort = sanitizePort(apiPort, HotspotShareConfig.DEFAULT_HELPER_API_PORT, "helper API", warnings)
+
+        // Strip all tun inbounds and previously injected hotspot inbounds
+        val newInbounds = JSONArray()
+        val existingInbounds = root.optJSONArray("inbounds")
+        if (existingInbounds != null) {
+            for (i in 0 until existingInbounds.length()) {
+                val obj = existingInbounds.optJSONObject(i) ?: continue
+                val type = obj.optString("type", "").lowercase()
+                val tag = obj.optString("tag", "")
+                // Drop tun and any local listener inbounds that would collide with BoxVpnService
+                if (type == "tun" || type == "socks" || type == "http" || type == "mixed" || tag in ALL_HOTSPOT_TAGS) {
+                    continue
+                }
+                newInbounds.put(obj)
+            }
+        }
+
+        val sniffTags = ArrayList<String>()
+        val prependedRules = ArrayList<JSONObject>()
+
+        val tproxyNetworks = JSONArray().apply {
+            if (config.tproxyTcpEnabled) put("tcp")
+            put("udp")
+        }
+        newInbounds.put(
+            JSONObject().apply {
+                put("type", "tproxy")
+                put("tag", TAG_TPROXY)
+                put("listen", "0.0.0.0")
+                put("listen_port", tproxyPort)
+                put("network", tproxyNetworks)
+                put("udp_timeout", "5m")
+            },
+        )
+        injectedTags.add(TAG_TPROXY)
+        sniffTags.add(TAG_TPROXY)
+
+        if (!config.tproxyTcpEnabled) {
+            newInbounds.put(
+                JSONObject().apply {
+                    put("type", "redirect")
+                    put("tag", TAG_REDIR)
+                    put("listen", "0.0.0.0")
+                    put("listen_port", redirPort)
+                },
+            )
+            injectedTags.add(TAG_REDIR)
+            sniffTags.add(TAG_REDIR)
+        }
+
+        if (config.hijackDns) {
+            newInbounds.put(
+                JSONObject().apply {
+                    put("type", "direct")
+                    put("tag", TAG_DNS)
+                    put("listen", "0.0.0.0")
+                    put("listen_port", dnsPort)
+                },
+            )
+            injectedTags.add(TAG_DNS)
+            prependedRules.add(
+                JSONObject().apply {
+                    put("inbound", JSONArray().put(TAG_DNS))
+                    put("action", "hijack-dns")
+                },
+            )
+        }
+
+        prependedRules.add(
+            JSONObject().apply {
+                val arr = JSONArray()
+                for (t in sniffTags) arr.put(t)
+                put("inbound", arr)
+                put("action", "sniff")
+            },
+        )
+
+        root.put("inbounds", newInbounds)
+
+        // Route options: anti-loop bypass mark + physical upstream interface binding
+        val routeObj = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
+        val cleanedRules = JSONArray()
+        val existingRules = routeObj.optJSONArray("rules")
+        if (existingRules != null) {
+            for (i in 0 until existingRules.length()) {
+                val rule = existingRules.optJSONObject(i)
+                if (rule == null) {
+                    cleanedRules.put(existingRules.opt(i))
+                    continue
+                }
+                if (isInjectedHotspotRule(rule)) continue
+                cleanedRules.put(rule)
+            }
+        }
+        val mergedRules = JSONArray()
+        for (r in prependedRules) mergedRules.put(r)
+        for (i in 0 until cleanedRules.length()) mergedRules.put(cleanedRules.opt(i))
+        routeObj.put("rules", mergedRules)
+
+        routeObj.put("default_mark", HotspotFirewallBuilder.MARK_BYPASS_HEX)
+        routeObj.put("override_android_vpn", true)
+        routeObj.put("auto_detect_interface", true)
+        val validUpstream = upstreamInterface?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) }
+        if (validUpstream != null) {
+            routeObj.put("default_interface", validUpstream)
+        } else {
+            routeObj.remove("default_interface")
+        }
+
+        // Experimental: isolate bbolt cache.db + bind clash_api strictly to loopback
+        val expObj = root.optJSONObject("experimental") ?: JSONObject().also { root.put("experimental", it) }
+        val cacheFile = expObj.optJSONObject("cache_file")
+        if (cacheFile != null) {
+            cacheFile.put("path", cacheDbPath)
+        }
+        expObj.put(
+            "clash_api",
+            JSONObject().apply {
+                put("external_controller", "127.0.0.1:$safeApiPort")
+                if (apiSecret.isNotEmpty()) {
+                    put("secret", apiSecret)
+                }
+            },
+        )
+
+        // Note: `outbounds` array order is intentionally left untouched.
+        return InjectionResult(
+            kernelJSON = root.toString(2).replace("\\/", "/"),
+            injectedInboundTags = injectedTags,
+            warnings = warnings,
+            listenIpUsed = "0.0.0.0",
+        )
+    }
+
+    private fun sanitizePort(port: Int, fallback: Int, label: String, warnings: MutableList<String>): Int =
+        if (HotspotInterfaceMatcher.isValidPort(port)) {
+            port
+        } else {
+            warnings.add("Invalid $label port $port, using $fallback.")
+            fallback
+        }
+
     private fun isInjectedHotspotRule(rule: JSONObject): Boolean {
         val inboundArr = rule.optJSONArray("inbound") ?: return false
-        if (inboundArr.length() != 1) return false
-        val tag = inboundArr.optString(0, "")
-        if (tag !in ALL_HOTSPOT_TAGS) return false
+        if (inboundArr.length() == 0) return false
+        for (i in 0 until inboundArr.length()) {
+            if (inboundArr.optString(i, "") !in ALL_HOTSPOT_TAGS) return false
+        }
         val action = rule.optString("action", "")
         return action == "hijack-dns" || action == "sniff"
     }

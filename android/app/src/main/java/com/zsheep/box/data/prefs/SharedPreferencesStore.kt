@@ -154,7 +154,7 @@ class SharedPreferencesStore private constructor(context: Context) {
     }
 
     fun getHotspotShareMode(): HotspotShareMode =
-        HotspotShareMode.fromValue(prefs.getInt(KEY_HS_MODE, HotspotShareMode.ROOT_HYBRID_DIRECT.value))
+        HotspotShareMode.fromValue(prefs.getInt(KEY_HS_MODE, HotspotShareMode.ROOT_DIRECT_TPROXY.value))
     fun setHotspotShareMode(mode: HotspotShareMode) {
         prefs.edit().putInt(KEY_HS_MODE, mode.value).apply()
     }
@@ -168,6 +168,23 @@ class SharedPreferencesStore private constructor(context: Context) {
         prefs.getInt(KEY_HS_REDIR_PORT, HotspotShareConfig.DEFAULT_REDIR_PORT).coerceIn(1, 65535)
     fun setHotspotRedirPort(port: Int) {
         prefs.edit().putInt(KEY_HS_REDIR_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun getHotspotTproxyPort(): Int =
+        prefs.getInt(KEY_HS_TPROXY_PORT, HotspotShareConfig.DEFAULT_TPROXY_PORT).coerceIn(1, 65535)
+    fun setHotspotTproxyPort(port: Int) {
+        prefs.edit().putInt(KEY_HS_TPROXY_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun getHotspotHelperApiPort(): Int =
+        prefs.getInt(KEY_HS_HELPER_API_PORT, HotspotShareConfig.DEFAULT_HELPER_API_PORT).coerceIn(1, 65535)
+    fun setHotspotHelperApiPort(port: Int) {
+        prefs.edit().putInt(KEY_HS_HELPER_API_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun isHotspotTproxyTcpEnabled(): Boolean = prefs.getBoolean(KEY_HS_TPROXY_TCP, false)
+    fun setHotspotTproxyTcpEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_TPROXY_TCP, enabled).apply()
     }
 
     fun getHotspotDnsPort(): Int =
@@ -227,8 +244,11 @@ class SharedPreferencesStore private constructor(context: Context) {
         mode = getHotspotShareMode(),
         manualInterface = getHotspotManualInterface(),
         redirPort = getHotspotRedirPort(),
+        tproxyPort = getHotspotTproxyPort(),
         dnsPort = getHotspotDnsPort(),
         lanProxyPort = getHotspotLanProxyPort(),
+        helperApiPort = getHotspotHelperApiPort(),
+        tproxyTcpEnabled = isHotspotTproxyTcpEnabled(),
         lanProxyUsername = getHotspotLanProxyUsername(),
         lanProxyPassword = getHotspotLanProxyPassword(),
         hijackDns = isHotspotHijackDns(),
@@ -245,8 +265,11 @@ class SharedPreferencesStore private constructor(context: Context) {
             .putInt(KEY_HS_MODE, config.mode.value)
             .putString(KEY_HS_MANUAL_IFACE, config.manualInterface.trim())
             .putInt(KEY_HS_REDIR_PORT, config.redirPort.coerceIn(1, 65535))
+            .putInt(KEY_HS_TPROXY_PORT, config.tproxyPort.coerceIn(1, 65535))
             .putInt(KEY_HS_DNS_PORT, config.dnsPort.coerceIn(1, 65535))
             .putInt(KEY_HS_LAN_PORT, config.lanProxyPort.coerceIn(1, 65535))
+            .putInt(KEY_HS_HELPER_API_PORT, config.helperApiPort.coerceIn(1, 65535))
+            .putBoolean(KEY_HS_TPROXY_TCP, config.tproxyTcpEnabled)
             .putString(KEY_HS_LAN_USER, config.lanProxyUsername)
             .putString(KEY_HS_LAN_PASS, config.lanProxyPassword)
             .putBoolean(KEY_HS_HIJACK_DNS, config.hijackDns)
@@ -264,8 +287,11 @@ class SharedPreferencesStore private constructor(context: Context) {
             .remove(KEY_HS_MODE)
             .remove(KEY_HS_MANUAL_IFACE)
             .remove(KEY_HS_REDIR_PORT)
+            .remove(KEY_HS_TPROXY_PORT)
             .remove(KEY_HS_DNS_PORT)
             .remove(KEY_HS_LAN_PORT)
+            .remove(KEY_HS_HELPER_API_PORT)
+            .remove(KEY_HS_TPROXY_TCP)
             .remove(KEY_HS_LAN_USER)
             .remove(KEY_HS_LAN_PASS)
             .remove(KEY_HS_HIJACK_DNS)
@@ -321,8 +347,11 @@ class SharedPreferencesStore private constructor(context: Context) {
         private const val KEY_HS_MODE = "hotspot_share_mode"
         private const val KEY_HS_MANUAL_IFACE = "hotspot_share_manual_iface"
         private const val KEY_HS_REDIR_PORT = "hotspot_share_redir_port"
+        private const val KEY_HS_TPROXY_PORT = "hotspot_share_tproxy_port"
         private const val KEY_HS_DNS_PORT = "hotspot_share_dns_port"
         private const val KEY_HS_LAN_PORT = "hotspot_share_lan_port"
+        private const val KEY_HS_HELPER_API_PORT = "hotspot_share_helper_api_port"
+        private const val KEY_HS_TPROXY_TCP = "hotspot_share_tproxy_tcp"
         private const val KEY_HS_LAN_USER = "hotspot_share_lan_user"
         private const val KEY_HS_LAN_PASS = "hotspot_share_lan_pass"
         private const val KEY_HS_HIJACK_DNS = "hotspot_share_hijack_dns"

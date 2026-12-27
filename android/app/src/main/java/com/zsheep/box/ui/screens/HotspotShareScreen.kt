@@ -26,6 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
@@ -74,6 +77,7 @@ import com.zsheep.box.hotspot.HotspotBandHint
 import com.zsheep.box.hotspot.HotspotInterfaceMatcher
 import com.zsheep.box.hotspot.HotspotShareConfig
 import com.zsheep.box.hotspot.HotspotShareMode
+import com.zsheep.box.hotspot.TProxyAdmissionReport
 import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.ui.components.BadgePill
@@ -102,34 +106,41 @@ fun HotspotShareScreen(
     val vpnStatus by VpnController.status.collectAsState()
     val runtimeState by VpnController.hotspotState.collectAsState()
 
-    var enabled by remember { mutableStateOf(prefs.isHotspotShareEnabled()) }
-    var mode by remember {
+    var enabled: Boolean by remember { mutableStateOf(prefs.isHotspotShareEnabled()) }
+    var mode: HotspotShareMode by remember {
         mutableStateOf(
-            prefs.getHotspotShareMode().let { if (it == HotspotShareMode.OFF) HotspotShareMode.ROOT_HYBRID_DIRECT else it },
+            prefs.getHotspotShareMode().let { if (it == HotspotShareMode.OFF) HotspotShareMode.ROOT_DIRECT_TPROXY else it },
         )
     }
-    var manualInterface by remember { mutableStateOf(prefs.getHotspotManualInterface()) }
-    var redirPortText by remember { mutableStateOf(prefs.getHotspotRedirPort().toString()) }
-    var dnsPortText by remember { mutableStateOf(prefs.getHotspotDnsPort().toString()) }
-    var lanPortText by remember { mutableStateOf(prefs.getHotspotLanProxyPort().toString()) }
-    var lanUsername by remember { mutableStateOf(prefs.getHotspotLanProxyUsername()) }
-    var lanPassword by remember { mutableStateOf(prefs.getHotspotLanProxyPassword()) }
-    var hijackDns by remember { mutableStateOf(prefs.isHotspotHijackDns()) }
-    var blockIpv6 by remember { mutableStateOf(prefs.isHotspotBlockIpv6()) }
-    var disableOffload by remember { mutableStateOf(prefs.isHotspotDisableTetherOffload()) }
-    var enableSysctl by remember { mutableStateOf(prefs.isHotspotSysctlTuning()) }
-    var keepAwake by remember { mutableStateOf(prefs.isHotspotKeepAwake()) }
-    var sysCompatZeroRoute by remember { mutableStateOf(prefs.isHotspotSystemCompatZeroRoute()) }
-    var ignoreMemoryLimit by remember { mutableStateOf(prefs.isIgnoreMemoryLimit()) }
+    var manualInterface: String by remember { mutableStateOf(prefs.getHotspotManualInterface()) }
+    var redirPortText: String by remember { mutableStateOf(prefs.getHotspotRedirPort().toString()) }
+    var tproxyPortText: String by remember { mutableStateOf(prefs.getHotspotTproxyPort().toString()) }
+    var dnsPortText: String by remember { mutableStateOf(prefs.getHotspotDnsPort().toString()) }
+    var helperApiPortText: String by remember { mutableStateOf(prefs.getHotspotHelperApiPort().toString()) }
+    var tproxyTcpEnabled: Boolean by remember { mutableStateOf(prefs.isHotspotTproxyTcpEnabled()) }
+    var lanPortText: String by remember { mutableStateOf(prefs.getHotspotLanProxyPort().toString()) }
+    var lanUsername: String by remember { mutableStateOf(prefs.getHotspotLanProxyUsername()) }
+    var lanPassword: String by remember { mutableStateOf(prefs.getHotspotLanProxyPassword()) }
+    var hijackDns: Boolean by remember { mutableStateOf(prefs.isHotspotHijackDns()) }
+    var blockIpv6: Boolean by remember { mutableStateOf(prefs.isHotspotBlockIpv6()) }
+    var disableOffload: Boolean by remember { mutableStateOf(prefs.isHotspotDisableTetherOffload()) }
+    var enableSysctl: Boolean by remember { mutableStateOf(prefs.isHotspotSysctlTuning()) }
+    var keepAwake: Boolean by remember { mutableStateOf(prefs.isHotspotKeepAwake()) }
+    var sysCompatZeroRoute: Boolean by remember { mutableStateOf(prefs.isHotspotSystemCompatZeroRoute()) }
+    var ignoreMemoryLimit: Boolean by remember { mutableStateOf(prefs.isIgnoreMemoryLimit()) }
 
-    var isWorking by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isWorking: Boolean by remember { mutableStateOf(false) }
+    var statusMessage: String? by remember { mutableStateOf<String?>(null) }
 
     fun buildConfig(): HotspotShareConfig {
         val redirPort = redirPortText.toIntOrNull()?.takeIf { HotspotInterfaceMatcher.isValidPort(it) }
             ?: HotspotShareConfig.DEFAULT_REDIR_PORT
+        val tproxyPort = tproxyPortText.toIntOrNull()?.takeIf { HotspotInterfaceMatcher.isValidPort(it) }
+            ?: HotspotShareConfig.DEFAULT_TPROXY_PORT
         val dnsPort = dnsPortText.toIntOrNull()?.takeIf { HotspotInterfaceMatcher.isValidPort(it) }
             ?: HotspotShareConfig.DEFAULT_DNS_PORT
+        val helperApiPort = helperApiPortText.toIntOrNull()?.takeIf { HotspotInterfaceMatcher.isValidPort(it) }
+            ?: HotspotShareConfig.DEFAULT_HELPER_API_PORT
         val lanPort = lanPortText.toIntOrNull()?.takeIf { HotspotInterfaceMatcher.isValidPort(it) }
             ?: HotspotShareConfig.DEFAULT_LAN_PROXY_PORT
         return HotspotShareConfig(
@@ -137,8 +148,11 @@ fun HotspotShareScreen(
             mode = if (enabled) mode else HotspotShareMode.OFF,
             manualInterface = manualInterface.trim(),
             redirPort = redirPort,
+            tproxyPort = tproxyPort,
             dnsPort = dnsPort,
             lanProxyPort = lanPort,
+            helperApiPort = helperApiPort,
+            tproxyTcpEnabled = tproxyTcpEnabled,
             lanProxyUsername = lanUsername.trim(),
             lanProxyPassword = lanPassword,
             hijackDns = hijackDns,
@@ -255,13 +269,13 @@ fun HotspotShareScreen(
                             )
                             CapabilityChip(
                                 modifier = Modifier.weight(1f),
-                                label = "xt_REDIRECT",
-                                value = when (runtimeState.hasXtRedirect) {
-                                    true -> l10n("Yes", "支持")
-                                    false -> l10n("No", "不支持")
-                                    null -> "--"
+                                label = "TPROXY",
+                                value = when {
+                                    runtimeState.hasXtTProxy == true && runtimeState.hasPolicyRouting == true -> l10n("Ready", "就绪")
+                                    runtimeState.hasXtTProxy == false || runtimeState.hasPolicyRouting == false -> l10n("No", "缺失")
+                                    else -> "--"
                                 },
-                                ok = runtimeState.hasXtRedirect == true,
+                                ok = runtimeState.hasXtTProxy == true && runtimeState.hasPolicyRouting == true,
                             )
                             CapabilityChip(
                                 modifier = Modifier.weight(1f),
@@ -282,8 +296,22 @@ fun HotspotShareScreen(
                                 },
                             )
                             StatusKvRow(
+                                label = l10n("Upstream Interface", "物理上游网卡"),
+                                value = runtimeState.upstreamInterface.ifEmpty { "--" },
+                            )
+                            StatusKvRow(
                                 label = l10n("VPN Tunnel", "VPN 隧道网卡"),
                                 value = runtimeState.vpnTunInterface.ifEmpty { "--" },
+                            )
+                            StatusKvRow(
+                                label = l10n("Root Helper", "Root 核心进程"),
+                                value = when {
+                                    runtimeState.helperRunning && runtimeState.helperPid != null ->
+                                        "PID ${runtimeState.helperPid} · :${runtimeState.helperApiPort}"
+                                    runtimeState.helperBinaryAvailable == true -> l10n("Standby", "就绪待启动")
+                                    runtimeState.helperBinaryAvailable == false -> l10n("Missing", "缺失")
+                                    else -> "--"
+                                },
                             )
                             StatusKvRow(
                                 label = l10n("Band / Link", "频段 / 链路"),
@@ -313,8 +341,49 @@ fun HotspotShareScreen(
                             )
                         }
 
-                        runtimeState.fallbackReason?.let { reason ->
-                            WarningBanner(text = reason, color = colors.orange)
+                        if (runtimeState.fallbackChain.isNotEmpty() || runtimeState.fallbackReason != null) {
+                            val bannerText = buildString {
+                                if (runtimeState.fallbackChain.isNotEmpty()) {
+                                    append(l10n("Fallback: ", "降级链路："))
+                                    append(runtimeState.fallbackChain.joinToString(" → "))
+                                    if (!runtimeState.fallbackReason.isNullOrBlank()) append("
+")
+                                }
+                                runtimeState.fallbackReason?.let { append(it) }
+                            }
+                            WarningBanner(text = bannerText, color = colors.orange)
+                        }
+
+                        if (runtimeState.rootAvailable == false) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        enabled = true
+                                        mode = HotspotShareMode.LAN_PROXY
+                                        persistConfig()
+                                        statusMessage = l10n("Switched to LAN Proxy mode.", "已切换至局域网代理模式。")
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(l10n("Use LAN Proxy", "切到局域网代理"), fontSize = 12.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        enabled = true
+                                        mode = HotspotShareMode.SYSTEM_COMPAT
+                                        persistConfig()
+                                        statusMessage = l10n("Switched to System Compat mode.", "已切换至系统兼容模式。")
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(l10n("Use System Compat", "切到系统兼容"), fontSize = 12.sp, maxLines = 1)
+                                }
+                            }
                         }
                         runtimeState.lastError?.let { err ->
                             WarningBanner(text = err, color = colors.red)
@@ -368,6 +437,82 @@ fun HotspotShareScreen(
                 }
             }
 
+            // 4-Group Tier 1 Admission Checklist Card
+            runtimeState.admission?.let { adm: TProxyAdmissionReport ->
+                item {
+                    SectionHeader(l10n("Tier 1 TPROXY Admission Probe", "档位 1 TPROXY 准入探针"))
+                    GroupedCard(contentPadding = PaddingValues(14.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AdmissionGroupTitle(l10n("① Root & Standalone Core", "① Root 与独立核心"))
+                            AdmissionCheckItem("su (uid=0)", adm.hasRootUid0)
+                            AdmissionCheckItem(
+                                label = if (adm.helperBinaryDetail.isNotBlank()) {
+                                    "libsingbox_root.so (${adm.helperBinaryDetail})"
+                                } else {
+                                    "libsingbox_root.so"
+                                },
+                                ok = adm.hasHelperBinary,
+                            )
+                            CardDivider(startIndent = 0.dp)
+
+                            AdmissionGroupTitle(l10n("② Firewall & Policy Routing", "② 防火墙与策略路由"))
+                            AdmissionCheckItem(
+                                label = "iptables nat (${adm.iptablesBinary.ifEmpty { "missing" }})",
+                                ok = adm.iptablesBinary.isNotEmpty() && adm.hasNatTable,
+                            )
+                            AdmissionCheckItem("iptables mangle", adm.hasMangleTable)
+                            AdmissionCheckItem("xt_REDIRECT", adm.hasXtRedirect)
+                            AdmissionCheckItem("xt_TPROXY", adm.hasXtTProxy)
+                            AdmissionCheckItem("xt_mark", adm.hasXtMark)
+                            AdmissionCheckItem("ip rule / local route (table 2025)", adm.hasPolicyRouting)
+                            CardDivider(startIndent = 0.dp)
+
+                            AdmissionGroupTitle(l10n("③ Kernel & Platform", "③ 内核与平台"))
+                            AdmissionCheckItem("net.ipv4.ip_forward=1", adm.canIpForward)
+                            AdmissionCheckItem("rp_filter=0", adm.canDisableRpFilter)
+                            AdmissionCheckItem(
+                                label = "tether_offload_disabled (${adm.tetherOffloadStatus})",
+                                ok = adm.tetherOffloadStatus == "1",
+                                warning = adm.tetherOffloadStatus != "1",
+                            )
+                            CardDivider(startIndent = 0.dp)
+
+                            AdmissionGroupTitle(l10n("④ Network Topology", "④ 网络拓扑"))
+                            AdmissionCheckItem(
+                                label = if (runtimeState.activeInterface.isNotEmpty()) {
+                                    "${l10n("Hotspot", "热点网卡")}: ${runtimeState.activeInterface}" +
+                                        (runtimeState.activeInterfaceIp.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
+                                } else {
+                                    l10n("Hotspot interface not active", "未检测到活跃热点网卡")
+                                },
+                                ok = runtimeState.activeInterface.isNotEmpty(),
+                            )
+                            AdmissionCheckItem(
+                                label = if (runtimeState.upstreamInterface.isNotEmpty()) {
+                                    "${l10n("Upstream", "物理上游")}: ${runtimeState.upstreamInterface}"
+                                } else {
+                                    l10n("Physical upstream interface", "物理上游网卡")
+                                },
+                                ok = runtimeState.upstreamInterface.isNotEmpty(),
+                                warning = runtimeState.upstreamInterface.isEmpty(),
+                            )
+                            CardDivider(startIndent = 0.dp)
+
+                            AdmissionGroupTitle(l10n("★ Bonus (Non-blocking)", "★ 附加项（非阻断）"))
+                            AdmissionCheckItem(
+                                label = if (adm.ip6tablesBinary.isNotEmpty()) {
+                                    "ip6tables (${adm.ip6tablesBinary})"
+                                } else {
+                                    "ip6tables"
+                                },
+                                ok = adm.hasIp6Tables,
+                                warning = !adm.hasIp6Tables,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Master Switch & Mode Selector
             item {
                 SectionHeader(l10n("Sharing Mode", "共享模式"))
@@ -388,7 +533,20 @@ fun HotspotShareScreen(
                     )
                     CardDivider()
                     SettingCheckRow(
-                        title = l10n("Root Direct TCP + TUN UDP (Recommended)", "Root 混合直连（推荐）"),
+                        title = l10n("Root Direct TPROXY (Tier 1, Recommended)", "Root 极速 TPROXY（档位 1，推荐）"),
+                        subtitle = l10n(
+                            "Standalone root sing-box ELF: TCP REDIRECT + UDP TPROXY, zero tun* copy, disjoint dual marks (0x1000 / 0x2026).",
+                            "独立 Root sing-box 进程：TCP REDIRECT + UDP TPROXY，零 tun* 拷贝，双标记零重叠（0x1000 / 0x2026）。",
+                        ),
+                        checked = mode == HotspotShareMode.ROOT_DIRECT_TPROXY,
+                        onClick = {
+                            mode = HotspotShareMode.ROOT_DIRECT_TPROXY
+                            persistConfig()
+                        },
+                    )
+                    CardDivider()
+                    SettingCheckRow(
+                        title = l10n("Root Direct TCP + TUN UDP (Tier 1.5)", "Root 混合直连（档位 1.5）"),
                         subtitle = l10n(
                             "TCP & DNS bypass tun* via iptables REDIRECT; UDP routes via policy table 2025 to tun*.",
                             "TCP/DNS 经 iptables REDIRECT 直达内核绕过 tun*；非 53 UDP 经策略路由转发 tun*。",
@@ -605,12 +763,29 @@ fun HotspotShareScreen(
                             icon = Icons.Default.Dns,
                             iconTint = colors.accentBlue,
                             checked = hijackDns,
-                            enabled = mode == HotspotShareMode.ROOT_HYBRID_DIRECT,
+                            enabled = mode == HotspotShareMode.ROOT_DIRECT_TPROXY || mode == HotspotShareMode.ROOT_HYBRID_DIRECT,
                             onCheckedChange = {
                                 hijackDns = it
                                 persistConfig()
                             },
                         )
+                        if (mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = l10n("TCP via TPROXY (Benchmark)", "TCP 也走 TPROXY（基准对比）"),
+                                subtitle = l10n(
+                                    "By default TCP uses REDIRECT and UDP uses TPROXY. Enable to test full TPROXY for both TCP & UDP.",
+                                    "默认 TCP 走 REDIRECT、UDP 走 TPROXY；开启后 TCP 与 UDP 均走 TPROXY 便于实机压测对比。",
+                                ),
+                                icon = Icons.Default.Speed,
+                                iconTint = colors.accentBlue,
+                                checked = tproxyTcpEnabled,
+                                onCheckedChange = {
+                                    tproxyTcpEnabled = it
+                                    persistConfig()
+                                },
+                            )
+                        }
                         CardDivider()
                         SettingSwitchRow(
                             title = l10n("Block Forwarded IPv6", "阻断热点 IPv6 转发"),
@@ -674,38 +849,75 @@ fun HotspotShareScreen(
                     }
                 }
 
-                if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
+                if (mode == HotspotShareMode.ROOT_DIRECT_TPROXY || mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
                     item {
                         SectionHeader(l10n("Internal Ports", "内核重定向端口"))
                         GroupedCard(contentPadding = PaddingValues(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = redirPortText,
-                                    onValueChange = {
-                                        redirPortText = it.filter { ch -> ch.isDigit() }
-                                        persistConfig()
-                                    },
-                                    label = { Text("Redirect TCP") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedTextField(
-                                    value = dnsPortText,
-                                    onValueChange = {
-                                        dnsPortText = it.filter { ch -> ch.isDigit() }
-                                        persistConfig()
-                                    },
-                                    label = { Text("DNS Direct") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = redirPortText,
+                                        onValueChange = {
+                                            redirPortText = it.filter { ch -> ch.isDigit() }
+                                            persistConfig()
+                                        },
+                                        label = { Text("Redirect TCP (${HotspotShareConfig.DEFAULT_REDIR_PORT})") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = dnsPortText,
+                                        onValueChange = {
+                                            dnsPortText = it.filter { ch -> ch.isDigit() }
+                                            persistConfig()
+                                        },
+                                        label = { Text("DNS Direct (${HotspotShareConfig.DEFAULT_DNS_PORT})") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = tproxyPortText,
+                                            onValueChange = {
+                                                tproxyPortText = it.filter { ch -> ch.isDigit() }
+                                                persistConfig()
+                                            },
+                                            label = { Text("TPROXY (${HotspotShareConfig.DEFAULT_TPROXY_PORT})") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedTextField(
+                                            value = helperApiPortText,
+                                            onValueChange = {
+                                                helperApiPortText = it.filter { ch -> ch.isDigit() }
+                                                persistConfig()
+                                            },
+                                            label = { Text("Helper API (${HotspotShareConfig.DEFAULT_HELPER_API_PORT})") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
+                        SectionFooter(
+                            l10n(
+                                "Uses high non-colliding ports by default (17892 / 17893 / 15353 / 19090) to avoid conflicts with other tools.",
+                                "默认使用高位冷门端口（17892 / 17893 / 15353 / 19090），避免与常见代理或系统 DNS 端口冲突。",
+                            ),
+                        )
                     }
                 }
             }
@@ -855,10 +1067,59 @@ fun HotspotShareScreen(
 
 fun hotspotModeTitle(mode: HotspotShareMode): String = when (mode) {
     HotspotShareMode.OFF -> l10n("Inactive", "未开启")
+    HotspotShareMode.ROOT_DIRECT_TPROXY -> l10n("Root Direct TPROXY", "Root 极速 TPROXY")
     HotspotShareMode.ROOT_HYBRID_DIRECT -> l10n("Root Direct Hybrid", "Root 混合直连")
     HotspotShareMode.ROOT_TUN_FORWARD -> l10n("Root TUN Forward", "Root TUN 转发")
     HotspotShareMode.LAN_PROXY -> l10n("LAN Proxy", "局域网代理")
     HotspotShareMode.SYSTEM_COMPAT -> l10n("System Compat", "系统兼容")
+}
+
+@Composable
+private fun AdmissionGroupTitle(text: String) {
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = SurgeTheme.colors.secondaryText,
+        modifier = Modifier.padding(top = 2.dp, bottom = 1.dp),
+    )
+}
+
+@Composable
+private fun AdmissionCheckItem(
+    label: String,
+    ok: Boolean,
+    warning: Boolean = false,
+) {
+    val colors = SurgeTheme.colors
+    val tint = when {
+        ok -> colors.green
+        warning -> colors.orange
+        else -> colors.red
+    }
+    val icon = when {
+        ok -> Icons.Default.CheckCircle
+        warning -> Icons.Default.Info
+        else -> Icons.Default.Cancel
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            color = colors.primaryText,
+        )
+    }
 }
 
 @Composable
