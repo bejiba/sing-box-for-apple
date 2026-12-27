@@ -2,6 +2,7 @@ package com.zsheep.box.hotspot
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 enum class HotspotShareMode(val value: Int) {
     OFF(0),
@@ -1097,6 +1098,19 @@ object HotspotConfigPreprocessor {
 
         root.put("inbounds", cleanedInbounds)
 
+        normalizeAndExpandInboundInRules(
+            rules = cleanedRules,
+            targetInboundTags = injectedTags,
+            skipBareHijackDns = true,
+        )
+        root.optJSONObject("dns")?.optJSONArray("rules")?.let { dnsRules ->
+            normalizeAndExpandInboundInRules(
+                rules = dnsRules,
+                targetInboundTags = injectedTags,
+                skipBareHijackDns = false,
+            )
+        }
+
         if (routeObj != null || prependedRules.isNotEmpty()) {
             val finalRoute = routeObj ?: JSONObject().also { root.put("route", it) }
             val mergedRules = JSONArray()
@@ -1136,6 +1150,10 @@ object HotspotConfigPreprocessor {
         cacheDbPath: String = "hotspot_cache.db",
         apiPort: Int = config.helperApiPort,
         apiSecret: String = "",
+        workingDirPath: String? = null,
+        localDnsFallback: String? = null,
+        initialClashMode: String? = null,
+        selectedOutbounds: Map<String, String> = emptyMap(),
     ): InjectionResult {
         val root = runCatching { JSONObject(rawJSON) }.getOrNull()
             ?: return InjectionResult(rawJSON, emptyList(), listOf("Failed to parse JSON config."))
@@ -1228,10 +1246,18 @@ object HotspotConfigPreprocessor {
                 cleanedRules.put(rule)
             }
         }
+        normalizeAndExpandInboundInRules(
+            rules = cleanedRules,
+            targetInboundTags = injectedTags,
+            skipBareHijackDns = true,
+        )
+
         val mergedRules = JSONArray()
         for (r in prependedRules) mergedRules.put(r)
         for (i in 0 until cleanedRules.length()) mergedRules.put(cleanedRules.opt(i))
         routeObj.put("rules", mergedRules)
+
+        resolveRelativeResourcePaths(routeObj, workingDirPath)
 
         routeObj.put("default_mark", HotspotFirewallBuilder.MARK_BYPASS_HEX)
         routeObj.put("override_android_vpn", true)
@@ -1248,6 +1274,56 @@ object HotspotConfigPreprocessor {
             routeObj.remove("default_interface")
         }
 
+        // DNS: keep reverse_mapping enabled for domain matching on non-SNI connections,
+        // replace Android-broken "local" resolver (requires /etc/resolv.conf in standalone ELF),
+        // and expand "inbound" filters in dns.rules to include hotspot inbounds.
+        root.optJSONObject("dns")?.let { dnsObj ->
+            if (!dnsObj.has("reverse_mapping")) {
+                dnsObj.put("reverse_mapping", true)
+            }
+            val fallbackDns = localDnsFallback?.trim()?.takeIf { it.isNotEmpty() }
+            if (fallbackDns != null) {
+                val servers = dnsObj.optJSONArray("servers")
+                if (servers != null) {
+                    for (i in 0 until servers.length()) {
+                        val srv = servers.optJSONObject(i) ?: continue
+                        if (srv.optString("address", "").trim().equals("local", ignoreCase = true)) {
+                            srv.put("address", fallbackDns)
+                        }
+                    }
+                }
+            }
+            normalizeAndExpandInboundInRules(
+                rules = dnsObj.optJSONArray("rules"),
+                targetInboundTags = injectedTags,
+                skipBareHijackDns = false,
+            )
+        }
+
+        // Apply active selector defaults without altering `outbounds` array order.
+        if (selectedOutbounds.isNotEmpty()) {
+            val outboundsArr = root.optJSONArray("outbounds")
+            if (outboundsArr != null) {
+                for (i in 0 until outboundsArr.length()) {
+                    val ob = outboundsArr.optJSONObject(i) ?: continue
+                    if (!ob.optString("type", "").equals("selector", ignoreCase = true)) continue
+                    val groupTag = ob.optString("tag", "")
+                    val wanted = selectedOutbounds[groupTag]?.takeIf { it.isNotEmpty() } ?: continue
+                    val choices = ob.optJSONArray("outbounds") ?: continue
+                    var hasChoice = false
+                    for (j in 0 until choices.length()) {
+                        if (choices.optString(j, "") == wanted) {
+                            hasChoice = true
+                            break
+                        }
+                    }
+                    if (hasChoice) {
+                        ob.put("default", wanted)
+                    }
+                }
+            }
+        }
+
         // Ensure standalone helper writes startup/runtime errors to stderr (captured in hotspot_root.log)
         root.optJSONObject("log")?.let { logObj ->
             logObj.remove("output")
@@ -1257,28 +1333,118 @@ object HotspotConfigPreprocessor {
         }
 
         // Experimental: isolate bbolt cache.db + bind clash_api strictly to loopback
+        // while preserving profile clash_api settings (e.g. default_mode, mode_list).
         val expObj = root.optJSONObject("experimental") ?: JSONObject().also { root.put("experimental", it) }
         val cacheFile = expObj.optJSONObject("cache_file")
         if (cacheFile != null) {
             cacheFile.put("path", cacheDbPath)
         }
-        expObj.put(
-            "clash_api",
-            JSONObject().apply {
-                put("external_controller", "127.0.0.1:$safeApiPort")
-                if (apiSecret.isNotEmpty()) {
-                    put("secret", apiSecret)
-                }
-            },
-        )
+        val clashApi = expObj.optJSONObject("clash_api") ?: JSONObject().also { expObj.put("clash_api", it) }
+        clashApi.remove("cache_file")
+        clashApi.remove("cache_id")
+        clashApi.remove("store_mode")
+        clashApi.remove("store_selected")
+        clashApi.remove("store_fakeip")
+        clashApi.put("external_controller", "127.0.0.1:$safeApiPort")
+        if (apiSecret.isNotEmpty()) {
+            clashApi.put("secret", apiSecret)
+        } else {
+            clashApi.remove("secret")
+        }
+        val modeOverride = initialClashMode?.trim()?.takeIf { it.isNotEmpty() }
+        if (modeOverride != null) {
+            clashApi.put("default_mode", modeOverride)
+        }
 
-        // Note: `outbounds` array order is intentionally left untouched.
         return InjectionResult(
             kernelJSON = root.toString(2).replace("\\/", "/"),
             injectedInboundTags = injectedTags,
             warnings = warnings,
             listenIpUsed = "0.0.0.0",
         )
+    }
+
+    private fun normalizeAndExpandInboundInRules(
+        rules: JSONArray?,
+        targetInboundTags: List<String>,
+        skipBareHijackDns: Boolean,
+    ) {
+        if (rules == null) return
+        for (i in 0 until rules.length()) {
+            val rule = rules.optJSONObject(i) ?: continue
+            if (rule.has("rules")) {
+                normalizeAndExpandInboundInRules(
+                    rules = rule.optJSONArray("rules"),
+                    targetInboundTags = targetInboundTags,
+                    skipBareHijackDns = skipBareHijackDns,
+                )
+            }
+            val shouldExpand = targetInboundTags.isNotEmpty() && !(skipBareHijackDns && isBareHijackDnsRule(rule))
+            when (val inboundVal = rule.opt("inbound")) {
+                is String -> {
+                    val tag = inboundVal.trim()
+                    if (tag.isNotEmpty() && tag !in ALL_HOTSPOT_TAGS && shouldExpand) {
+                        val expanded = JSONArray().apply {
+                            put(tag)
+                            for (t in targetInboundTags) {
+                                if (t != tag) put(t)
+                            }
+                        }
+                        rule.put("inbound", expanded)
+                    }
+                }
+                is JSONArray -> {
+                    val baseTags = ArrayList<String>()
+                    for (j in 0 until inboundVal.length()) {
+                        val t = inboundVal.optString(j, "").trim()
+                        if (t.isNotEmpty() && t !in ALL_HOTSPOT_TAGS && t !in baseTags) {
+                            baseTags.add(t)
+                        }
+                    }
+                    if (baseTags.isNotEmpty()) {
+                        val updated = JSONArray().apply {
+                            for (t in baseTags) put(t)
+                            if (shouldExpand) {
+                                for (t in targetInboundTags) {
+                                    if (t !in baseTags) put(t)
+                                }
+                            }
+                        }
+                        rule.put("inbound", updated)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isBareHijackDnsRule(rule: JSONObject): Boolean {
+        if (rule.optString("action", "") != "hijack-dns") return false
+        return !rule.has("protocol") && !rule.has("port") && !rule.has("port_range")
+    }
+
+    private fun resolveRelativeResourcePaths(routeObj: JSONObject, workingDirPath: String?) {
+        val baseDir = workingDirPath?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        routeObj.optJSONArray("rule_set")?.let { ruleSets ->
+            for (i in 0 until ruleSets.length()) {
+                val rs = ruleSets.optJSONObject(i) ?: continue
+                val rawPath = rs.optString("path", "").trim()
+                if (rawPath.isNotEmpty() && !rawPath.startsWith("/")) {
+                    rs.put("path", File(baseDir, rawPath).path)
+                }
+            }
+        }
+        routeObj.optJSONObject("geoip")?.let { geoip ->
+            val rawPath = geoip.optString("path", "").trim()
+            if (rawPath.isNotEmpty() && !rawPath.startsWith("/")) {
+                geoip.put("path", File(baseDir, rawPath).path)
+            }
+        }
+        routeObj.optJSONObject("geosite")?.let { geosite ->
+            val rawPath = geosite.optString("path", "").trim()
+            if (rawPath.isNotEmpty() && !rawPath.startsWith("/")) {
+                geosite.put("path", File(baseDir, rawPath).path)
+            }
+        }
     }
 
     private fun sanitizePort(port: Int, fallback: Int, label: String, warnings: MutableList<String>): Int =

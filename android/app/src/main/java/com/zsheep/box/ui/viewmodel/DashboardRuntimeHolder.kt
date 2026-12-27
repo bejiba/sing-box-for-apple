@@ -154,6 +154,7 @@ class DashboardRuntimeHolder(context: Context) {
     fun setClashMode(mode: String) {
         scope.launch {
             runCatching { Libbox.newStandaloneCommandClient()?.setClashMode(mode) }
+                .onSuccess { if (it != null) VpnController.syncHotspotClashMode(mode) }
         }
     }
 
@@ -163,6 +164,7 @@ class DashboardRuntimeHolder(context: Context) {
                 Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
             }.onSuccess {
                 groupsClient.markGroupSelected(groupTag, outboundTag)
+                VpnController.syncHotspotSelectOutbound(groupTag, outboundTag)
             }
         }
     }

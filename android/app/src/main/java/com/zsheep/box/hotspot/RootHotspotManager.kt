@@ -7,17 +7,32 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import com.zsheep.box.data.prefs.SharedPreferencesStore
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.Connections
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.StatusMessage
+import io.nekohasekai.libbox.StringIterator
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.URLEncoder
 import java.util.UUID
 
 class RootHotspotManager(context: Context) {
@@ -51,6 +66,9 @@ class RootHotspotManager(context: Context) {
     private var lastSysctlSnapshot: HotspotFirewallBuilder.SysctlSnapshot? = null
     private var lastTetherOffloadBackup: String? = null
     private var lastHelperPid: Int? = null
+    @Volatile
+    private var lastApiPort: Int = 0
+    @Volatile
     private var lastApiSecret: String = ""
     @Volatile
     private var lastHelperStartError: String? = null
@@ -58,6 +76,7 @@ class RootHotspotManager(context: Context) {
     fun cleanupScriptFile(): File = File(appContext.filesDir, "hotspot_cleanup.sh")
     private fun applyScriptFile(): File = File(appContext.filesDir, "hotspot_apply.sh")
     private fun helperDir(): File = File(appContext.filesDir, "hotspot_helper").apply { mkdirs() }
+    private fun libboxWorkingDir(): File = File(appContext.filesDir, "working").apply { mkdirs() }
     private fun helperConfigFile(): File = File(helperDir(), "hotspot_root_config.json")
     private fun helperPidFile(): File = File(appContext.filesDir, "hotspot_root.pid")
     private fun helperLogFile(): File = File(appContext.filesDir, "hotspot_root.log")
@@ -117,6 +136,31 @@ class RootHotspotManager(context: Context) {
             connectivityManager.getLinkProperties(network)?.interfaceName
         }
     }.getOrNull()
+
+    fun findUpstreamDnsServer(preferredIface: String? = null): String {
+        val candidates = ArrayList<Pair<String?, Inet4Address>>()
+        runCatching {
+            @Suppress("DEPRECATION")
+            val networks = connectivityManager.allNetworks
+            for (network in networks) {
+                val caps = connectivityManager.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val props = connectivityManager.getLinkProperties(network) ?: continue
+                val iface = props.interfaceName
+                for (addr in props.dnsServers) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isAnyLocalAddress) {
+                        candidates.add(iface to addr)
+                    }
+                }
+            }
+        }
+        val preferred = preferredIface?.takeIf { it.isNotEmpty() }
+            ?.let { target -> candidates.firstOrNull { it.first == target }?.second?.hostAddress }
+        return preferred
+            ?: candidates.firstOrNull()?.second?.hostAddress
+            ?: "223.5.5.5"
+    }
 
     fun discoverVpnTunInterface(): String? = runCatching {
         val fromCm = connectivityManager.allNetworks.firstNotNullOfOrNull { network ->
@@ -712,6 +756,8 @@ class RootHotspotManager(context: Context) {
             runCatching { pidFile.delete() }
         }
         lastHelperPid = null
+        lastApiPort = 0
+        lastApiSecret = ""
         shell.close()
     }
 
@@ -771,7 +817,8 @@ class RootHotspotManager(context: Context) {
             return null
         }
 
-        val workDir = helperDir()
+        helperDir()
+        val workDir = libboxWorkingDir()
         val cfgFile = helperConfigFile()
         val pidFile = helperPidFile()
         val logFile = helperLogFile()
@@ -779,8 +826,9 @@ class RootHotspotManager(context: Context) {
 
         rotateHelperLogIfNeeded(logFile)
 
+        val (initialClashMode, selectedOutbounds) = snapshotLibboxRoutingState()
+        val upstreamDns = findUpstreamDnsServer(upstreamInterface)
         val apiSecret = UUID.randomUUID().toString().replace("-", "")
-        lastApiSecret = apiSecret
         val prep = HotspotConfigPreprocessor.prepareConfigForRootHelper(
             rawJSON = baseKernelJSON,
             config = config,
@@ -788,6 +836,10 @@ class RootHotspotManager(context: Context) {
             cacheDbPath = cacheDb.absolutePath,
             apiPort = config.helperApiPort,
             apiSecret = apiSecret,
+            workingDirPath = workDir.absolutePath,
+            localDnsFallback = upstreamDns,
+            initialClashMode = initialClashMode,
+            selectedOutbounds = selectedOutbounds,
         )
         for (w in prep.warnings) logger("(hotspot-helper) $w")
         cfgFile.writeText(prep.kernelJSON, Charsets.UTF_8)
@@ -846,8 +898,196 @@ class RootHotspotManager(context: Context) {
             stopHelperProcessLocked()
             return null
         }
+        lastApiPort = apiPort
+        lastApiSecret = apiSecret
+        syncRuntimeStateToHelper(apiPort, apiSecret, initialClashMode, selectedOutbounds)
         logger("(hotspot) root helper started pid=$pid api=127.0.0.1:$apiPort")
         return pid
+    }
+
+    suspend fun syncClashMode(mode: String) {
+        val state = _state.value
+        val port = lastApiPort
+        if (!state.isActive || !state.helperRunning || state.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY || port <= 0) {
+            return
+        }
+        val trimmed = mode.trim()
+        if (trimmed.isEmpty()) return
+        val secret = lastApiSecret
+        withContext(Dispatchers.IO) {
+            sendClashApiRequest(
+                port = port,
+                secret = secret,
+                method = "PATCH",
+                path = "/configs",
+                jsonBody = JSONObject().put("mode", trimmed).toString(),
+            )
+        }
+    }
+
+    suspend fun syncSelectOutbound(groupTag: String, outboundTag: String) {
+        val state = _state.value
+        val port = lastApiPort
+        if (!state.isActive || !state.helperRunning || state.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY || port <= 0) {
+            return
+        }
+        if (groupTag.isBlank() || outboundTag.isBlank()) return
+        val secret = lastApiSecret
+        withContext(Dispatchers.IO) {
+            val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
+            sendClashApiRequest(
+                port = port,
+                secret = secret,
+                method = "PUT",
+                path = "/proxies/$encodedGroup",
+                jsonBody = JSONObject().put("name", outboundTag).toString(),
+            )
+        }
+    }
+
+    private suspend fun syncRuntimeStateToHelper(
+        port: Int,
+        secret: String,
+        clashMode: String?,
+        selections: Map<String, String>,
+    ) = withContext(Dispatchers.IO) {
+        if (!clashMode.isNullOrBlank()) {
+            sendClashApiRequest(
+                port = port,
+                secret = secret,
+                method = "PATCH",
+                path = "/configs",
+                jsonBody = JSONObject().put("mode", clashMode).toString(),
+            )
+        }
+        for ((groupTag, outboundTag) in selections) {
+            if (groupTag.isBlank() || outboundTag.isBlank()) continue
+            val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
+            sendClashApiRequest(
+                port = port,
+                secret = secret,
+                method = "PUT",
+                path = "/proxies/$encodedGroup",
+                jsonBody = JSONObject().put("name", outboundTag).toString(),
+            )
+        }
+    }
+
+    private fun sendClashApiRequest(
+        port: Int,
+        secret: String,
+        method: String,
+        path: String,
+        jsonBody: String,
+    ): Boolean = runCatching {
+        if (!HotspotInterfaceMatcher.isValidPort(port)) return@runCatching false
+        val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+        Socket().use { sock ->
+            sock.soTimeout = 1500
+            sock.connect(InetSocketAddress("127.0.0.1", port), 800)
+            val header = buildString {
+                append("$method $path HTTP/1.1\r\n")
+                append("Host: 127.0.0.1:$port\r\n")
+                if (secret.isNotEmpty()) {
+                    append("Authorization: Bearer $secret\r\n")
+                }
+                append("Content-Type: application/json\r\n")
+                append("Content-Length: ${bodyBytes.size}\r\n")
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+            val out = sock.getOutputStream()
+            out.write(header)
+            out.write(bodyBytes)
+            out.flush()
+            val statusLine = sock.getInputStream().bufferedReader(Charsets.UTF_8).readLine() ?: return@runCatching false
+            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            code in 200..299
+        }
+    }.getOrDefault(false)
+
+    private suspend fun snapshotLibboxRoutingState(): Pair<String?, Map<String, String>> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val modeDeferred = async {
+                withTimeoutOrNull(450L) { fetchLibboxClashMode() }
+            }
+            val groupsDeferred = async {
+                withTimeoutOrNull(450L) { fetchLibboxSelectedOutbounds() } ?: emptyMap()
+            }
+            modeDeferred.await() to groupsDeferred.await()
+        }
+    }
+
+    private suspend fun fetchLibboxClashMode(): String? {
+        val result = CompletableDeferred<String?>()
+        val handler = object : CommandClientHandler {
+            override fun connected() = Unit
+            override fun disconnected(message: String?) { result.complete(null) }
+            override fun clearLogs() = Unit
+            override fun writeLogs(messageList: StringIterator?) = Unit
+            override fun writeStatus(message: StatusMessage?) = Unit
+            override fun writeGroups(groups: OutboundGroupIterator?) = Unit
+            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {
+                result.complete(currentMode?.takeIf { it.isNotBlank() })
+            }
+            override fun updateClashMode(newMode: String?) = Unit
+            override fun writeConnections(message: Connections?) = Unit
+        }
+        val options = CommandClientOptions().apply {
+            command = Libbox.CommandClashMode
+            statusInterval = 1_000_000_000L
+        }
+        val client = Libbox.newCommandClient(handler, options) ?: return null
+        return try {
+            client.connect()
+            result.await()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { client.disconnect() }
+        }
+    }
+
+    private suspend fun fetchLibboxSelectedOutbounds(): Map<String, String> {
+        val result = CompletableDeferred<Map<String, String>>()
+        val handler = object : CommandClientHandler {
+            override fun connected() = Unit
+            override fun disconnected(message: String?) { result.complete(emptyMap()) }
+            override fun clearLogs() = Unit
+            override fun writeLogs(messageList: StringIterator?) = Unit
+            override fun writeStatus(message: StatusMessage?) = Unit
+            override fun writeGroups(groups: OutboundGroupIterator?) {
+                if (groups == null) {
+                    result.complete(emptyMap())
+                    return
+                }
+                val map = LinkedHashMap<String, String>()
+                while (groups.hasNext()) {
+                    val g = groups.next() ?: continue
+                    val tag = g.tag ?: continue
+                    val selected = g.selected ?: continue
+                    if (g.selectable && tag.isNotEmpty() && selected.isNotEmpty()) {
+                        map[tag] = selected
+                    }
+                }
+                result.complete(map)
+            }
+            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+            override fun updateClashMode(newMode: String?) = Unit
+            override fun writeConnections(message: Connections?) = Unit
+        }
+        val options = CommandClientOptions().apply {
+            command = Libbox.CommandGroup
+            statusInterval = 1_000_000_000L
+        }
+        val client = Libbox.newCommandClient(handler, options) ?: return emptyMap()
+        return try {
+            client.connect()
+            result.await()
+        } catch (_: Throwable) {
+            emptyMap()
+        } finally {
+            runCatching { client.disconnect() }
+        }
     }
 
     private suspend fun stopHelperProcessLocked() {
@@ -874,6 +1114,8 @@ class RootHotspotManager(context: Context) {
             shell.exec(stopCmd, 5_000L)
         }
         lastHelperPid = null
+        lastApiPort = 0
+        lastApiSecret = ""
     }
 
     private suspend fun isPidAlive(pid: Int): Boolean {
@@ -939,6 +1181,8 @@ class RootHotspotManager(context: Context) {
         lastSysctlSnapshot = null
         lastTetherOffloadBackup = null
         lastHelperPid = null
+        lastApiPort = 0
+        lastApiSecret = ""
     }
 
     private suspend fun captureSysctlSnapshot(

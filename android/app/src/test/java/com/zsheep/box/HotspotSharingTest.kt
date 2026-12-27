@@ -542,4 +542,161 @@ class HotspotSharingTest {
         assertEquals(0, disabledRoot.getJSONObject("route").getJSONArray("rules").length())
         assertNull(disabled.listenIpUsed)
     }
+
+    @Test
+    fun preprocessorExpandsInboundFiltersInRouteDnsAndLogicalRules() {
+        val raw = """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in" },
+                { "type": "direct", "tag": "dns-in", "listen": "127.0.0.1", "listen_port": 5353 }
+              ],
+              "dns": {
+                "rules": [
+                  { "inbound": "tun-in", "geosite": "cn", "server": "dns_cn" }
+                ]
+              },
+              "route": {
+                "rules": [
+                  { "inbound": "dns-in", "action": "hijack-dns" },
+                  { "inbound": "tun-in", "protocol": "dns", "action": "hijack-dns" },
+                  { "inbound": "tun-in", "rule_set": "geosite-cn", "outbound": "direct" },
+                  { "inbound": ["tun-in", "mixed-in"], "domain_suffix": ".google.com", "outbound": "proxy" },
+                  {
+                    "type": "logical",
+                    "mode": "and",
+                    "rules": [
+                      { "inbound": "tun-in" },
+                      { "ip_is_private": true }
+                    ],
+                    "outbound": "direct"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY)
+        val helperRes = HotspotConfigPreprocessor.prepareConfigForRootHelper(raw, cfg)
+        val helperRoot = JSONObject(helperRes.kernelJSON)
+        val helperRules = helperRoot.getJSONObject("route").getJSONArray("rules")
+
+        // Index 0 = injected hijack-dns, 1 = injected sniff, 2..6 = user rules
+        val bareHijack = helperRules.getJSONObject(2)
+        assertEquals("dns-in", bareHijack.getString("inbound"))
+
+        val protoDnsHijack = helperRules.getJSONObject(3).getJSONArray("inbound")
+        val protoInbounds = (0 until protoDnsHijack.length()).map { protoDnsHijack.getString(it) }
+        assertTrue(protoInbounds.containsAll(listOf("tun-in", HotspotConfigPreprocessor.TAG_TPROXY, HotspotConfigPreprocessor.TAG_REDIR)))
+
+        val cnInbounds = (0 until helperRules.getJSONObject(4).getJSONArray("inbound").length())
+            .map { helperRules.getJSONObject(4).getJSONArray("inbound").getString(it) }
+        assertTrue(cnInbounds.containsAll(listOf("tun-in", HotspotConfigPreprocessor.TAG_TPROXY, HotspotConfigPreprocessor.TAG_REDIR)))
+
+        val arrInbounds = (0 until helperRules.getJSONObject(5).getJSONArray("inbound").length())
+            .map { helperRules.getJSONObject(5).getJSONArray("inbound").getString(it) }
+        assertTrue(arrInbounds.containsAll(listOf("tun-in", "mixed-in", HotspotConfigPreprocessor.TAG_TPROXY)))
+
+        val logicalInner = helperRules.getJSONObject(6).getJSONArray("rules").getJSONObject(0).getJSONArray("inbound")
+        val logicalInbounds = (0 until logicalInner.length()).map { logicalInner.getString(it) }
+        assertTrue(logicalInbounds.contains(HotspotConfigPreprocessor.TAG_TPROXY))
+
+        val dnsRuleInbounds = helperRoot.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getJSONArray("inbound")
+        val dnsInbounds = (0 until dnsRuleInbounds.length()).map { dnsRuleInbounds.getString(it) }
+        assertTrue(dnsInbounds.containsAll(listOf("tun-in", HotspotConfigPreprocessor.TAG_DNS, HotspotConfigPreprocessor.TAG_TPROXY)))
+
+        // Kernel mode (ROOT_HYBRID_DIRECT) also expands inbound filters and strips them cleanly when OFF
+        val hybridRes = HotspotConfigPreprocessor.prepareConfigForKernel(
+            raw,
+            HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_HYBRID_DIRECT),
+        )
+        val hybridRules = JSONObject(hybridRes.kernelJSON).getJSONObject("route").getJSONArray("rules")
+        assertEquals("dns-in", hybridRules.getJSONObject(2).getString("inbound"))
+        val hybridCnInbounds = (0 until hybridRules.getJSONObject(4).getJSONArray("inbound").length())
+            .map { hybridRules.getJSONObject(4).getJSONArray("inbound").getString(it) }
+        assertTrue(hybridCnInbounds.containsAll(listOf("tun-in", HotspotConfigPreprocessor.TAG_REDIR)))
+
+        val offRes = HotspotConfigPreprocessor.prepareConfigForKernel(
+            hybridRes.kernelJSON,
+            HotspotShareConfig(enabled = false, mode = HotspotShareMode.OFF),
+        )
+        val offRules = JSONObject(offRes.kernelJSON).getJSONObject("route").getJSONArray("rules")
+        val offCnInbounds = (0 until offRules.getJSONObject(2).getJSONArray("inbound").length())
+            .map { offRules.getJSONObject(2).getJSONArray("inbound").getString(it) }
+        assertEquals(listOf("tun-in"), offCnInbounds)
+    }
+
+    @Test
+    fun preprocessorRootHelperResolvesWorkingPathsFixesLocalDnsAndSeedsRuntimeState() {
+        val raw = """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "dns_local", "address": "local", "detour": "direct" },
+                  { "tag": "dns_proxy", "address": "https://1.1.1.1/dns-query", "address_resolver": "dns_local" }
+                ],
+                "rules": []
+              },
+              "outbounds": [
+                { "type": "selector", "tag": "Proxy", "outbounds": ["NodeA", "NodeB", "direct"], "default": "direct" },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "geoip": { "path": "geoip.db" },
+                "geosite": { "path": "/already/abs/geosite.db" },
+                "rule_set": [
+                  { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "rules/geosite-cn.srs" },
+                  { "tag": "abs-set", "type": "local", "format": "binary", "path": "/data/abs.srs" }
+                ],
+                "rules": []
+              },
+              "experimental": {
+                "clash_api": {
+                  "default_mode": "Rule",
+                  "mode_list": ["Rule", "Global", "Direct"],
+                  "store_mode": true,
+                  "cache_file": "legacy.db"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY)
+        val res = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg,
+            upstreamInterface = "rmnet_data0",
+            cacheDbPath = "/data/user/0/com.zsheep.box/files/hotspot_helper/hotspot_cache.db",
+            apiPort = 19090,
+            apiSecret = "sec",
+            workingDirPath = "/data/user/0/com.zsheep.box/files/working",
+            localDnsFallback = "114.114.114.114",
+            initialClashMode = "Global",
+            selectedOutbounds = mapOf("Proxy" to "NodeB", "Unknown" to "X"),
+        )
+        val root = JSONObject(res.kernelJSON)
+
+        val dns = root.getJSONObject("dns")
+        assertTrue(dns.getBoolean("reverse_mapping"))
+        assertEquals("114.114.114.114", dns.getJSONArray("servers").getJSONObject(0).getString("address"))
+        assertEquals("https://1.1.1.1/dns-query", dns.getJSONArray("servers").getJSONObject(1).getString("address"))
+
+        val proxySel = root.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("NodeB", proxySel.getString("default"))
+
+        val route = root.getJSONObject("route")
+        assertEquals("/data/user/0/com.zsheep.box/files/working/geoip.db", route.getJSONObject("geoip").getString("path"))
+        assertEquals("/already/abs/geosite.db", route.getJSONObject("geosite").getString("path"))
+        val ruleSets = route.getJSONArray("rule_set")
+        assertEquals("/data/user/0/com.zsheep.box/files/working/rules/geosite-cn.srs", ruleSets.getJSONObject(0).getString("path"))
+        assertEquals("/data/abs.srs", ruleSets.getJSONObject(1).getString("path"))
+
+        val clashApi = root.getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("Global", clashApi.getString("default_mode"))
+        assertEquals(3, clashApi.getJSONArray("mode_list").length())
+        assertFalse(clashApi.has("store_mode"))
+        assertFalse(clashApi.has("cache_file"))
+        assertEquals("127.0.0.1:19090", clashApi.getString("external_controller"))
+        assertEquals("sec", clashApi.getString("secret"))
+    }
 }

@@ -198,6 +198,20 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return msg
     }
 
+    fun syncHotspotClashMode(mode: String) {
+        if (!::hotspotManager.isInitialized) return
+        serviceScope.launch {
+            hotspotManager.syncClashMode(mode)
+        }
+    }
+
+    fun syncHotspotSelectOutbound(groupTag: String, outboundTag: String) {
+        if (!::hotspotManager.isInitialized) return
+        serviceScope.launch {
+            hotspotManager.syncSelectOutbound(groupTag, outboundTag)
+        }
+    }
+
     private suspend fun startTunnelInternal() {
         lifecycleMutex.withLock {
             if (boxService != null) {

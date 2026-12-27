@@ -144,6 +144,14 @@ object VpnController {
         return msg
     }
 
+    fun syncHotspotClashMode(mode: String) {
+        activeService?.syncHotspotClashMode(mode)
+    }
+
+    fun syncHotspotSelectOutbound(groupTag: String, outboundTag: String) {
+        activeService?.syncHotspotSelectOutbound(groupTag, outboundTag)
+    }
+
     fun serviceLogFile(context: Context): File =
         File(File(context.applicationContext.filesDir, "libbox").apply { mkdirs() }, "stderr.log")
 

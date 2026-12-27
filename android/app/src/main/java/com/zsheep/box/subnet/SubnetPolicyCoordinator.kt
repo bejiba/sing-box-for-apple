@@ -1,6 +1,7 @@
 package com.zsheep.box.subnet
 
 import android.content.Context
+import com.zsheep.box.service.VpnController
 import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,7 @@ class SubnetPolicyCoordinator(
             }
             try {
                 client.selectOutbound(group.tag, target)
+                VpnController.syncHotspotSelectOutbound(group.tag, target)
                 synchronized(lock) {
                     lastAppliedSelection[group.tag] = target
                 }
