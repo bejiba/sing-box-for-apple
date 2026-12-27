@@ -111,7 +111,7 @@ class NetworkEnvironmentMonitor(
 
         var ssid: String? = null
         var bssid: String? = null
-        if (netType == PhysicalNetworkType.WIFI && hasLocationPermission()) {
+        if (netType == PhysicalNetworkType.WIFI && hasFineLocationPermission()) {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 (caps?.transportInfo as? WifiInfo) ?: latestWifiInfo ?: @Suppress("DEPRECATION") wifiManager?.connectionInfo
             } else {
