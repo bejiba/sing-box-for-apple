@@ -212,6 +212,13 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
+    fun closeHotspotConnections() {
+        if (!::hotspotManager.isInitialized) return
+        serviceScope.launch {
+            hotspotManager.closeHelperConnections()
+        }
+    }
+
     private suspend fun startTunnelInternal() {
         lifecycleMutex.withLock {
             if (boxService != null) {

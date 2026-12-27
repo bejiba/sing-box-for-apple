@@ -184,6 +184,7 @@ class DashboardRuntimeHolder(context: Context) {
     fun closeAllConnections() {
         scope.launch {
             runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+            VpnController.closeHotspotConnections()
         }
     }
 

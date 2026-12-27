@@ -848,17 +848,20 @@ class RootHotspotManager(context: Context) {
         val safeBin = bin.absolutePath
         val safeCfg = cfgFile.absolutePath
         val safeWork = workDir.absolutePath
+        val safeCache = cacheDb.absolutePath
         val safeLog = logFile.absolutePath
         val safePid = pidFile.absolutePath
-        if (listOf(safeBin, safeCfg, safeWork, safeLog, safePid).any { !HotspotInterfaceMatcher.isSafeAbsolutePath(it) }) {
+        if (listOf(safeBin, safeCfg, safeWork, safeCache, safeLog, safePid).any { !HotspotInterfaceMatcher.isSafeAbsolutePath(it) }) {
             val msg = "unsafe helper path detected"
             lastHelperStartError = msg
             logger("(hotspot) $msg")
             return null
         }
 
+        // Remove any root-owned stale hotspot_cache.db from an earlier run so the helper
+        // always starts with the inherited selector & clash_mode state from libbox.
         val launchCmd = buildString {
-            append("rm -f '$safePid'; : > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
+            append("rm -f '$safePid' '$safeCache' '${safeCache}-journal' '${safeCache}.lock'; : > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
             append("if command -v nohup >/dev/null 2>&1; then ")
             append("nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
             append("else ")
@@ -876,7 +879,11 @@ class RootHotspotManager(context: Context) {
         }
 
         // Poll up to 5 seconds waiting for loopback clash_api port to accept TCP while PID stays alive
-        val apiPort = config.helperApiPort
+        val apiPort = if (HotspotInterfaceMatcher.isValidPort(config.helperApiPort)) {
+            config.helperApiPort
+        } else {
+            HotspotShareConfig.DEFAULT_HELPER_API_PORT
+        }
         var ready = false
         for (attempt in 0 until 25) {
             delay(200L)
@@ -906,42 +913,52 @@ class RootHotspotManager(context: Context) {
     }
 
     suspend fun syncClashMode(mode: String) {
-        val state = _state.value
         val port = lastApiPort
-        if (!state.isActive || !state.helperRunning || state.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY || port <= 0) {
-            return
-        }
+        if (port <= 0) return
         val trimmed = mode.trim()
         if (trimmed.isEmpty()) return
         val secret = lastApiSecret
         withContext(Dispatchers.IO) {
-            sendClashApiRequest(
+            val ok = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PATCH",
                 path = "/configs",
                 jsonBody = JSONObject().put("mode", trimmed).toString(),
             )
+            if (ok) {
+                sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+            }
         }
     }
 
     suspend fun syncSelectOutbound(groupTag: String, outboundTag: String) {
-        val state = _state.value
         val port = lastApiPort
-        if (!state.isActive || !state.helperRunning || state.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY || port <= 0) {
-            return
-        }
+        if (port <= 0) return
         if (groupTag.isBlank() || outboundTag.isBlank()) return
         val secret = lastApiSecret
         withContext(Dispatchers.IO) {
             val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
-            sendClashApiRequest(
+            val ok = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PUT",
                 path = "/proxies/$encodedGroup",
                 jsonBody = JSONObject().put("name", outboundTag).toString(),
             )
+            if (ok) {
+                // Close active keep-alive TCP & UDP sockets in helper so switched node applies immediately.
+                sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+            }
+        }
+    }
+
+    suspend fun closeHelperConnections() {
+        val port = lastApiPort
+        if (port <= 0) return
+        val secret = lastApiSecret
+        withContext(Dispatchers.IO) {
+            sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
         }
     }
 
@@ -978,10 +995,10 @@ class RootHotspotManager(context: Context) {
         secret: String,
         method: String,
         path: String,
-        jsonBody: String,
+        jsonBody: String? = null,
     ): Boolean = runCatching {
         if (!HotspotInterfaceMatcher.isValidPort(port)) return@runCatching false
-        val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+        val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
         Socket().use { sock ->
             sock.soTimeout = 1500
             sock.connect(InetSocketAddress("127.0.0.1", port), 800)
@@ -991,13 +1008,17 @@ class RootHotspotManager(context: Context) {
                 if (secret.isNotEmpty()) {
                     append("Authorization: Bearer $secret\r\n")
                 }
-                append("Content-Type: application/json\r\n")
-                append("Content-Length: ${bodyBytes.size}\r\n")
+                if (bodyBytes != null) {
+                    append("Content-Type: application/json\r\n")
+                    append("Content-Length: ${bodyBytes.size}\r\n")
+                }
                 append("Connection: close\r\n\r\n")
             }.toByteArray(Charsets.UTF_8)
             val out = sock.getOutputStream()
             out.write(header)
-            out.write(bodyBytes)
+            if (bodyBytes != null) {
+                out.write(bodyBytes)
+            }
             out.flush()
             val statusLine = sock.getInputStream().bufferedReader(Charsets.UTF_8).readLine() ?: return@runCatching false
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
@@ -1008,10 +1029,10 @@ class RootHotspotManager(context: Context) {
     private suspend fun snapshotLibboxRoutingState(): Pair<String?, Map<String, String>> = withContext(Dispatchers.IO) {
         coroutineScope {
             val modeDeferred = async {
-                withTimeoutOrNull(450L) { fetchLibboxClashMode() }
+                withTimeoutOrNull(1500L) { fetchLibboxClashMode() }
             }
             val groupsDeferred = async {
-                withTimeoutOrNull(450L) { fetchLibboxSelectedOutbounds() } ?: emptyMap()
+                withTimeoutOrNull(1500L) { fetchLibboxSelectedOutbounds() } ?: emptyMap()
             }
             modeDeferred.await() to groupsDeferred.await()
         }

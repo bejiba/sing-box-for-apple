@@ -547,8 +547,8 @@ fun HotspotShareScreen(
                     SettingCheckRow(
                         title = l10n("Root Direct TPROXY (Tier 1, Recommended)", "Root 极速 TPROXY（档位 1，推荐）"),
                         subtitle = l10n(
-                            "Standalone root sing-box ELF: TCP REDIRECT + UDP TPROXY, zero tun* copy, disjoint dual marks (0x1000 / 0x2026).",
-                            "独立 Root sing-box 进程：TCP REDIRECT + UDP TPROXY，零 tun* 拷贝，双标记零重叠（0x1000 / 0x2026）。",
+                            "Standalone root sing-box ELF: TCP REDIRECT + UDP TPROXY, inherits profile options and syncs live node/mode switches.",
+                            "独立 Root sing-box 进程：TCP REDIRECT + UDP TPROXY，零 tun* 拷贝，继承配置选项并实时同步节点/模式切换。",
                         ),
                         checked = mode == HotspotShareMode.ROOT_DIRECT_TPROXY,
                         onClick = {
@@ -558,10 +558,10 @@ fun HotspotShareScreen(
                     )
                     CardDivider()
                     SettingCheckRow(
-                        title = l10n("Root Direct TCP + TUN UDP (Tier 1.5)", "Root 混合直连（档位 1.5）"),
+                        title = l10n("Root Direct TCP + TUN UDP (Shared Core)", "Root 混合直连（共用主内核）"),
                         subtitle = l10n(
-                            "TCP & DNS bypass tun* via iptables REDIRECT; UDP routes via policy table 2025 to tun*.",
-                            "TCP/DNS 经 iptables REDIRECT 直达内核绕过 tun*；非 53 UDP 经策略路由转发 tun*。",
+                            "Shares the main libbox core (no standalone helper): TCP/DNS via iptables REDIRECT, UDP via tun*; unified nodes & connections.",
+                            "直接共用主 VPN 内核（无独立进程）：TCP/DNS 经 iptables REDIRECT 直达内核，UDP 走 tun*，节点切换与连接监控完全统一。",
                         ),
                         checked = mode == HotspotShareMode.ROOT_HYBRID_DIRECT,
                         onClick = {

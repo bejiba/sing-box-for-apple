@@ -152,6 +152,10 @@ object VpnController {
         activeService?.syncHotspotSelectOutbound(groupTag, outboundTag)
     }
 
+    fun closeHotspotConnections() {
+        activeService?.closeHotspotConnections()
+    }
+
     fun serviceLogFile(context: Context): File =
         File(File(context.applicationContext.filesDir, "libbox").apply { mkdirs() }, "stderr.log")
 
