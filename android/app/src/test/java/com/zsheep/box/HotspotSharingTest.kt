@@ -81,8 +81,13 @@ class HotspotSharingTest {
         assertFalse(HotspotInterfaceMatcher.isValidPort(65536))
 
         assertTrue(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/user/0/com.zsheep.box/files/hotspot_root.pid"))
+        assertTrue(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~AbCd1234==/com.zsheep.box-XyZ987==/lib/arm64/libsingbox_root.so"))
+        assertTrue(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~a+b_c-d==/com.zsheep.box-1234==/lib/arm64/libsingbox_root.so"))
         assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("relative/path.pid"))
         assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/tmp/a;rm -rf /"))
+        assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~a'b/libsingbox_root.so"))
+        assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/~~a$(id)/libsingbox_root.so"))
+        assertFalse(HotspotInterfaceMatcher.isSafeAbsolutePath("/data/app/../etc/passwd"))
     }
 
     @Test

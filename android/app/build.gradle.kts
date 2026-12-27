@@ -59,6 +59,7 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += "**/libsingbox_root.so"
         }
     }
 }

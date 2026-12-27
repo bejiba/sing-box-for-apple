@@ -334,7 +334,7 @@ data class HotspotRuntimeState(
 
 object HotspotInterfaceMatcher {
     private val ifaceNameRegex = Regex("^[a-zA-Z0-9._-]{1,15}$")
-    private val safePathRegex = Regex("^/[a-zA-Z0-9._/\\-]+$")
+    private val safePathRegex = Regex("^/[a-zA-Z0-9._/\\-~=+@,]+$")
     private val ipv4Regex = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
     private val excludedPrefixes = listOf(

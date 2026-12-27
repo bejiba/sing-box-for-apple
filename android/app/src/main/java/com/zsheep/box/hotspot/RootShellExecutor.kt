@@ -56,11 +56,16 @@ class RootShellExecutor {
             }
 
             // 1. Check helper ELF existence & magic header locally first
-            val safeHelperPath = helperBinaryPath.trim()
+            val rawHelperPath = helperBinaryPath.trim()
+            val safeHelperPath = rawHelperPath
                 .takeIf { it.isNotEmpty() && HotspotInterfaceMatcher.isSafeAbsolutePath(it) }
                 .orEmpty()
             var localElfOk = false
-            var helperDetail = "missing"
+            var helperDetail = when {
+                rawHelperPath.isEmpty() -> "empty path"
+                safeHelperPath.isEmpty() -> "unsafe path: $rawHelperPath"
+                else -> "missing at $rawHelperPath"
+            }
             if (safeHelperPath.isNotEmpty()) {
                 val f = File(safeHelperPath)
                 if (f.exists() && f.length() > 4) {
@@ -80,6 +85,8 @@ class RootShellExecutor {
                         !f.canExecute() -> "not executable"
                         else -> "ELF ready (${f.length() / 1024}KB)"
                     }
+                } else if (f.exists()) {
+                    helperDetail = "empty file (${f.length()}B)"
                 }
             }
 
@@ -120,9 +127,12 @@ class RootShellExecutor {
                   return 1
                 }
                 HELPER_RUN_OK=0
+                HELPER_RUN_ERR=""
                 if [ -n '$safeHelperPath' ] && [ -x '$safeHelperPath' ]; then
-                  if '$safeHelperPath' version >/dev/null 2>&1; then
+                  if HELPER_RUN_ERR="${'$'}('$safeHelperPath' version 2>&1 >/dev/null)"; then
                     HELPER_RUN_OK=1
+                  else
+                    HELPER_RUN_ERR="${'$'}(echo "${'$'}HELPER_RUN_ERR" | head -n 1)"
                   fi
                 fi
 
@@ -216,6 +226,7 @@ class RootShellExecutor {
 
                 OFFLOAD_STATUS="${'$'}(settings get global tether_offload_disabled 2>/dev/null || echo unknown)"
                 echo "HELPER_RUN_OK=${'$'}HELPER_RUN_OK"
+                echo "HELPER_RUN_ERR=${'$'}HELPER_RUN_ERR"
                 echo "IPT=${'$'}IPT"
                 echo "IP6T=${'$'}IP6T"
                 echo "HAS_NAT=${'$'}HAS_NAT"
@@ -239,10 +250,15 @@ class RootShellExecutor {
             }
 
             val helperRunOk = map["HELPER_RUN_OK"] == "1"
+            val helperRunErr = map["HELPER_RUN_ERR"].orEmpty()
             val finalHelperOk = localElfOk && helperRunOk
             val finalHelperDetail = when {
                 finalHelperOk -> helperDetail
-                localElfOk && !helperRunOk -> "ELF found but `version` failed under su"
+                localElfOk && !helperRunOk -> if (helperRunErr.isNotBlank()) {
+                    "ELF found, version failed: $helperRunErr"
+                } else {
+                    "ELF found, version failed under su"
+                }
                 else -> helperDetail
             }
             val iptBin = map["IPT"].orEmpty()
