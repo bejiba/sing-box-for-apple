@@ -159,7 +159,11 @@ class DashboardRuntimeHolder(context: Context) {
 
     fun selectOutbound(groupTag: String, outboundTag: String) {
         scope.launch {
-            runCatching { Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag) }
+            runCatching {
+                Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
+            }.onSuccess {
+                groupsClient.markGroupSelected(groupTag, outboundTag)
+            }
         }
     }
 

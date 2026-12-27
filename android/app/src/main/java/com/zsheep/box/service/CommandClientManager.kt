@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class StatusSnapshot(
     val memoryBytes: Long = 0L,
@@ -118,6 +119,7 @@ class BoxCommandClient(
 
     private val _groups = MutableStateFlow<List<OutboundGroupModel>?>(null)
     val groups: StateFlow<List<OutboundGroupModel>?> = _groups.asStateFlow()
+    private val recentSelections = ConcurrentHashMap<String, Pair<String, Long>>()
 
     private val _logList = MutableStateFlow<List<String>>(emptyList())
     val logList: StateFlow<List<String>> = _logList.asStateFlow()
@@ -218,6 +220,14 @@ class BoxCommandClient(
     fun clearObservedDNSCache() {
         dnsAggregator.clear()
         _dnsCacheRecords.value = emptyList()
+    }
+
+    fun markGroupSelected(groupTag: String, outboundTag: String) {
+        recentSelections[groupTag] = outboundTag to (System.currentTimeMillis() + 3_000L)
+        val current = _groups.value ?: return
+        _groups.value = current.map { group ->
+            if (group.tag == groupTag) group.copy(selected = outboundTag) else group
+        }
     }
 
     fun filterConnectionsNow() {
@@ -398,11 +408,25 @@ class BoxCommandClient(
                         ),
                     )
                 }
+                val rawTag = g.tag ?: ""
+                val rawSelected = g.selected ?: ""
+                val pending = recentSelections[rawTag]
+                val effectiveSelected = if (pending != null) {
+                    val (pendingTag, expireAt) = pending
+                    if (rawSelected == pendingTag || System.currentTimeMillis() >= expireAt) {
+                        recentSelections.remove(rawTag)
+                        rawSelected
+                    } else {
+                        pendingTag
+                    }
+                } else {
+                    rawSelected
+                }
                 next.add(
                     OutboundGroupModel(
-                        tag = g.tag ?: "",
+                        tag = rawTag,
                         type = g.type ?: "",
-                        selected = g.selected ?: "",
+                        selected = effectiveSelected,
                         selectable = g.selectable,
                         isExpand = g.isExpand,
                         items = items,

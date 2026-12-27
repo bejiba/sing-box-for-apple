@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -570,6 +571,7 @@ fun GeneralSettingsScreen(onBack: () -> Unit) {
     }
 
     if (showLogLevelPicker) {
+        BackHandler { showLogLevelPicker = false }
         Scaffold(
             containerColor = colors.groupedBackground,
             topBar = {

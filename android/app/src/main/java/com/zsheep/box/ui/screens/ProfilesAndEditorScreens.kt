@@ -1,6 +1,7 @@
 package com.zsheep.box.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -38,8 +39,8 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SentimentSatisfied
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.CircularProgressIndicator
@@ -112,7 +113,7 @@ private val DEFAULT_MINIMAL_CONFIG = """
   },
   "dns": {
     "servers": [
-      { "tag": "remote", "address": "https://dns.google/dns-query" },
+      { "tag": "remote", "address": "https://dns.google/dns-query", "address_resolver": "local" },
       { "tag": "local", "address": "223.5.5.5", "detour": "direct" }
     ]
   },
@@ -160,6 +161,28 @@ fun ProfilesScreen(
     val selectedId by prefs.selectedProfileIdFlow.collectAsState()
     val activeProfile = profiles.firstOrNull { it.id == selectedId } ?: profiles.firstOrNull()
     var editMode by remember { mutableStateOf(false) }
+    var exportFeedback by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        val target = activeProfile ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val content = withContext(Dispatchers.IO) { target.readContent() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(content.toByteArray(Charsets.UTF_8))
+                    } ?: error(if (isZh) "无法打开目标文件。" else "Unable to open destination file.")
+                }
+            }.onSuccess {
+                exportFeedback = if (isZh) "已导出 ${target.name}.json" else "Exported ${target.name}.json"
+            }.onFailure { err ->
+                exportFeedback = err.message ?: if (isZh) "导出失败。" else "Export failed."
+            }
+        }
+    }
 
     Scaffold(
         containerColor = colors.groupedBackground,
@@ -295,7 +318,7 @@ fun ProfilesScreen(
                 }
             }
 
-            // Section 2: 编辑 (编辑内容 / 可视化编辑)
+            // Section 2: 编辑 (编辑内容 / 可视化编辑 / 导出 JSON)
             item {
                 SectionHeader(l10n("Edit", "编辑"))
                 GroupedCard {
@@ -311,6 +334,28 @@ fun ProfilesScreen(
                         icon = Icons.Default.SentimentSatisfied,
                         iconTint = colors.accentBlue,
                         onClick = { activeProfile?.let { onOpenVisualEditor(it.id) } },
+                    )
+                    CardDivider()
+                    SettingNavigationRow(
+                        title = l10n("Export as JSON", "导出 JSON"),
+                        icon = Icons.Default.Share,
+                        iconTint = colors.accentBlue,
+                        showChevron = false,
+                        onClick = {
+                            val target = activeProfile ?: return@SettingNavigationRow
+                            val safeName = target.name.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifEmpty { "profile_${target.id}" }
+                            val fileName = if (safeName.endsWith(".json", ignoreCase = true)) safeName else "$safeName.json"
+                            exportLauncher.launch(fileName)
+                        },
+                    )
+                }
+                if (!exportFeedback.isNullOrEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = exportFeedback!!,
+                        fontSize = 12.sp,
+                        color = colors.secondaryText,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
             }
@@ -374,6 +419,7 @@ fun NewProfileScreen(
     }
 
     if (showTypePicker) {
+        BackHandler { showTypePicker = false }
         Scaffold(
             containerColor = colors.groupedBackground,
             topBar = {
@@ -394,6 +440,7 @@ fun NewProfileScreen(
     }
 
     if (showFilePickerMode) {
+        BackHandler { showFilePickerMode = false }
         Scaffold(
             containerColor = colors.groupedBackground,
             topBar = {
@@ -666,6 +713,28 @@ fun EditProfileScreen(
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isUpdating by remember { mutableStateOf(false) }
 
+    val isZh = remember { Locale.getDefault().language.lowercase().startsWith("zh") }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        val current = profile ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val content = withContext(Dispatchers.IO) { current.readContent() }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(content.toByteArray(Charsets.UTF_8))
+                    } ?: error(if (isZh) "无法打开目标文件。" else "Unable to open destination file.")
+                }
+            }.onSuccess {
+                statusMsg = if (isZh) "已成功导出 JSON 文件。" else "Exported JSON successfully."
+            }.onFailure { err ->
+                statusMsg = err.message ?: if (isZh) "导出失败。" else "Export failed."
+            }
+        }
+    }
+
     LaunchedEffect(profileId) {
         val loaded = repo.get(profileId)
         profile = loaded
@@ -821,6 +890,24 @@ fun EditProfileScreen(
                         icon = Icons.Default.Code,
                         onClick = { onOpenContent(p.id) },
                     )
+                    CardDivider()
+                    SettingNavigationRow(
+                        title = l10n("Export as JSON", "导出 JSON"),
+                        icon = Icons.Default.Share,
+                        iconTint = colors.accentBlue,
+                        showChevron = false,
+                        onClick = {
+                            val safeName = name.trim().ifEmpty { p.name }
+                                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                                .ifEmpty { "profile_${p.id}" }
+                            val fileName = if (safeName.endsWith(".json", ignoreCase = true)) safeName else "$safeName.json"
+                            exportLauncher.launch(fileName)
+                        },
+                    )
+                }
+                if (p.profileType != ProfileType.REMOTE && !statusMsg.isNullOrEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = statusMsg!!, fontSize = 12.sp, color = colors.secondaryText, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
         }
@@ -945,7 +1032,6 @@ fun VisualConfigEditorScreen(
     onOpenHostnames: (Long) -> Unit,
     onOpenRewriteRules: (Long) -> Unit,
     onOpenModules: (Long) -> Unit,
-    onOpenSubnetList: (Long) -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(profileId) { ConfigEditorStore(context, profileId) }
@@ -1057,19 +1143,6 @@ fun VisualConfigEditorScreen(
                         icon = Icons.Default.ViewInAr,
                         iconTint = colors.accentBlue,
                         onClick = { onOpenModules(profileId) },
-                    )
-                }
-            }
-
-            // Android-specific addition preserved cleanly below the 7-row hub
-            item {
-                SectionHeader(l10n("Android Extensions", "Android 扩展"))
-                GroupedCard {
-                    SettingNavigationRow(
-                        title = l10n("Subnet Policy Groups", "子网策略组"),
-                        icon = Icons.Default.Router,
-                        iconTint = colors.accentBlue,
-                        onClick = { onOpenSubnetList(profileId) },
                     )
                 }
             }

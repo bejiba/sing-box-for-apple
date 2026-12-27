@@ -1,5 +1,6 @@
 package com.zsheep.box.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,12 +40,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +101,7 @@ import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 
 private suspend fun persistAndMaybeReload(
     context: android.content.Context,
@@ -142,6 +148,7 @@ fun VisualProxiesScreen(
     val allOutboundTags = remember(rawJSON, refreshTick) { store.allOutboundTags }
 
     editingProxy?.let { (isNew, target) ->
+        BackHandler { editingProxy = null }
         ProxyEditorModal(
             initialObject = if (isNew) null else target?.rawObject,
             originalTag = if (isNew) null else target?.tag,
@@ -163,6 +170,7 @@ fun VisualProxiesScreen(
     }
 
     if (showUriImportDialog) {
+        BackHandler { showUriImportDialog = false }
         var uriInput by remember { mutableStateOf("") }
         var parseErr by remember { mutableStateOf<String?>(null) }
         var isImporting by remember { mutableStateOf(false) }
@@ -447,6 +455,8 @@ private fun ProxyEditorModal(
     var rawJsonError by remember(initialObject) { mutableStateOf<String?>(null) }
     var rawJsonStatus by remember(initialObject) { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = true) { onDismiss() }
 
     if (showTypePicker) {
         SingleChoiceListScreen(
@@ -1050,7 +1060,7 @@ private fun ProxyEditorModal(
 fun VisualGroupsScreen(
     profileId: Long,
     onBack: () -> Unit,
-    onOpenSubnetList: (Long) -> Unit,
+    onOpenSubnetEditor: (Long, String) -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(profileId) { ConfigEditorStore(context, profileId) }
@@ -1058,27 +1068,41 @@ fun VisualGroupsScreen(
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var refreshTick by remember { mutableStateOf(0) }
     var editMode by remember { mutableStateOf(false) }
     var editingGroupTag by remember { mutableStateOf<Pair<Boolean, String?>?>(null) } // isNew, tag
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(profileId) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(profileId, refreshTick) {
         runCatching {
             store.load()
-            refreshTick++
         }.onFailure { feedback = it.message }
     }
 
-    val rawJSON = remember(refreshTick) { store.formattedJSON() }
+    val rawJSON = remember(refreshTick, store.isLoaded) { store.formattedJSON() }
     val groups = remember(rawJSON, refreshTick) { ConfigJSONHelper.groups(rawJSON, profileId, subnetStore) }
     val jsonGroups = remember(rawJSON, refreshTick) { store.groupOutbounds }
+    val subnetGroupTags = remember(refreshTick) { subnetStore.groups(profileId).map { it.tag } }
     val allProxyTags = remember(rawJSON, refreshTick) { store.proxyOutbounds.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } }
-    val allGroupTags = remember(rawJSON, refreshTick) { jsonGroups.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } }
+    val allGroupTags = remember(rawJSON, refreshTick) {
+        (jsonGroups.mapNotNull { it.optString("tag").takeIf(String::isNotEmpty) } + subnetGroupTags).distinct()
+    }
     val groupMetaMap = remember(refreshTick) { surgeStore.groupMetadata(profileId) }
 
     editingGroupTag?.let { (isNew, targetTag) ->
+        BackHandler { editingGroupTag = null }
         val existingObj = if (isNew) null else jsonGroups.firstOrNull { it.optString("tag") == targetTag }
         val existingMeta = if (isNew || targetTag == null) null else groupMetaMap[targetTag]
         val hydrated = ConfigJSONHelper.hydrateGroupMetadata(
@@ -1094,6 +1118,15 @@ fun VisualGroupsScreen(
             availableGroupTags = (allGroupTags.filter { it != targetTag } + listOf("direct", "block")).distinct(),
             availableProxyTags = allProxyTags,
             onDismiss = { editingGroupTag = null },
+            onSwitchToSubnet = if (isNew) {
+                { typedTag ->
+                    editingGroupTag = null
+                    val routeTag = typedTag.trim().ifEmpty { "__new__" }
+                    onOpenSubnetEditor(profileId, routeTag)
+                }
+            } else {
+                null
+            },
             onSave = { builtObj, meta, origTag ->
                 scope.launch {
                     runCatching {
@@ -1119,7 +1152,7 @@ fun VisualGroupsScreen(
                 backLabel = l10n("Visual Editor", "可视化编辑"),
                 onBack = onBack,
                 actions = {
-                    if (jsonGroups.isNotEmpty()) {
+                    if (groups.isNotEmpty()) {
                         TextButton(onClick = { editMode = !editMode }) {
                             Text(
                                 text = if (editMode) l10n("Done", "完成") else l10n("Edit", "编辑"),
@@ -1148,7 +1181,7 @@ fun VisualGroupsScreen(
                     EmptyPlaceholderBox(
                         icon = Icons.Default.Hub,
                         title = l10n("No Policy Groups", "暂无策略组"),
-                        subtitle = l10n("Tap + to create a selector or urltest group.", "点击右上角 + 新建手动选择或自动测速策略组。"),
+                        subtitle = l10n("Tap + to create a selector, urltest, or subnet group.", "点击右上角 + 新建手动选择、自动测速或子网策略组。"),
                     )
                 }
             } else {
@@ -1162,7 +1195,7 @@ fun VisualGroupsScreen(
                                     .fillMaxWidth()
                                     .clickable(enabled = !editMode) {
                                         if (group.isSubnetGroup) {
-                                            onOpenSubnetList(profileId)
+                                            onOpenSubnetEditor(profileId, group.tag)
                                         } else {
                                             editingGroupTag = false to group.tag
                                         }
@@ -1170,14 +1203,23 @@ fun VisualGroupsScreen(
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (editMode && !group.isSubnetGroup) {
+                                if (editMode) {
                                     CircleMinusButton(
                                         onClick = {
                                             scope.launch {
                                                 runCatching {
-                                                    store.removeOutboundAndCleanReferences(group.tag)
-                                                    surgeStore.deleteGroupMetadata(group.tag, profileId)
-                                                    persistAndMaybeReload(context, store, profileId)
+                                                    if (group.isSubnetGroup) {
+                                                        subnetStore.deleteGroup(group.tag, profileId)
+                                                        if (SharedPreferencesStore.getInstance(context).getSelectedProfileId() == profileId &&
+                                                            VpnController.status.value == VpnConnectionState.STARTED
+                                                        ) {
+                                                            VpnController.reloadSubnetPolicies()
+                                                        }
+                                                    } else {
+                                                        store.removeOutboundAndCleanReferences(group.tag)
+                                                        surgeStore.deleteGroupMetadata(group.tag, profileId)
+                                                        persistAndMaybeReload(context, store, profileId)
+                                                    }
                                                     refreshTick++
                                                 }.onFailure { feedback = it.message }
                                             }
@@ -1253,9 +1295,11 @@ private fun PolicyGroupEditorModal(
     availableGroupTags: List<String>,
     availableProxyTags: List<String>,
     onDismiss: () -> Unit,
+    onSwitchToSubnet: ((String) -> Unit)? = null,
     onSave: (JSONObject, GroupEditorMetadata, String?) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    val isZh = remember { Locale.getDefault().language.lowercase().startsWith("zh") }
     var tag by remember(initialObject) { mutableStateOf(initialObject?.optString("tag", "") ?: "") }
     var groupType by remember(initialObject) { mutableStateOf(initialObject?.optString("type", "selector")?.lowercase() ?: "selector") }
     var meta by remember(initialMetadata) { mutableStateOf(initialMetadata) }
@@ -1271,17 +1315,50 @@ private fun PolicyGroupEditorModal(
     var showTypePicker by remember { mutableStateOf(false) }
     var showGroupPicker by remember { mutableStateOf(false) }
     var showProxyPicker by remember { mutableStateOf(false) }
+    var showDefaultPicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val candidateDefaultOutbounds = remember(meta, availableProxyTags, tag) {
+        GroupOutboundFilterHelper.resolveOutbounds(
+            metadata = meta,
+            allProxyTags = availableProxyTags,
+            currentGroupTag = tag.trim(),
+        )
+    }
+
+    LaunchedEffect(candidateDefaultOutbounds) {
+        if (candidateDefaultOutbounds.isNotEmpty() && defaultOutbound !in candidateDefaultOutbounds) {
+            defaultOutbound = candidateDefaultOutbounds.first()
+        } else if (candidateDefaultOutbounds.isEmpty() && defaultOutbound.isNotEmpty()) {
+            defaultOutbound = ""
+        }
+    }
+
+    BackHandler(enabled = true) { onDismiss() }
+
     if (showTypePicker) {
+        val typeOptions = if (onSwitchToSubnet != null) listOf("selector", "urltest", "subnet") else listOf("selector", "urltest")
         SingleChoiceListScreen(
             title = l10n("Group Type", "策略组类型"),
             backLabel = l10n("Group", "策略组"),
-            options = listOf("selector", "urltest"),
-            labelTransform = { if (it == "selector") l10n("Manual Select (selector)", "手动选择 (selector)") else l10n("Auto Test (urltest)", "自动测速 (urltest)") },
+            options = typeOptions,
+            labelTransform = {
+                when (it) {
+                    "selector" -> if (isZh) "手动选择 (selector)" else "Manual Select (selector)"
+                    "urltest" -> if (isZh) "自动测速 (urltest)" else "Auto Test (urltest)"
+                    else -> if (isZh) "子网策略组 (subnet)" else "Subnet Policy (subnet)"
+                }
+            },
             selected = groupType,
             onBack = { showTypePicker = false },
-            onSelect = { groupType = it; showTypePicker = false },
+            onSelect = { chosen ->
+                showTypePicker = false
+                if (chosen == "subnet" && onSwitchToSubnet != null) {
+                    onSwitchToSubnet(tag)
+                } else {
+                    groupType = chosen
+                }
+            },
         )
         return
     }
@@ -1304,6 +1381,17 @@ private fun PolicyGroupEditorModal(
             selected = meta.selectedProxyTags,
             onBack = { showProxyPicker = false },
             onChange = { meta = meta.copy(selectedProxyTags = it) },
+        )
+        return
+    }
+    if (showDefaultPicker) {
+        SingleChoiceListScreen(
+            title = l10n("Default Outbound", "默认出站"),
+            backLabel = l10n("Group", "策略组"),
+            options = candidateDefaultOutbounds.ifEmpty { listOf("direct") },
+            selected = defaultOutbound.ifEmpty { candidateDefaultOutbounds.firstOrNull() ?: "direct" },
+            onBack = { showDefaultPicker = false },
+            onSelect = { defaultOutbound = it; showDefaultPicker = false },
         )
         return
     }
@@ -1467,11 +1555,11 @@ private fun PolicyGroupEditorModal(
                         )
                         CardDivider()
                     } else {
-                        FormTextFieldRow(
+                        val effectiveDefault = defaultOutbound.ifEmpty { candidateDefaultOutbounds.firstOrNull().orEmpty() }
+                        FormValueRow(
                             label = l10n("Default Outbound", "默认出站"),
-                            value = defaultOutbound,
-                            onValueChange = { defaultOutbound = it },
-                            placeholder = l10n("Optional", "可选"),
+                            value = effectiveDefault.ifEmpty { l10n("None", "未选择") },
+                            onClick = { showDefaultPicker = true },
                         )
                         CardDivider()
                     }
@@ -1526,6 +1614,7 @@ fun VisualRulesScreen(
     val routeFinal = remember(rawJSON, refreshTick) { store.routeFinal }
 
     if (showFinalPicker) {
+        BackHandler { showFinalPicker = false }
         PolicyOutboundPickerScreen(
             title = "FINAL",
             backLabel = l10n("Rules", "规则"),
@@ -1549,6 +1638,7 @@ fun VisualRulesScreen(
     }
 
     editingRuleIdx?.let { idx ->
+        BackHandler { editingRuleIdx = null }
         val isNew = idx < 0
         val baseObj = if (isNew) JSONObject() else rawRules.getOrNull(idx) ?: JSONObject()
         val initialOut = if (isNew) "DIRECT" else store.displayPolicyName(baseObj.optString("outbound", ""))
@@ -1759,6 +1849,8 @@ private fun RouteRuleEditorModal(
     var activeValuesEditorIdx by remember { mutableStateOf<Int?>(null) }
     var showPolicyPicker by remember { mutableStateOf(false) }
 
+    BackHandler(enabled = true) { onDismiss() }
+
     activeKeyPickerIdx?.let { idx ->
         val cond = conditions[idx]
         SingleChoiceListScreen(
@@ -1936,6 +2028,8 @@ private fun RuleSetDualPickerScreen(
     val colors = SurgeTheme.colors
     val available = availableAll.filter { it !in included }
 
+    BackHandler(enabled = true) { onBack() }
+
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {
@@ -2035,6 +2129,8 @@ private fun ConditionValuesEditorScreen(
     val colors = SurgeTheme.colors
     var input by remember { mutableStateOf("") }
 
+    BackHandler(enabled = true) { onBack() }
+
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {
@@ -2132,6 +2228,7 @@ private fun PolicyOutboundPickerScreen(
     onSelect: (String) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    BackHandler(enabled = true) { onBack() }
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {
@@ -2223,6 +2320,7 @@ fun VisualRuleSetsScreen(
     val groupIcons = remember(refreshTick) { surgeStore.groupMetadata(profileId).mapValues { it.value.icon } }
 
     editingItem?.let { (isNew, target) ->
+        BackHandler { editingItem = null }
         RuleSetEditorModal(
             initialItem = if (isNew) null else target,
             groupTags = groupTags,
@@ -2353,13 +2451,16 @@ private fun RuleSetEditorModal(
     var showTypePicker by remember { mutableStateOf(false) }
     var showFormatPicker by remember { mutableStateOf(false) }
     var showDetourPicker by remember { mutableStateOf(false) }
+    val isZh = remember { Locale.getDefault().language.lowercase().startsWith("zh") }
+
+    BackHandler(enabled = true) { onDismiss() }
 
     if (showTypePicker) {
         SingleChoiceListScreen(
             title = l10n("Type", "类型"),
             backLabel = l10n("Rule Set", "规则源"),
             options = listOf("remote", "local"),
-            labelTransform = { if (it == "remote") l10n("Remote", "远程 (remote)") else l10n("Local", "本地 (local)") },
+            labelTransform = { if (it == "remote") (if (isZh) "远程 (remote)" else "Remote") else (if (isZh) "本地 (local)" else "Local") },
             selected = type,
             onBack = { showTypePicker = false },
             onSelect = { type = it; showTypePicker = false },
@@ -2371,7 +2472,7 @@ private fun RuleSetEditorModal(
             title = l10n("Format", "格式"),
             backLabel = l10n("Rule Set", "规则源"),
             options = listOf("source", "binary"),
-            labelTransform = { if (it == "source") l10n("Source File (source)", "源文件 (source)") else l10n("Binary (binary)", "二进制 (binary)") },
+            labelTransform = { if (it == "source") (if (isZh) "源文件 (source)" else "Source File (source)") else (if (isZh) "二进制 (binary)" else "Binary (binary)") },
             selected = format,
             onBack = { showFormatPicker = false },
             onSelect = { format = it; showFormatPicker = false },
@@ -2504,6 +2605,7 @@ private fun SingleChoiceListScreen(
     onSelect: (String) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    BackHandler(enabled = true) { onBack() }
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {
@@ -2540,6 +2642,7 @@ private fun MultiChoiceListScreen(
     onChange: (List<String>) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    BackHandler(enabled = true) { onBack() }
     Scaffold(
         containerColor = colors.groupedBackground,
         topBar = {

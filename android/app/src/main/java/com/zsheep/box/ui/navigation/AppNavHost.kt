@@ -312,7 +312,6 @@ fun AppNavHost(
                     onOpenHostnames = { navController.navigate(AppRoutes.mitmHostnames(it)) },
                     onOpenRewriteRules = { navController.navigate(AppRoutes.rewriteRules(it)) },
                     onOpenModules = { navController.navigate(AppRoutes.modulesList(it)) },
-                    onOpenSubnetList = { navController.navigate(AppRoutes.subnetList(it)) },
                 )
             }
 
@@ -332,7 +331,7 @@ fun AppNavHost(
                 VisualGroupsScreen(
                     profileId = pid,
                     onBack = { navController.popBackStack() },
-                    onOpenSubnetList = { navController.navigate(AppRoutes.subnetList(it)) },
+                    onOpenSubnetEditor = { p, tag -> navController.navigate(AppRoutes.subnetEditor(p, tag)) },
                 )
             }
 
