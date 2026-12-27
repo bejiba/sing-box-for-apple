@@ -211,6 +211,10 @@ class BoxCommandClient(
         }
     }
 
+    fun clearLogs() {
+        _logList.value = emptyList()
+    }
+
     fun clearObservedDNSCache() {
         dnsAggregator.clear()
         _dnsCacheRecords.value = emptyList()

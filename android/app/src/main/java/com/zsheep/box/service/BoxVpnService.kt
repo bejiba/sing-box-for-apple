@@ -155,11 +155,14 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
+    fun resetLog() {
+        runCatching { commandServer?.resetLog() }
+    }
+
     fun flushDnsCache() {
-        runCatching {
-            clearDNSCache()
-            commandServer?.writeMessage("(dns) cache cleared")
-        }
+        if (boxService == null) return
+        runCatching { commandServer?.writeMessage("(dns) flushing DNS cache (reloading service)") }
+        serviceScope.launch { reloadService() }
     }
 
     suspend fun reloadSubnetPolicies(): String {
@@ -365,38 +368,85 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 ?.let { builder.addDnsServer(it) }
 
             val excludeDefault = prefs.isExcludeDefaultRoute()
+            val useSubRanges = prefs.isAutoRouteUseSubRanges()
             val v4Routes = options.inet4RouteAddress
             val v6Routes = options.inet6RouteAddress
             val hasExplicitV4 = v4Routes != null && v4Routes.hasNext()
             val hasExplicitV6 = v6Routes != null && v6Routes.hasNext()
 
             if (hasExplicitV4 || hasExplicitV6) {
+                var addedSubV4 = false
+                var addedSubV6 = false
                 while (v4Routes != null && v4Routes.hasNext()) {
                     val prefix = v4Routes.next() ?: continue
-                    if (excludeDefault && prefix.prefix() == 0) continue
+                    if (prefix.prefix() == 0) {
+                        if (excludeDefault) continue
+                        if (useSubRanges) {
+                            if (!addedSubV4) {
+                                builder.addRoute("0.0.0.0", 1)
+                                builder.addRoute("128.0.0.0", 1)
+                                addedSubV4 = true
+                            }
+                            continue
+                        }
+                    }
                     builder.addRoute(prefix.address(), prefix.prefix())
                 }
                 while (v6Routes != null && v6Routes.hasNext()) {
                     val prefix = v6Routes.next() ?: continue
-                    if (excludeDefault && prefix.prefix() == 0) continue
+                    if (prefix.prefix() == 0) {
+                        if (excludeDefault) continue
+                        if (useSubRanges) {
+                            if (!addedSubV6) {
+                                builder.addRoute("::", 1)
+                                builder.addRoute("8000::", 1)
+                                addedSubV6 = true
+                            }
+                            continue
+                        }
+                    }
                     builder.addRoute(prefix.address(), prefix.prefix())
                 }
-            } else if (!excludeDefault) {
+            } else {
                 val range4 = options.inet4RouteRange
                 val range6 = options.inet6RouteRange
-                var addedRange = false
+                var hasAnyRange = false
+                var addedSubV4 = false
+                var addedSubV6 = false
                 while (range4 != null && range4.hasNext()) {
+                    hasAnyRange = true
                     val prefix = range4.next() ?: continue
+                    if (prefix.prefix() == 0) {
+                        if (excludeDefault) continue
+                        if (useSubRanges) {
+                            if (!addedSubV4) {
+                                builder.addRoute("0.0.0.0", 1)
+                                builder.addRoute("128.0.0.0", 1)
+                                addedSubV4 = true
+                            }
+                            continue
+                        }
+                    }
                     builder.addRoute(prefix.address(), prefix.prefix())
-                    addedRange = true
                 }
                 while (range6 != null && range6.hasNext()) {
+                    hasAnyRange = true
                     val prefix = range6.next() ?: continue
+                    if (prefix.prefix() == 0) {
+                        if (excludeDefault) continue
+                        if (useSubRanges) {
+                            if (!addedSubV6) {
+                                builder.addRoute("::", 1)
+                                builder.addRoute("8000::", 1)
+                                addedSubV6 = true
+                            }
+                            continue
+                        }
+                    }
                     builder.addRoute(prefix.address(), prefix.prefix())
-                    addedRange = true
                 }
-                if (!addedRange) {
-                    if (prefs.isAutoRouteUseSubRanges()) {
+                if (!hasAnyRange && !excludeDefault) {
+                    if (useSubRanges) {
                         addSubRangeRoutes(builder)
                     } else {
                         builder.addRoute("0.0.0.0", 0)
@@ -658,9 +708,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun includeAllNetworks(): Boolean = false
 
-    override fun clearDNSCache() {
-        runCatching { boxService?.let { commandServer?.setService(it) } }
-    }
+    override fun clearDNSCache() = Unit
 
     @Suppress("DEPRECATION")
     override fun readWIFIState(): WIFIState? {
@@ -708,11 +756,11 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         runCatching { Libbox.writeServiceError(message) }
     }
 
-    private class StringListIterator(items: List<String>) : StringIterator {
-        private val iter = items.iterator()
-        override fun hasNext(): Boolean = iter.hasNext()
-        override fun next(): String = iter.next()
-        override fun len(): Int = 0
+    private class StringListIterator(private val items: List<String>) : StringIterator {
+        private var idx = 0
+        override fun hasNext(): Boolean = idx < items.size
+        override fun next(): String = if (idx < items.size) items[idx++] else ""
+        override fun len(): Int = (items.size - idx).coerceAtLeast(0)
     }
 
     private class InterfaceListIterator(private val items: List<NetworkInterface>) : NetworkInterfaceIterator {

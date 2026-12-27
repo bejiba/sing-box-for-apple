@@ -88,6 +88,7 @@ import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -267,6 +268,12 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                         },
                     )
                 }
+                SectionFooter(
+                    l10n(
+                        "Android restricts background VPN startup on boot; enable System Always-On VPN below for automatic boot connection.",
+                        "Android 10+ 限制应用在后台自启 VPN，如需开机自动连接请启用下方的系统「始终开启的 VPN」。",
+                    ),
+                )
             }
             item {
                 GroupedCard {
@@ -527,13 +534,8 @@ fun LogsScreen(
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
-                        runCatching {
-                            val client = Libbox.newStandaloneCommandClient()
-                            if (client != null) {
-                                client.resetSystem()
-                                client.close()
-                            }
-                        }
+                        VpnController.resetLogs()
+                        runtime.logClient.clearLogs()
                     }) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.red)
                     }
@@ -798,8 +800,24 @@ fun ExternalControllerScreen(
 
 @Composable
 fun CoreScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
     val version = remember { runCatching { Libbox.version() }.getOrDefault("1.11.0") }
+    var workingSize by remember { mutableStateOf("...") }
+    var refreshKey by remember { mutableStateOf(0) }
+    var resetFeedback by remember { mutableStateOf<String?>(null) }
+    var isResetting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refreshKey) {
+        workingSize = withContext(Dispatchers.IO) {
+            val app = context.applicationContext
+            val workingDir = File(app.filesDir, "working")
+            val tempDir = File(app.cacheDir, "tmp")
+            val totalBytes = directoryByteSize(workingDir) + directoryByteSize(tempDir)
+            runCatching { Libbox.formatBytes(totalBytes) }.getOrDefault("$totalBytes B")
+        }
+    }
 
     Scaffold(
         containerColor = colors.groupedBackground,
@@ -816,23 +834,59 @@ fun CoreScreen(onBack: () -> Unit) {
                     Column {
                         Text("sing-box Core", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.primaryText)
                         Text("libbox $version (Android 10+)", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = colors.secondaryText)
+                        Text(
+                            "${l10n("Working Data", "运行目录占用")}: $workingSize",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.secondaryText,
+                        )
                     }
                 }
             }
             OutlinedButton(
+                enabled = !isResetting,
                 onClick = {
-                    runCatching {
-                        val client = Libbox.newStandaloneCommandClient()
-                        if (client != null) {
-                            client.resetSystem()
-                            client.close()
+                    isResetting = true
+                    scope.launch {
+                        val wasRunning = VpnController.status.value == VpnConnectionState.STARTED
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val app = context.applicationContext
+                                File(app.filesDir, "working").apply {
+                                    deleteRecursively()
+                                    mkdirs()
+                                }
+                                File(app.cacheDir, "tmp").apply {
+                                    deleteRecursively()
+                                    mkdirs()
+                                }
+                            }.isSuccess
                         }
+                        if (ok && wasRunning) {
+                            VpnController.reloadService()
+                        }
+                        refreshKey++
+                        resetFeedback = if (ok) {
+                            l10n("Core working state cleared.", "已重置内核运行目录状态。")
+                        } else {
+                            l10n("Failed to clear working state.", "重置运行目录状态失败。")
+                        }
+                        isResetting = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(l10n("Reset Core Working State", "重置内核运行状态"), color = colors.accentBlue)
             }
+            if (resetFeedback != null) {
+                Text(resetFeedback!!, fontSize = 13.sp, color = colors.accentBlue)
+            }
         }
     }
+}
+
+private fun directoryByteSize(dir: File): Long {
+    if (!dir.exists()) return 0L
+    if (dir.isFile) return dir.length()
+    return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 }

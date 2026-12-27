@@ -100,13 +100,12 @@ object VpnController {
         service.reloadService()
     }
 
+    fun resetLogs() {
+        activeService?.resetLog()
+    }
+
     fun flushDnsCache() {
-        val service = activeService
-        if (service != null) {
-            service.flushDnsCache()
-        } else {
-            runCatching { Libbox.newStandaloneCommandClient()?.serviceReload() }
-        }
+        activeService?.flushDnsCache()
     }
 
     suspend fun reloadSubnetPolicies(): String {
