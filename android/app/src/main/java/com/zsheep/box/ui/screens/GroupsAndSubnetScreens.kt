@@ -193,42 +193,71 @@ fun GroupsScreen(
                                 )
                                 if (isExpanded) {
                                     Spacer(modifier = Modifier.height(10.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        group.items.forEach { item ->
-                                            val selected = item.tag == group.selected
-                                            Surface(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = group.selectable) {
-                                                        runtime.selectOutbound(group.tag, item.tag)
-                                                    },
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (selected) colors.accentBlue else colors.groupedBackground,
-                                                border = BorderStroke(
-                                                    0.5.dp,
-                                                    if (selected) colors.accentBlue else colors.cardBorder,
-                                                ),
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        group.items.chunked(2).forEach { pair ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Column(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                ) {
-                                                    Text(
-                                                        text = item.tag,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = if (selected) Color.White else colors.primaryText,
-                                                        maxLines = 1,
-                                                    )
-                                                    if (item.urlTestDelay > 0) {
-                                                        Text(
-                                                            text = "${item.urlTestDelay} ms",
-                                                            fontSize = 10.sp,
-                                                            color = if (selected) Color.White.copy(alpha = 0.85f) else colors.secondaryText,
-                                                        )
+                                                pair.forEach { item ->
+                                                    val selected = item.tag == group.selected
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clickable(enabled = group.selectable) {
+                                                                runtime.selectOutbound(group.tag, item.tag)
+                                                            },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = colors.groupedBackground,
+                                                        border = BorderStroke(
+                                                            width = if (selected) 1.dp else 0.5.dp,
+                                                            color = if (selected) colors.accentBlue else colors.cardBorder,
+                                                        ),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = item.tag,
+                                                                    fontSize = 13.sp,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = colors.primaryText,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                                Spacer(modifier = Modifier.height(2.dp))
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                ) {
+                                                                    Text(
+                                                                        text = item.type.ifEmpty { "proxy" },
+                                                                        fontSize = 11.sp,
+                                                                        color = colors.secondaryText,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                    if (item.urlTestDelay > 0) {
+                                                                        LatencyText(delayMs = item.urlTestDelay, fontSizeSp = 11)
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (selected) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Check,
+                                                                    contentDescription = l10n("Selected", "已选中"),
+                                                                    tint = colors.accentBlue,
+                                                                    modifier = Modifier.size(16.dp),
+                                                                )
+                                                            }
+                                                        }
                                                     }
+                                                }
+                                                if (pair.size == 1) {
+                                                    Spacer(modifier = Modifier.weight(1f))
                                                 }
                                             }
                                         }
@@ -356,13 +385,15 @@ private fun GroupCardHeader(
                 }
             }
             Text(
-                text = "${group.type.uppercase()} · ${group.selected.ifEmpty { "-" }}",
+                text = "${group.type.replaceFirstChar { it.uppercase() }} · ${group.items.size} · ${group.selected.ifEmpty { "-" }}",
                 fontSize = 12.sp,
                 color = colors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         IconButton(onClick = onUrlTest, modifier = Modifier.size(34.dp)) {
-            Icon(Icons.Default.Bolt, contentDescription = null, tint = colors.orange, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Bolt, contentDescription = l10n("URL Test", "测速"), tint = colors.accentBlue, modifier = Modifier.size(19.dp))
         }
         IconButton(onClick = onToggleExpand, modifier = Modifier.size(34.dp)) {
             Icon(

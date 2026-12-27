@@ -28,7 +28,9 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
+import android.net.Uri
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -71,13 +74,16 @@ import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.model.ConfigJSONHelper
 import com.zsheep.box.model.ExternalControllerConfig
+import com.zsheep.box.model.ProxyProtocolCatalog
 import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.ui.components.CardDivider
 import com.zsheep.box.ui.components.EmptyPlaceholderBox
+import com.zsheep.box.ui.components.FormValueRow
 import com.zsheep.box.ui.components.GroupedCard
 import com.zsheep.box.ui.components.SectionFooter
 import com.zsheep.box.ui.components.SectionHeader
+import com.zsheep.box.ui.components.SettingCheckRow
 import com.zsheep.box.ui.components.SettingNavigationRow
 import com.zsheep.box.ui.components.SettingSwitchRow
 import com.zsheep.box.ui.components.SurgeTopBar
@@ -196,17 +202,45 @@ fun SettingsScreen(
             }
 
             item {
-                SectionHeader(l10n("About & Debug", "关于与调试"))
+                val context = LocalContext.current
+                SectionHeader(l10n("About", "关于"))
                 GroupedCard {
                     SettingNavigationRow(
-                        title = l10n("Core", "内核信息"),
+                        title = l10n("Core", "内核"),
                         icon = Icons.Default.Memory,
                         iconTint = colors.orange,
                         onClick = onOpenCoreInfo,
                     )
                     CardDivider()
                     SettingNavigationRow(
-                        title = l10n("Service Error Log", "服务异常日志 (stderr)"),
+                        title = l10n("Documentation", "查看文档"),
+                        icon = Icons.Default.MenuBook,
+                        iconTint = colors.accentBlue,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://sing-box.sagernet.org/")))
+                            }
+                        },
+                    )
+                    CardDivider()
+                    SettingNavigationRow(
+                        title = l10n("Community", "加入群聊"),
+                        icon = Icons.Default.Forum,
+                        iconTint = colors.teal,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/SagerNet")))
+                            }
+                        },
+                    )
+                }
+            }
+
+            item {
+                SectionHeader(l10n("Debug", "调试"))
+                GroupedCard {
+                    SettingNavigationRow(
+                        title = l10n("Service Log", "服务日志"),
                         icon = Icons.Default.BugReport,
                         iconTint = colors.red,
                         onClick = onOpenServiceLog,
@@ -463,19 +497,118 @@ fun PerAppProxyScreen(onBack: () -> Unit) {
 fun GeneralSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { SharedPreferencesStore.getInstance(context) }
+    val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
     var systemProxy by remember { mutableStateOf(prefs.isSystemProxyEnabled()) }
     var maxLinesStr by remember { mutableStateOf(prefs.getMaxLogLines().toString()) }
+    var selectedProfileId by remember { mutableStateOf(prefs.getSelectedProfileId()) }
+    var logLevel by remember { mutableStateOf("error") }
+    var showLogLevelPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        selectedProfileId = prefs.getSelectedProfileId()
+        if (selectedProfileId > 0) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val store = ConfigEditorStore(context, selectedProfileId)
+                    store.load()
+                    store.logLevel
+                }.getOrNull()
+            }?.let { logLevel = it }
+        }
+    }
+
+    fun logLevelLabel(level: String): String = when (level.lowercase()) {
+        "trace" -> l10n("Trace", "追踪")
+        "debug" -> l10n("Debug", "调试")
+        "info" -> l10n("Info", "信息")
+        "warn" -> l10n("Warn", "警告")
+        "error" -> l10n("Error", "错误")
+        "fatal" -> l10n("Fatal", "严重")
+        "panic" -> l10n("Panic", "崩溃")
+        else -> level
+    }
+
+    if (showLogLevelPicker) {
+        Scaffold(
+            containerColor = colors.groupedBackground,
+            topBar = {
+                SurgeTopBar(
+                    title = l10n("Log Level", "日志级别"),
+                    backLabel = l10n("General", "通用设置"),
+                    onBack = { showLogLevelPicker = false },
+                )
+            },
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                item {
+                    GroupedCard {
+                        ProxyProtocolCatalog.logLevels.forEachIndexed { idx, level ->
+                            SettingCheckRow(
+                                title = logLevelLabel(level),
+                                subtitle = level,
+                                checked = logLevel.equals(level, ignoreCase = true),
+                                onClick = {
+                                    logLevel = level
+                                    showLogLevelPicker = false
+                                    val pid = selectedProfileId
+                                    if (pid > 0) {
+                                        scope.launch {
+                                            runCatching {
+                                                val store = ConfigEditorStore(context, pid)
+                                                store.load()
+                                                store.logLevel = level
+                                                store.save(validateKernel = true)
+                                                if (VpnController.status.value == VpnConnectionState.STARTED) {
+                                                    VpnController.reloadService()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            if (idx < ProxyProtocolCatalog.logLevels.lastIndex) CardDivider()
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Scaffold(
         containerColor = colors.groupedBackground,
-        topBar = { SurgeTopBar(title = l10n("General Settings", "通用设置"), onBack = onBack) },
+        topBar = {
+            SurgeTopBar(
+                title = l10n("General Settings", "通用设置"),
+                backLabel = l10n("Settings", "设置"),
+                onBack = onBack,
+            )
+        },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                GroupedCard {
+                    FormValueRow(
+                        label = l10n("Log Level", "日志级别"),
+                        value = logLevelLabel(logLevel),
+                        onClick = { showLogLevelPicker = true },
+                    )
+                }
+                SectionFooter(
+                    l10n(
+                        "Synced directly to log.level in the active configuration JSON.",
+                        "此选项直接读写当前选中配置文件中的 log.level 字段。",
+                    ),
+                )
+            }
             item {
                 GroupedCard {
                     SettingSwitchRow(

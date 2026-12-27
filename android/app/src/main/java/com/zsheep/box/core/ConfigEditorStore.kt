@@ -440,6 +440,38 @@ class ConfigEditorStore(
             isDirty = true
         }
 
+    fun moveGroupOutbound(fromIndex: Int, toIndex: Int) {
+        val groups = groupOutbounds.toMutableList()
+        if (fromIndex !in groups.indices || toIndex !in groups.indices || fromIndex == toIndex) return
+        val item = groups.removeAt(fromIndex)
+        groups.add(toIndex, item)
+        replaceGroupOutbounds(groups)
+    }
+
+    fun moveRouteRule(fromIndex: Int, toIndex: Int) {
+        val rules = routeRules.toMutableList()
+        if (fromIndex !in rules.indices || toIndex !in rules.indices || fromIndex == toIndex) return
+        val item = rules.removeAt(fromIndex)
+        rules.add(toIndex, item)
+        routeRules = rules
+    }
+
+    fun removeRouteRuleAt(index: Int) {
+        val rules = routeRules.toMutableList()
+        if (index !in rules.indices) return
+        rules.removeAt(index)
+        routeRules = rules
+    }
+
+    fun upsertRuleSet(item: com.zsheep.box.model.VisualRuleSetItem, originalTag: String?) {
+        val updated = ConfigJSONHelper.upsertRuleSet(item, originalTag, formattedJSON())
+        replaceRoot(updated)
+    }
+
+    fun removeRuleSet(tag: String) {
+        ruleSets = ruleSets.filterNot { it.optString("tag") == tag }
+    }
+
     fun resolveOutboundTag(policyChoice: String): String {
         val upper = policyChoice.trim().uppercase()
         if (upper == "DIRECT") {

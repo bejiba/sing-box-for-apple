@@ -32,6 +32,34 @@ class NodeURIParserTest {
         assertEquals("30s", hy2.getString("hop_interval"))
         val ports = hy2.getJSONArray("server_ports")
         assertEquals("20000:25000", ports.getString(0))
+        assertEquals(false, hy2.has("server_port"))
         assertTrue(hy2.getJSONObject("tls").getBoolean("insecure"))
+    }
+
+    @Test
+    fun parsesHysteria2PortHopQueryAliases() {
+        val input = """
+            hy2://pass@a.example.com:443?mport=10000-12000,15000&hop-interval=45s#MPort
+            hysteria2://pass@b.example.com:443?ports=30000-35000&hop=20#PortsAlias
+            hy2://pass@c.example.com:443?server_ports=40000:45000&hopInterval=60#ServerPorts
+        """.trimIndent()
+
+        val result = NodeURIParser.parseMultiple(input)
+        assertTrue("Unexpected errors: ${result.errors}", result.errors.isEmpty())
+        assertEquals(3, result.outbounds.size)
+
+        val mport = result.outbounds[0]
+        assertEquals("10000:12000", mport.getJSONArray("server_ports").getString(0))
+        assertEquals("15000", mport.getJSONArray("server_ports").getString(1))
+        assertEquals("45s", mport.getString("hop_interval"))
+        assertEquals(false, mport.has("server_port"))
+
+        val portsAlias = result.outbounds[1]
+        assertEquals("30000:35000", portsAlias.getJSONArray("server_ports").getString(0))
+        assertEquals("20s", portsAlias.getString("hop_interval"))
+
+        val serverPorts = result.outbounds[2]
+        assertEquals("40000:45000", serverPorts.getJSONArray("server_ports").getString(0))
+        assertEquals("60s", serverPorts.getString("hop_interval"))
     }
 }

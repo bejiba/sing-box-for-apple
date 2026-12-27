@@ -55,6 +55,10 @@ import com.zsheep.box.ui.screens.SettingsScreen
 import com.zsheep.box.ui.screens.SubnetGroupEditorScreen
 import com.zsheep.box.ui.screens.SubnetGroupListScreen
 import com.zsheep.box.ui.screens.VisualConfigEditorScreen
+import com.zsheep.box.ui.screens.VisualGroupsScreen
+import com.zsheep.box.ui.screens.VisualProxiesScreen
+import com.zsheep.box.ui.screens.VisualRuleSetsScreen
+import com.zsheep.box.ui.screens.VisualRulesScreen
 import com.zsheep.box.ui.screens.VpnSettingsScreen
 import com.zsheep.box.ui.theme.SurgeTheme
 import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
@@ -222,6 +226,8 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                     onOpenNewProfile = { navController.navigate(AppRoutes.NEW_PROFILE) },
                     onOpenEditProfile = { pid -> navController.navigate(AppRoutes.editProfile(pid)) },
+                    onOpenContent = { pid -> navController.navigate(AppRoutes.editProfileContent(pid)) },
+                    onOpenVisualEditor = { pid -> navController.navigate(AppRoutes.visualEditor(pid)) },
                 )
             }
 
@@ -258,11 +264,51 @@ fun AppNavHost(
                 VisualConfigEditorScreen(
                     profileId = pid,
                     onBack = { navController.popBackStack() },
+                    onOpenProxies = { navController.navigate(AppRoutes.visualProxies(it)) },
+                    onOpenGroups = { navController.navigate(AppRoutes.visualGroups(it)) },
+                    onOpenRules = { navController.navigate(AppRoutes.visualRules(it)) },
+                    onOpenRuleSets = { navController.navigate(AppRoutes.visualRuleSets(it)) },
                     onOpenHostnames = { navController.navigate(AppRoutes.mitmHostnames(it)) },
                     onOpenRewriteRules = { navController.navigate(AppRoutes.rewriteRules(it)) },
                     onOpenModules = { navController.navigate(AppRoutes.modulesList(it)) },
                     onOpenSubnetList = { navController.navigate(AppRoutes.subnetList(it)) },
                 )
+            }
+
+            composable(
+                route = AppRoutes.VISUAL_PROXIES,
+                arguments = listOf(navArgument("profileId") { type = NavType.LongType }),
+            ) { entry ->
+                val pid = entry.arguments?.getLong("profileId") ?: -1L
+                VisualProxiesScreen(profileId = pid, onBack = { navController.popBackStack() })
+            }
+
+            composable(
+                route = AppRoutes.VISUAL_GROUPS,
+                arguments = listOf(navArgument("profileId") { type = NavType.LongType }),
+            ) { entry ->
+                val pid = entry.arguments?.getLong("profileId") ?: -1L
+                VisualGroupsScreen(
+                    profileId = pid,
+                    onBack = { navController.popBackStack() },
+                    onOpenSubnetList = { navController.navigate(AppRoutes.subnetList(it)) },
+                )
+            }
+
+            composable(
+                route = AppRoutes.VISUAL_RULES,
+                arguments = listOf(navArgument("profileId") { type = NavType.LongType }),
+            ) { entry ->
+                val pid = entry.arguments?.getLong("profileId") ?: -1L
+                VisualRulesScreen(profileId = pid, onBack = { navController.popBackStack() })
+            }
+
+            composable(
+                route = AppRoutes.VISUAL_RULE_SETS,
+                arguments = listOf(navArgument("profileId") { type = NavType.LongType }),
+            ) { entry ->
+                val pid = entry.arguments?.getLong("profileId") ?: -1L
+                VisualRuleSetsScreen(profileId = pid, onBack = { navController.popBackStack() })
             }
 
             composable(

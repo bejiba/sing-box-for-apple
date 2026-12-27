@@ -67,9 +67,8 @@ import com.zsheep.box.data.db.ProfileType
 import com.zsheep.box.service.ProxySpeedTracker
 import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
-import com.zsheep.box.ui.components.CardDivider
+import com.zsheep.box.ui.components.CardActionPillButton
 import com.zsheep.box.ui.components.GroupedCard
-import com.zsheep.box.ui.components.SettingNavigationRow
 import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
 import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
@@ -156,18 +155,26 @@ fun DashboardScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.secondaryText,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(colors.tertiaryBackground.copy(alpha = 0.75f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ExpandMore,
+                            contentDescription = l10n("Switch Profile", "切换配置"),
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                val buttonBg = if (vpnStatus.isConnectedOrBusy) colors.red else colors.accentBlue
+                val buttonBg = if (vpnStatus.isConnectedOrBusy) colors.green else colors.accentBlue
                 Button(
                     onClick = onToggleVpn,
                     enabled = selectedProfile != null && !isBusy,
@@ -395,47 +402,32 @@ fun DashboardScreen(
             }
         }
 
-        // MitM Card
+        // MitM Card (iOS aligned: header toggle + centered description + bottom-right gray pill buttons)
         item {
             val pid = selectedProfile?.id ?: -1L
-            GroupedCard {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            GroupedCard(contentPadding = PaddingValues(16.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.indigo.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Security,
-                                contentDescription = null,
-                                tint = colors.indigo,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.mitm_title),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primaryText,
-                            )
-                            Text(
-                                text = stringResource(R.string.mitm_desc),
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                color = colors.secondaryText,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(20.dp),
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.mitm_title),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryText,
+                            modifier = Modifier.weight(1f),
+                        )
                         Switch(
                             checked = meta.mitmSettings.enabled,
                             enabled = pid > 0,
@@ -449,82 +441,82 @@ fun DashboardScreen(
                             ),
                         )
                     }
-                    CardDivider(startIndent = 16.dp)
-                    SettingNavigationRow(
-                        title = stringResource(R.string.ca_certificate),
-                        value = if (meta.mitmSettings.hasCertificate) {
-                            l10n("Configured", "已配置")
-                        } else {
-                            l10n("None", "未配置")
-                        },
-                        onClick = { if (pid > 0) onOpenMitMCert(pid) },
+                    Text(
+                        text = stringResource(R.string.mitm_desc),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = colors.secondaryText,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
                     )
-                    CardDivider(startIndent = 16.dp)
-                    SettingNavigationRow(
-                        title = stringResource(R.string.hostnames),
-                        value = meta.mitmSettings.hostnames.size.toString(),
-                        onClick = { if (pid > 0) onOpenMitMHostnames(pid) },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        CardActionPillButton(
+                            text = stringResource(R.string.ca_certificate),
+                            onClick = { if (pid > 0) onOpenMitMCert(pid) },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CardActionPillButton(
+                            text = stringResource(R.string.hostnames),
+                            onClick = { if (pid > 0) onOpenMitMHostnames(pid) },
+                        )
+                    }
                 }
             }
         }
 
-        // Rewrite Card
+        // Rewrite Card (iOS aligned: header + centered description + bottom-right gray pill button)
         item {
             val pid = selectedProfile?.id ?: -1L
-            GroupedCard {
-                Column(modifier = Modifier.fillMaxWidth()) {
+            GroupedCard(contentPadding = PaddingValues(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = pid > 0) { onOpenRewriteRules(pid) },
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = pid > 0) { onOpenRewriteRules(pid) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.purple.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = null,
-                                tint = colors.purple,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(R.string.rewrite_title),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.primaryText,
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "${meta.rewriteRulesCount}",
-                                    fontSize = 13.sp,
-                                    color = colors.secondaryText,
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.rewrite_desc),
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                color = colors.secondaryText,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.rewrite_title),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryText,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    CardDivider(startIndent = 16.dp)
-                    SettingNavigationRow(
-                        title = stringResource(R.string.rewrite_records),
-                        value = meta.rewriteHistoryCount.toString(),
-                        onClick = { if (pid > 0) onOpenRewriteHistory(pid) },
+                    Text(
+                        text = stringResource(R.string.rewrite_desc),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = colors.secondaryText,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        CardActionPillButton(
+                            text = stringResource(R.string.rewrite_records),
+                            onClick = { if (pid > 0) onOpenRewriteHistory(pid) },
+                        )
+                    }
                 }
             }
         }
@@ -699,34 +691,32 @@ private fun QuickStatColumn(
 ) {
     val colors = SurgeTheme.colors
     Column(
-        modifier = modifier.padding(horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.padding(horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(15.dp),
+                tint = colors.accentBlue,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = value,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = colors.primaryText,
+                maxLines = 1,
             )
         }
         Text(
-            text = value,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            color = colors.primaryText,
-        )
-        Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             color = colors.secondaryText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

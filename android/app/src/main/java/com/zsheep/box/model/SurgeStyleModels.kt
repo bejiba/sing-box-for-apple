@@ -177,6 +177,117 @@ data class RouteRuleConditionDraft(
     val boolValue: Boolean = true,
 )
 
+data class ProxyEditorDraft(
+    val tag: String = "",
+    val type: String = "shadowsocks",
+    val server: String = "",
+    val serverPort: Int = 443,
+    val detour: String = "",
+    // shadowsocks
+    val method: String = "2022-blake3-aes-128-gcm",
+    val password: String = "",
+    val plugin: String = "",
+    val pluginOpts: String = "",
+    val network: String = "",
+    val udpOverTcp: Boolean = false,
+    // vmess / vless
+    val uuid: String = "",
+    val alterId: Int = 0,
+    val security: String = "auto",
+    val globalPadding: Boolean = false,
+    val authenticatedLength: Boolean = true,
+    val flow: String = "",
+    val packetEncoding: String = "",
+    // hysteria / hysteria2
+    val serverPorts: String = "",
+    val hopInterval: String = "",
+    val upMbps: String = "",
+    val downMbps: String = "",
+    val obfsType: String = "",
+    val obfsPassword: String = "",
+    val authStr: String = "",
+    val recvWindowConn: String = "",
+    val recvWindow: String = "",
+    // tls
+    val tlsEnabled: Boolean = false,
+    val tlsServerName: String = "",
+    val tlsInsecure: Boolean = false,
+    val tlsAlpn: String = "",
+    val utlsEnabled: Boolean = false,
+    val utlsFingerprint: String = "chrome",
+    val realityEnabled: Boolean = false,
+    val realityPublicKey: String = "",
+    val realityShortId: String = "",
+    // transport
+    val transportType: String = "",
+    val transportPath: String = "",
+    val transportHost: String = "",
+    val transportServiceName: String = "",
+)
+
+object ProxyProtocolCatalog {
+    val supportedTypes: List<String> = listOf(
+        "shadowsocks",
+        "vmess",
+        "trojan",
+        "hysteria",
+        "vless",
+        "hysteria2",
+    )
+
+    val ssMethods: List<String> = listOf(
+        "2022-blake3-aes-128-gcm",
+        "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305",
+        "aes-128-gcm",
+        "aes-256-gcm",
+        "chacha20-ietf-poly1305",
+        "none",
+    )
+
+    val vmessSecurities: List<String> = listOf(
+        "auto",
+        "aes-128-gcm",
+        "chacha20-poly1305",
+        "none",
+        "zero",
+    )
+
+    val vlessFlows: List<String> = listOf(
+        "",
+        "xtls-rprx-vision",
+    )
+
+    val transportTypes: List<String> = listOf(
+        "",
+        "ws",
+        "grpc",
+        "http",
+        "httpupgrade",
+    )
+
+    val utlsFingerprints: List<String> = listOf(
+        "chrome",
+        "firefox",
+        "safari",
+        "ios",
+        "android",
+        "edge",
+        "random",
+        "randomized",
+    )
+
+    val logLevels: List<String> = listOf(
+        "trace",
+        "debug",
+        "info",
+        "warn",
+        "error",
+        "fatal",
+        "panic",
+    )
+}
+
 object RouteRuleConditionCatalog {
     val supportedKeys: List<String> = listOf(
         "rule_set",
@@ -191,11 +302,17 @@ object RouteRuleConditionCatalog {
         "process_name",
         "package_name",
         "protocol",
+        "inbound",
+        "auth_user",
+        "wifi_ssid",
+        "wifi_bssid",
         "network",
+        "ip_version",
         "clash_mode",
         "ip_is_private",
         "source_ip_is_private",
         "rule_set_ip_cidr_match_source",
+        "invert",
     )
 
     val booleanKeys: Set<String> = setOf(
@@ -204,6 +321,7 @@ object RouteRuleConditionCatalog {
         "rule_set_ip_cidr_match_source",
         "rule_set_ipcidr_match_source",
         "rule_set_ip_cidr_accept_empty",
+        "invert",
     )
 
     val integerArrayKeys: Set<String> = setOf("port", "source_port")
@@ -575,6 +693,350 @@ object ConfigJSONHelper {
     fun routeFinal(rawJSON: String): String =
         parseRoot(rawJSON)?.optJSONObject("route")?.optString("final", "") ?: ""
 
+    fun extractProxyDraft(obj: JSONObject?): ProxyEditorDraft {
+        if (obj == null) return ProxyEditorDraft()
+        val type = obj.optString("type", "shadowsocks").lowercase().ifEmpty { "shadowsocks" }
+        val tls = obj.optJSONObject("tls")
+        val utls = tls?.optJSONObject("utls")
+        val reality = tls?.optJSONObject("reality")
+        val transport = obj.optJSONObject("transport")
+        val headers = transport?.optJSONObject("headers")
+        val obfsRaw = obj.opt("obfs")
+        val obfsType = when (obfsRaw) {
+            is JSONObject -> obfsRaw.optString("type", "")
+            is String -> if (obfsRaw.isNotEmpty() && type == "hysteria") "plain" else ""
+            else -> ""
+        }
+        val obfsPassword = when (obfsRaw) {
+            is JSONObject -> obfsRaw.optString("password", "")
+            is String -> obfsRaw
+            else -> ""
+        }
+        val hostHeader = transport?.optString("host", "").orEmpty().ifEmpty {
+            when (val h = headers?.opt("Host")) {
+                is JSONArray -> h.toStringList().joinToString(",")
+                is String -> h
+                else -> ""
+            }
+        }
+        val serverPorts = obj.optJSONArray("server_ports")?.toStringList()?.joinToString(",")
+            ?: obj.optString("server_ports", "")
+        val alpn = tls?.optJSONArray("alpn")?.toStringList()?.joinToString(",") ?: ""
+        val udpRaw = obj.opt("udp_over_tcp")
+        val udpOverTcp = when (udpRaw) {
+            is Boolean -> udpRaw
+            is JSONObject -> udpRaw.optBoolean("enabled", false)
+            else -> false
+        }
+        return ProxyEditorDraft(
+            tag = obj.optString("tag", ""),
+            type = type,
+            server = obj.optString("server", ""),
+            serverPort = obj.optInt("server_port", 443),
+            detour = obj.optString("detour", ""),
+            method = obj.optString("method", "2022-blake3-aes-128-gcm"),
+            password = obj.optString("password", ""),
+            plugin = obj.optString("plugin", ""),
+            pluginOpts = obj.optString("plugin_opts", ""),
+            network = obj.optString("network", ""),
+            udpOverTcp = udpOverTcp,
+            uuid = obj.optString("uuid", ""),
+            alterId = obj.optInt("alter_id", 0),
+            security = obj.optString("security", "auto"),
+            globalPadding = obj.optBoolean("global_padding", false),
+            authenticatedLength = obj.optBoolean("authenticated_length", true),
+            flow = obj.optString("flow", ""),
+            packetEncoding = obj.optString("packet_encoding", ""),
+            serverPorts = serverPorts,
+            hopInterval = obj.optString("hop_interval", ""),
+            upMbps = obj.optInt("up_mbps", 0).takeIf { it > 0 }?.toString() ?: "",
+            downMbps = obj.optInt("down_mbps", 0).takeIf { it > 0 }?.toString() ?: "",
+            obfsType = obfsType,
+            obfsPassword = obfsPassword,
+            authStr = obj.optString("auth_str", ""),
+            recvWindowConn = obj.optInt("recv_window_conn", 0).takeIf { it > 0 }?.toString() ?: "",
+            recvWindow = obj.optInt("recv_window", 0).takeIf { it > 0 }?.toString() ?: "",
+            tlsEnabled = tls?.optBoolean("enabled", false) ?: false,
+            tlsServerName = tls?.optString("server_name", "") ?: "",
+            tlsInsecure = tls?.optBoolean("insecure", false) ?: false,
+            tlsAlpn = alpn,
+            utlsEnabled = utls?.optBoolean("enabled", false) ?: false,
+            utlsFingerprint = utls?.optString("fingerprint", "chrome").orEmpty().ifEmpty { "chrome" },
+            realityEnabled = reality?.optBoolean("enabled", false) ?: false,
+            realityPublicKey = reality?.optString("public_key", "") ?: "",
+            realityShortId = reality?.optString("short_id", "") ?: "",
+            transportType = transport?.optString("type", "") ?: "",
+            transportPath = transport?.optString("path", "") ?: "",
+            transportHost = hostHeader,
+            transportServiceName = transport?.optString("service_name", "") ?: "",
+        )
+    }
+
+    fun buildProxyObject(base: JSONObject?, draft: ProxyEditorDraft): JSONObject {
+        val obj = if (base != null) JSONObject(base.toString()) else JSONObject()
+        val type = draft.type.trim().lowercase().ifEmpty { "shadowsocks" }
+        obj.put("tag", draft.tag.trim())
+        obj.put("type", type)
+        putOrRemoveString(obj, "server", draft.server)
+        if (draft.serverPort > 0) obj.put("server_port", draft.serverPort) else obj.remove("server_port")
+        putOrRemoveString(obj, "detour", draft.detour)
+
+        // Clear protocol-specific keys when switching type so invalid leftovers never fail Libbox.checkConfig
+        val protocolKeys = listOf(
+            "method", "password", "plugin", "plugin_opts", "network", "udp_over_tcp",
+            "uuid", "alter_id", "security", "global_padding", "authenticated_length", "flow", "packet_encoding",
+            "server_ports", "hop_interval", "up_mbps", "down_mbps", "obfs", "auth_str", "recv_window_conn", "recv_window",
+        )
+        val preserved = HashMap<String, Any>()
+        protocolKeys.forEach { k -> if (obj.has(k)) preserved[k] = obj.get(k); obj.remove(k) }
+
+        when (type) {
+            "shadowsocks" -> {
+                putOrRemoveString(obj, "method", draft.method)
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "plugin", draft.plugin)
+                putOrRemoveString(obj, "plugin_opts", draft.pluginOpts)
+                putOrRemoveString(obj, "network", draft.network)
+                if (draft.udpOverTcp) obj.put("udp_over_tcp", true)
+            }
+            "vmess" -> {
+                putOrRemoveString(obj, "uuid", draft.uuid)
+                obj.put("alter_id", draft.alterId.coerceAtLeast(0))
+                putOrRemoveString(obj, "security", draft.security.ifEmpty { "auto" })
+                if (draft.globalPadding) obj.put("global_padding", true)
+                if (!draft.authenticatedLength) obj.put("authenticated_length", false)
+                putOrRemoveString(obj, "packet_encoding", draft.packetEncoding)
+            }
+            "vless" -> {
+                putOrRemoveString(obj, "uuid", draft.uuid)
+                putOrRemoveString(obj, "flow", draft.flow)
+                putOrRemoveString(obj, "packet_encoding", draft.packetEncoding)
+            }
+            "trojan" -> {
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "network", draft.network)
+            }
+            "hysteria" -> {
+                val ports = normalizeServerPorts(draft.serverPorts)
+                if (ports.isNotEmpty()) {
+                    obj.put("server_ports", JSONArray(ports))
+                    obj.remove("server_port")
+                    normalizeHopInterval(draft.hopInterval)?.let { obj.put("hop_interval", it) }
+                }
+                draft.upMbps.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("up_mbps", it) }
+                draft.downMbps.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("down_mbps", it) }
+                putOrRemoveString(obj, "auth_str", draft.authStr.ifEmpty { draft.password })
+                putOrRemoveString(obj, "obfs", draft.obfsPassword)
+                draft.recvWindowConn.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("recv_window_conn", it) }
+                draft.recvWindow.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("recv_window", it) }
+            }
+            "hysteria2" -> {
+                val ports = normalizeServerPorts(draft.serverPorts)
+                if (ports.isNotEmpty()) {
+                    obj.put("server_ports", JSONArray(ports))
+                    obj.remove("server_port")
+                    normalizeHopInterval(draft.hopInterval)?.let { obj.put("hop_interval", it) }
+                }
+                draft.upMbps.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("up_mbps", it) }
+                draft.downMbps.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("down_mbps", it) }
+                putOrRemoveString(obj, "password", draft.password)
+                if (draft.obfsPassword.isNotBlank()) {
+                    val obfsObj = JSONObject().apply {
+                        put("type", draft.obfsType.trim().ifEmpty { "salamander" })
+                        put("password", draft.obfsPassword.trim())
+                    }
+                    obj.put("obfs", obfsObj)
+                }
+            }
+            else -> {
+                // Unknown custom outbound type: keep all previously present protocol fields intact
+                preserved.forEach { (k, v) -> obj.put(k, v) }
+            }
+        }
+
+        // TLS sub-object (lossless merge)
+        val supportsTls = type in setOf("vmess", "vless", "trojan", "hysteria", "hysteria2")
+        if (supportsTls) {
+            if (draft.tlsEnabled) {
+                val tls = obj.optJSONObject("tls")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                tls.put("enabled", true)
+                putOrRemoveString(tls, "server_name", draft.tlsServerName)
+                if (draft.tlsInsecure) tls.put("insecure", true) else tls.remove("insecure")
+                val alpns = draft.tlsAlpn.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                if (alpns.isNotEmpty()) tls.put("alpn", JSONArray(alpns)) else tls.remove("alpn")
+                if (draft.utlsEnabled) {
+                    val utls = tls.optJSONObject("utls")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    utls.put("enabled", true)
+                    utls.put("fingerprint", draft.utlsFingerprint.trim().ifEmpty { "chrome" })
+                    tls.put("utls", utls)
+                } else {
+                    tls.remove("utls")
+                }
+                if (draft.realityEnabled && type in setOf("vless", "trojan")) {
+                    val reality = tls.optJSONObject("reality")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    reality.put("enabled", true)
+                    putOrRemoveString(reality, "public_key", draft.realityPublicKey)
+                    putOrRemoveString(reality, "short_id", draft.realityShortId)
+                    tls.put("reality", reality)
+                } else {
+                    tls.remove("reality")
+                }
+                obj.put("tls", tls)
+            } else {
+                obj.remove("tls")
+            }
+        }
+
+        // Transport sub-object (lossless merge)
+        val supportsTransport = type in setOf("vmess", "vless", "trojan")
+        if (supportsTransport) {
+            val tType = draft.transportType.trim().lowercase()
+            if (tType.isNotEmpty()) {
+                val transport = obj.optJSONObject("transport")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                transport.put("type", tType)
+                when (tType) {
+                    "ws" -> {
+                        putOrRemoveString(transport, "path", draft.transportPath)
+                        if (draft.transportHost.isNotBlank()) {
+                            val headers = transport.optJSONObject("headers")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                            headers.put("Host", draft.transportHost.trim())
+                            transport.put("headers", headers)
+                        } else {
+                            transport.optJSONObject("headers")?.let { h ->
+                                h.remove("Host")
+                                if (h.length() == 0) transport.remove("headers")
+                            }
+                        }
+                        transport.remove("service_name")
+                        transport.remove("host")
+                    }
+                    "grpc" -> {
+                        putOrRemoveString(transport, "service_name", draft.transportServiceName)
+                        transport.remove("path")
+                        transport.remove("host")
+                    }
+                    "http", "httpupgrade" -> {
+                        putOrRemoveString(transport, "path", draft.transportPath)
+                        putOrRemoveString(transport, "host", draft.transportHost)
+                        transport.remove("service_name")
+                    }
+                }
+                obj.put("transport", transport)
+            } else {
+                obj.remove("transport")
+            }
+        }
+
+        return obj
+    }
+
+    fun hydrateGroupMetadata(
+        groupObj: JSONObject?,
+        existingMeta: GroupEditorMetadata?,
+        allGroupTags: Set<String>,
+        allProxyTags: Set<String>,
+    ): GroupEditorMetadata {
+        if (existingMeta != null) return existingMeta
+        val members = groupObj?.optJSONArray("outbounds")?.toStringList() ?: emptyList()
+        val selectedGroups = members.filter { it in allGroupTags }
+        val selectedProxies = members.filter { it in allProxyTags }
+        return GroupEditorMetadata(
+            icon = "",
+            includeRegex = "",
+            excludeRegex = "",
+            useAllProxies = false,
+            selectedGroupTags = selectedGroups,
+            selectedProxyTags = selectedProxies,
+            tolerance = groupObj?.optInt("tolerance", 50) ?: 50,
+        )
+    }
+
+    fun buildGroupObject(
+        base: JSONObject?,
+        tag: String,
+        type: String,
+        outbounds: List<String>,
+        defaultOutbound: String = "",
+        url: String = "",
+        interval: String = "",
+        tolerance: Int = 50,
+        idleTimeout: String = "",
+        interruptExistConnections: Boolean = false,
+    ): JSONObject {
+        val obj = if (base != null) JSONObject(base.toString()) else JSONObject()
+        val normalizedType = type.trim().lowercase().ifEmpty { "selector" }
+        obj.put("type", normalizedType)
+        obj.put("tag", tag.trim())
+        obj.put("outbounds", JSONArray(outbounds))
+        if (interruptExistConnections) {
+            obj.put("interrupt_exist_connections", true)
+        } else {
+            obj.remove("interrupt_exist_connections")
+        }
+        if (normalizedType == "urltest") {
+            obj.remove("default")
+            putOrRemoveString(obj, "url", url)
+            putOrRemoveString(obj, "interval", interval)
+            if (tolerance > 0) obj.put("tolerance", tolerance) else obj.remove("tolerance")
+            putOrRemoveString(obj, "idle_timeout", idleTimeout)
+        } else {
+            putOrRemoveString(obj, "default", defaultOutbound)
+            obj.remove("url")
+            obj.remove("interval")
+            obj.remove("tolerance")
+            obj.remove("idle_timeout")
+        }
+        return obj
+    }
+
+    private fun putOrRemoveString(obj: JSONObject, key: String, value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) obj.remove(key) else obj.put(key, trimmed)
+    }
+
+    private fun normalizeServerPorts(raw: String): List<String> =
+        raw.split(',', ';', '\n')
+            .map { it.trim().replace('-', ':') }
+            .filter { it.isNotEmpty() }
+
+    private fun normalizeHopInterval(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.all(Char::isDigit)) "${trimmed}s" else trimmed
+    }
+
+    fun formatRelativeTime(timestampMs: Long?, nowMs: Long = System.currentTimeMillis(), isZh: Boolean = true): String {
+        if (timestampMs == null || timestampMs <= 0L) return if (isZh) "未知" else "Unknown"
+        val diffSec = ((nowMs - timestampMs) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> if (isZh) "刚刚" else "just now"
+            diffSec < 3600L -> {
+                val m = diffSec / 60L
+                if (isZh) "${m}分钟前" else "${m}m ago"
+            }
+            diffSec < 86400L -> {
+                val h = diffSec / 3600L
+                if (isZh) "${h}小时前" else "${h}h ago"
+            }
+            diffSec < 7L * 86400L -> {
+                val d = diffSec / 86400L
+                if (isZh) "${d}天前" else "${d}d ago"
+            }
+            diffSec < 30L * 86400L -> {
+                val w = diffSec / (7L * 86400L)
+                if (isZh) "${w}周前" else "${w}w ago"
+            }
+            diffSec < 365L * 86400L -> {
+                val mo = diffSec / (30L * 86400L)
+                if (isZh) "${mo}个月前" else "${mo}mo ago"
+            }
+            else -> {
+                val y = diffSec / (365L * 86400L)
+                if (isZh) "${y}年前" else "${y}y ago"
+            }
+        }
+    }
+
     private val ruleStructuralKeys = setOf(
         "outbound", "action", "invert", "outboundTag", "type", "mode", "rules", "method",
         "no_drop", "timeout", "override_address", "override_port", "network_strategy",
@@ -615,17 +1077,17 @@ object ConfigJSONHelper {
         base: JSONObject,
         conditions: List<RouteRuleConditionDraft>,
         outboundTag: String,
+        removedKeys: Set<String> = emptySet(),
     ): JSONObject {
         val obj = JSONObject(base.toString())
-        for (key in RouteRuleConditionCatalog.supportedKeys) {
+        // Non-destructive: only clear keys explicitly edited or removed so unknown rule keys remain untouched.
+        for (key in removedKeys) {
             obj.remove(key)
         }
-        val toRemove = obj.keys().asSequence().filter { it !in ruleStructuralKeys }.toList()
-        for (key in toRemove) obj.remove(key)
-
         for (cond in conditions) {
             val key = cond.key.trim()
             if (key.isEmpty()) continue
+            obj.remove(key)
             when {
                 key in RouteRuleConditionCatalog.booleanKeys -> obj.put(key, cond.boolValue)
                 key in RouteRuleConditionCatalog.integerScalarKeys -> {

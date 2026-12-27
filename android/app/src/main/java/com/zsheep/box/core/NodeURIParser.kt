@@ -412,7 +412,7 @@ object NodeURIParser {
         require(port in 1..65535) { "Server port must be between 1 and 65535." }
         val query = parseQueryParams(uri.rawQuery)
         val parsedServerPorts = parseHysteria2ServerPorts(
-            queryMPort = query["mport"],
+            queryMPort = query["mport"] ?: query["ports"],
             queryServerPorts = query["server_ports"] ?: query["server-ports"],
             authorityPorts = authorityPorts,
         )
@@ -441,7 +441,10 @@ object NodeURIParser {
         }
         if (parsedServerPorts.isNotEmpty()) {
             result.put("server_ports", JSONArray(parsedServerPorts))
-            val hop = query["hop_interval"]?.nonEmpty() ?: query["hop-interval"]?.nonEmpty()
+            val hop = query["hop_interval"]?.nonEmpty()
+                ?: query["hop-interval"]?.nonEmpty()
+                ?: query["hopInterval"]?.nonEmpty()
+                ?: query["hop"]?.nonEmpty()
             if (hop != null) {
                 result.put("hop_interval", if (hop.all { it.isDigit() }) "${hop}s" else hop)
             }
@@ -481,7 +484,7 @@ object NodeURIParser {
         val colonIdx = hostPort.indexOf(':', startIndex = searchFrom)
         if (colonIdx < 0) return uri to null
         val portSpec = hostPort.substring(colonIdx + 1)
-        if ('-' !in portSpec && ',' !in portSpec) return uri to null
+        if ('-' !in portSpec && ',' !in portSpec && ';' !in portSpec) return uri to null
         val hostOnly = hostPort.substring(0, colonIdx)
         val rebuiltAuthority = authority.substring(0, hostPortStart) + hostOnly + ":443"
         val rebuiltUri = uri.substring(0, authStart) + rebuiltAuthority + uri.substring(authEnd)
