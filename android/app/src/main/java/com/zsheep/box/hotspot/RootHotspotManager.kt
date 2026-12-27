@@ -72,6 +72,14 @@ class RootHotspotManager(context: Context) {
     private var lastApiSecret: String = ""
     @Volatile
     private var lastHelperStartError: String? = null
+    @Volatile
+    private var lastLogger: ((String) -> Unit)? = null
+
+    private data class ClashApiResult(
+        val ok: Boolean,
+        val statusCode: Int,
+        val detail: String = "",
+    )
 
     fun cleanupScriptFile(): File = File(appContext.filesDir, "hotspot_cleanup.sh")
     private fun applyScriptFile(): File = File(appContext.filesDir, "hotspot_apply.sh")
@@ -314,6 +322,7 @@ class RootHotspotManager(context: Context) {
         preResolvedDecision: ModeDecision? = null,
         logger: (String) -> Unit = {},
     ): HotspotRuntimeState = opMutex.withLock {
+        lastLogger = logger
         val config = currentConfig()
         val upstream = findUpstreamInterface()
         val detected = discoverDownstreamInterfaces(upstream)
@@ -677,6 +686,7 @@ class RootHotspotManager(context: Context) {
         baseKernelJSON: String,
         logger: (String) -> Unit = {},
     ) = opMutex.withLock {
+        lastLogger = logger
         val current = _state.value
         if (!current.isActive || current.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY) return@withLock
         val validNew = newUpstreamIface?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) } ?: return@withLock
@@ -711,6 +721,7 @@ class RootHotspotManager(context: Context) {
     }
 
     suspend fun stopAndCleanup(logger: (String) -> Unit = {}) = opMutex.withLock {
+        lastLogger = null
         stopHelperProcessLocked()
         runCleanupFileLocked(logger)
         releaseLocks()
@@ -755,6 +766,7 @@ class RootHotspotManager(context: Context) {
             }
             runCatching { pidFile.delete() }
         }
+        lastLogger = null
         lastHelperPid = null
         lastApiPort = 0
         lastApiSecret = ""
@@ -858,9 +870,10 @@ class RootHotspotManager(context: Context) {
             return null
         }
 
-        // Remove any root-owned stale hotspot_cache.db from an earlier run so the helper
-        // always starts with the inherited selector & clash_mode state from libbox.
+        // Terminate any orphaned helper process, and remove root-owned stale hotspot_cache.db
+        // so the helper always starts cleanly with the inherited selector & clash_mode state.
         val launchCmd = buildString {
+            append("if command -v pkill >/dev/null 2>&1; then pkill -KILL -f '/[l]ibsingbox_root\\.so' 2>/dev/null || true; fi; ")
             append("rm -f '$safePid' '$safeCache' '${safeCache}-journal' '${safeCache}.lock'; : > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
             append("if command -v nohup >/dev/null 2>&1; then ")
             append("nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
@@ -878,7 +891,7 @@ class RootHotspotManager(context: Context) {
             return null
         }
 
-        // Poll up to 5 seconds waiting for loopback clash_api port to accept TCP while PID stays alive
+        // Poll up to 5 seconds using authenticated GET /version so we never mistake an orphaned helper for our fresh instance.
         val apiPort = if (HotspotInterfaceMatcher.isValidPort(config.helperApiPort)) {
             config.helperApiPort
         } else {
@@ -893,7 +906,7 @@ class RootHotspotManager(context: Context) {
                 logger("(hotspot) root helper (pid=$pid) exited prematurely: $tail")
                 return null
             }
-            if (isLoopbackPortOpen(apiPort)) {
+            if (sendClashApiRequest(apiPort, apiSecret, "GET", "/version").ok) {
                 ready = true
                 break
             }
@@ -901,13 +914,18 @@ class RootHotspotManager(context: Context) {
         if (!ready) {
             val tail = readHelperLogTailViaRoot()
             lastHelperStartError = "timeout waiting 127.0.0.1:$apiPort: $tail"
-            logger("(hotspot) root helper (pid=$pid) did not open 127.0.0.1:$apiPort within 5s: $tail")
+            logger("(hotspot) root helper (pid=$pid) did not respond on 127.0.0.1:$apiPort within 5s: $tail")
             stopHelperProcessLocked()
             return null
         }
         lastApiPort = apiPort
         lastApiSecret = apiSecret
-        syncRuntimeStateToHelper(apiPort, apiSecret, initialClashMode, selectedOutbounds)
+        val (latestMode, latestSelections) = snapshotLibboxRoutingState()
+        val effectiveMode = latestMode ?: initialClashMode
+        val effectiveSelections = LinkedHashMap<String, String>(selectedOutbounds).apply {
+            putAll(latestSelections)
+        }
+        syncRuntimeStateToHelper(apiPort, apiSecret, effectiveMode, effectiveSelections, logger)
         logger("(hotspot) root helper started pid=$pid api=127.0.0.1:$apiPort")
         return pid
     }
@@ -919,15 +937,22 @@ class RootHotspotManager(context: Context) {
         if (trimmed.isEmpty()) return
         val secret = lastApiSecret
         withContext(Dispatchers.IO) {
-            val ok = sendClashApiRequest(
+            val res = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PATCH",
                 path = "/configs",
                 jsonBody = JSONObject().put("mode", trimmed).toString(),
             )
-            if (ok) {
-                sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+            if (res.ok) {
+                val closeRes = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+                lastLogger?.invoke(
+                    "(hotspot) helper mode -> '$trimmed' (HTTP ${res.statusCode}, close=${closeRes.statusCode})",
+                )
+            } else {
+                lastLogger?.invoke(
+                    "(hotspot) helper mode -> '$trimmed' failed: HTTP ${res.statusCode} ${res.detail}".trim(),
+                )
             }
         }
     }
@@ -939,16 +964,23 @@ class RootHotspotManager(context: Context) {
         val secret = lastApiSecret
         withContext(Dispatchers.IO) {
             val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
-            val ok = sendClashApiRequest(
+            val res = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PUT",
                 path = "/proxies/$encodedGroup",
                 jsonBody = JSONObject().put("name", outboundTag).toString(),
             )
-            if (ok) {
+            if (res.ok) {
                 // Close active keep-alive TCP & UDP sockets in helper so switched node applies immediately.
-                sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+                val closeRes = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+                lastLogger?.invoke(
+                    "(hotspot) helper selector '$groupTag' -> '$outboundTag' (HTTP ${res.statusCode}, close=${closeRes.statusCode})",
+                )
+            } else {
+                lastLogger?.invoke(
+                    "(hotspot) helper selector '$groupTag' -> '$outboundTag' failed: HTTP ${res.statusCode} ${res.detail}".trim(),
+                )
             }
         }
     }
@@ -958,7 +990,12 @@ class RootHotspotManager(context: Context) {
         if (port <= 0) return
         val secret = lastApiSecret
         withContext(Dispatchers.IO) {
-            sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+            val res = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
+            if (res.ok) {
+                lastLogger?.invoke("(hotspot) helper connections closed (HTTP ${res.statusCode})")
+            } else {
+                lastLogger?.invoke("(hotspot) helper close connections failed: HTTP ${res.statusCode} ${res.detail}".trim())
+            }
         }
     }
 
@@ -967,26 +1004,39 @@ class RootHotspotManager(context: Context) {
         secret: String,
         clashMode: String?,
         selections: Map<String, String>,
+        logger: (String) -> Unit = {},
     ) = withContext(Dispatchers.IO) {
         if (!clashMode.isNullOrBlank()) {
-            sendClashApiRequest(
+            val res = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PATCH",
                 path = "/configs",
                 jsonBody = JSONObject().put("mode", clashMode).toString(),
             )
+            if (!res.ok) {
+                logger("(hotspot) helper initial mode '$clashMode' sync failed: HTTP ${res.statusCode} ${res.detail}".trim())
+            }
         }
+        var syncedCount = 0
         for ((groupTag, outboundTag) in selections) {
             if (groupTag.isBlank() || outboundTag.isBlank()) continue
             val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
-            sendClashApiRequest(
+            val res = sendClashApiRequest(
                 port = port,
                 secret = secret,
                 method = "PUT",
                 path = "/proxies/$encodedGroup",
                 jsonBody = JSONObject().put("name", outboundTag).toString(),
             )
+            if (res.ok) {
+                syncedCount++
+            } else {
+                logger("(hotspot) helper initial selector '$groupTag' -> '$outboundTag' failed: HTTP ${res.statusCode} ${res.detail}".trim())
+            }
+        }
+        if (syncedCount > 0 || !clashMode.isNullOrBlank()) {
+            logger("(hotspot) helper inherited mode=${clashMode ?: "-"} selectors=$syncedCount")
         }
     }
 
@@ -996,8 +1046,10 @@ class RootHotspotManager(context: Context) {
         method: String,
         path: String,
         jsonBody: String? = null,
-    ): Boolean = runCatching {
-        if (!HotspotInterfaceMatcher.isValidPort(port)) return@runCatching false
+    ): ClashApiResult = runCatching {
+        if (!HotspotInterfaceMatcher.isValidPort(port)) {
+            return@runCatching ClashApiResult(false, -1, "invalid port $port")
+        }
         val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
         Socket().use { sock ->
             sock.soTimeout = 1500
@@ -1020,11 +1072,30 @@ class RootHotspotManager(context: Context) {
                 out.write(bodyBytes)
             }
             out.flush()
-            val statusLine = sock.getInputStream().bufferedReader(Charsets.UTF_8).readLine() ?: return@runCatching false
+            val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
+            val statusLine = reader.readLine() ?: return@runCatching ClashApiResult(false, -1, "empty HTTP response")
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
-            code in 200..299
+            if (code in 200..299) {
+                return@runCatching ClashApiResult(true, code)
+            }
+            while (true) {
+                val h = reader.readLine() ?: break
+                if (h.isEmpty()) break
+            }
+            val snippet = buildString {
+                var lines = 0
+                while (lines < 3 && length < 200) {
+                    val line = reader.readLine() ?: break
+                    if (isNotEmpty()) append(' ')
+                    append(line.trim())
+                    lines++
+                }
+            }.take(200)
+            ClashApiResult(false, code, snippet)
         }
-    }.getOrDefault(false)
+    }.getOrElse { err ->
+        ClashApiResult(false, -1, err.message ?: err.javaClass.simpleName)
+    }
 
     private suspend fun snapshotLibboxRoutingState(): Pair<String?, Map<String, String>> = withContext(Dispatchers.IO) {
         coroutineScope {
@@ -1144,13 +1215,6 @@ class RootHotspotManager(context: Context) {
         val res = shell.exec("kill -0 $pid 2>/dev/null", 2_000L)
         return res.isSuccess
     }
-
-    private fun isLoopbackPortOpen(port: Int): Boolean = runCatching {
-        Socket().use { sock ->
-            sock.connect(InetSocketAddress("127.0.0.1", port), 150)
-            true
-        }
-    }.getOrDefault(false)
 
     private fun rotateHelperLogIfNeeded(logFile: File) {
         if (logFile.exists() && logFile.length() > 512L * 1024L) {

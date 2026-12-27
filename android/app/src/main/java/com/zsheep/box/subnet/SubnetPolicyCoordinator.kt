@@ -109,6 +109,7 @@ class SubnetPolicyCoordinator(
             }
             try {
                 client.selectOutbound(group.tag, target)
+                runCatching { client.closeConnections() }
                 VpnController.syncHotspotSelectOutbound(group.tag, target)
                 synchronized(lock) {
                     lastAppliedSelection[group.tag] = target

@@ -154,7 +154,12 @@ class DashboardRuntimeHolder(context: Context) {
     fun setClashMode(mode: String) {
         scope.launch {
             runCatching { Libbox.newStandaloneCommandClient()?.setClashMode(mode) }
-                .onSuccess { if (it != null) VpnController.syncHotspotClashMode(mode) }
+                .onSuccess { result ->
+                    if (result != null) {
+                        runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+                        VpnController.syncHotspotClashMode(mode)
+                    }
+                }
         }
     }
 
@@ -162,9 +167,14 @@ class DashboardRuntimeHolder(context: Context) {
         scope.launch {
             runCatching {
                 Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
-            }.onSuccess {
-                groupsClient.markGroupSelected(groupTag, outboundTag)
-                VpnController.syncHotspotSelectOutbound(groupTag, outboundTag)
+            }.onSuccess { result ->
+                if (result != null) {
+                    // sing-box v1.11.0 Selector.NewConnectionEx does not track routed connections in
+                    // interruptGroup; close active sockets explicitly so switched node applies immediately.
+                    runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+                    groupsClient.markGroupSelected(groupTag, outboundTag)
+                    VpnController.syncHotspotSelectOutbound(groupTag, outboundTag)
+                }
             }
         }
     }
