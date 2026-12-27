@@ -51,6 +51,7 @@ import com.zsheep.box.ui.screens.EditProfileScreen
 import com.zsheep.box.ui.screens.ExternalControllerScreen
 import com.zsheep.box.ui.screens.GeneralSettingsScreen
 import com.zsheep.box.ui.screens.GroupsScreen
+import com.zsheep.box.ui.screens.HotspotShareScreen
 import com.zsheep.box.ui.screens.LogsScreen
 import com.zsheep.box.ui.screens.MitMCertificateScreen
 import com.zsheep.box.ui.screens.MitMHostnamesScreen
@@ -179,6 +180,7 @@ fun AppNavHost(
                     onOpenMitMHostnames = { pid -> navController.navigate(AppRoutes.mitmHostnames(pid)) },
                     onOpenRewriteRules = { pid -> navController.navigate(AppRoutes.rewriteRules(pid)) },
                     onOpenRewriteHistory = { pid -> navController.navigate(AppRoutes.rewriteHistory(pid)) },
+                    onOpenHotspotShare = { navController.navigate(AppRoutes.HOTSPOT_SHARE) },
                 )
             }
 
@@ -197,6 +199,7 @@ fun AppNavHost(
                     onOpenLogs = { navController.navigate(AppRoutes.LOGS) },
                     onOpenVpnSettings = { navController.navigate(AppRoutes.VPN_SETTINGS) },
                     onOpenPerAppProxy = { navController.navigate(AppRoutes.PER_APP_PROXY) },
+                    onOpenHotspotShare = { navController.navigate(AppRoutes.HOTSPOT_SHARE) },
                     onOpenProfileReload = { navController.navigate(AppRoutes.PROFILE_RELOAD) },
                     onOpenProfileOverride = { navController.navigate(AppRoutes.PROFILE_OVERRIDE) },
                     onOpenExternalController = { navController.navigate(AppRoutes.EXTERNAL_CONTROLLER) },
@@ -395,6 +398,13 @@ fun AppNavHost(
 
             composable(AppRoutes.PER_APP_PROXY) {
                 PerAppProxyScreen(onBack = { navController.popBackStack() })
+            }
+
+            composable(AppRoutes.HOTSPOT_SHARE) {
+                HotspotShareScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenVpnSettings = { navController.navigate(AppRoutes.VPN_SETTINGS) },
+                )
             }
 
             composable(AppRoutes.GENERAL_SETTINGS) {

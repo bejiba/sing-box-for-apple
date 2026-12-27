@@ -24,6 +24,10 @@ import com.zsheep.box.R
 import com.zsheep.box.data.db.ProfileRepository
 import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
+import com.zsheep.box.hotspot.HotspotConfigPreprocessor
+import com.zsheep.box.hotspot.HotspotRuntimeState
+import com.zsheep.box.hotspot.HotspotShareMode
+import com.zsheep.box.hotspot.RootHotspotManager
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyCoordinator
 import com.zsheep.box.subnet.SubnetPolicyStore
@@ -69,6 +73,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var boxService: BoxService? = null
     private var tunPfd: ParcelFileDescriptor? = null
     private var subnetCoordinator: SubnetPolicyCoordinator? = null
+    private lateinit var hotspotManager: RootHotspotManager
 
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var interfaceListener: InterfaceUpdateListener? = null
@@ -80,6 +85,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         prefs = SharedPreferencesStore.getInstance(this)
         profileRepo = ProfileRepository(this)
         subnetStore = SubnetPolicyStore.getInstance(this)
+        hotspotManager = RootHotspotManager(this)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
         VpnController.activeService = this
     }
@@ -170,6 +176,23 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return coord.reloadAndApply()
     }
 
+    suspend fun refreshHotspotState(probeRoot: Boolean = true): HotspotRuntimeState {
+        val state = hotspotManager.refreshState(
+            vpnActive = boxService != null,
+            probeRoot = probeRoot,
+        )
+        VpnController.updateHotspotState(state)
+        return state
+    }
+
+    suspend fun cleanupHotspotRules(): String {
+        val msg = hotspotManager.forceCleanupResiduals { line ->
+            runCatching { commandServer?.writeMessage(line) }
+        }
+        VpnController.updateHotspotState(hotspotManager.state.value)
+        return msg
+    }
+
     private suspend fun startTunnelInternal() {
         lifecycleMutex.withLock {
             if (boxService != null) {
@@ -232,7 +255,25 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             server.writeMessage("(subnet) active group(s): ${prepResult.injectedTags.joinToString(", ")}")
         }
 
-        val service = Libbox.newService(prepResult.kernelJSON, this)
+        val hotspotConfig = prefs.getHotspotShareConfig()
+        val hotspotIp = if (hotspotConfig.enabled && hotspotConfig.mode == HotspotShareMode.LAN_PROXY) {
+            hotspotManager.selectActiveHotspotInterface(hotspotConfig)?.ipv4
+        } else {
+            null
+        }
+        val hsPrep = HotspotConfigPreprocessor.prepareConfigForKernel(
+            rawJSON = prepResult.kernelJSON,
+            config = hotspotConfig,
+            hotspotIp = hotspotIp,
+        )
+        for (warning in hsPrep.warnings) {
+            server.writeMessage("(hotspot) $warning")
+        }
+        if (hsPrep.injectedInboundTags.isNotEmpty()) {
+            server.writeMessage("(hotspot) injected inbound(s): ${hsPrep.injectedInboundTags.joinToString(", ")}")
+        }
+
+        val service = Libbox.newService(hsPrep.kernelJSON, this)
             ?: throw IllegalStateException("Failed to create sing-box service.")
         boxService = service
         service.start()
@@ -244,9 +285,20 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             debounceMs = 400L,
             logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
         ).also { it.start() }
+
+        val hsState = hotspotManager.applyAfterTunnelStarted { msg ->
+            runCatching { commandServer?.writeMessage(msg) }
+        }
+        VpnController.updateHotspotState(hsState)
     }
 
-    private fun stopCoreLocked() {
+    private suspend fun stopCoreLocked() {
+        if (::hotspotManager.isInitialized) {
+            hotspotManager.stopAndCleanup { msg ->
+                runCatching { commandServer?.writeMessage(msg) }
+            }
+            VpnController.updateHotspotState(hotspotManager.state.value)
+        }
         subnetCoordinator?.stop()
         subnetCoordinator = null
         runCatching { commandServer?.setService(null) }
@@ -260,6 +312,12 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun cleanupSynchronously() {
+        runCatching {
+            if (::hotspotManager.isInitialized) {
+                hotspotManager.cleanupSynchronously()
+                VpnController.updateHotspotState(hotspotManager.state.value)
+            }
+        }
         runCatching { subnetCoordinator?.stop() }
         subnetCoordinator = null
         runCatching { commandServer?.setService(null) }
@@ -369,6 +427,11 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
             val excludeDefault = prefs.isExcludeDefaultRoute()
             val useSubRanges = prefs.isAutoRouteUseSubRanges()
+            val hsConfig = prefs.getHotspotShareConfig()
+            val needsSysCompatZeroRoute = hsConfig.enabled &&
+                hsConfig.mode == HotspotShareMode.SYSTEM_COMPAT &&
+                hsConfig.systemCompatZeroRoute &&
+                !excludeDefault
             val v4Routes = options.inet4RouteAddress
             val v6Routes = options.inet6RouteAddress
             val hasExplicitV4 = v4Routes != null && v4Routes.hasNext()
@@ -455,6 +518,11 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
             }
 
+            if (needsSysCompatZeroRoute) {
+                // Android 14-16 OEM tethering checks LinkProperties for a 0.0.0.0/32 route match
+                // when split /1 routes are used; add 0.0.0.0/32 so upstream resolves to this VPN tunnel.
+                runCatching { builder.addRoute("0.0.0.0", 32) }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val excl4 = options.inet4RouteExcludeAddress
                 while (excl4 != null && excl4.hasNext()) {

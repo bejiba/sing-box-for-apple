@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.WifiTethering
 import android.net.Uri
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -103,6 +104,7 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit,
     onOpenVpnSettings: () -> Unit,
     onOpenPerAppProxy: () -> Unit,
+    onOpenHotspotShare: () -> Unit,
     onOpenProfileReload: () -> Unit,
     onOpenProfileOverride: () -> Unit,
     onOpenExternalController: () -> Unit,
@@ -180,6 +182,14 @@ fun SettingsScreen(
                         icon = Icons.Default.Apps,
                         iconTint = colors.accentBlue,
                         onClick = onOpenPerAppProxy,
+                    )
+                    CardDivider(startIndent = 47.dp)
+                    SettingNavigationRow(
+                        title = l10n("Hotspot Share", "热点共享"),
+                        subtitle = l10n("Wi-Fi / USB tethering proxy", "Wi-Fi 热点与 USB 共享代理"),
+                        icon = Icons.Default.WifiTethering,
+                        iconTint = colors.accentBlue,
+                        onClick = onOpenHotspotShare,
                     )
                     CardDivider(startIndent = 47.dp)
                     SettingNavigationRow(

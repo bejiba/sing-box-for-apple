@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import com.zsheep.box.hotspot.HotspotRuntimeState
+import com.zsheep.box.hotspot.RootHotspotManager
 import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,9 @@ object VpnController {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _hotspotState = MutableStateFlow(HotspotRuntimeState())
+    val hotspotState: StateFlow<HotspotRuntimeState> = _hotspotState.asStateFlow()
+
     @Volatile
     internal var activeService: BoxVpnService? = null
 
@@ -41,6 +46,10 @@ object VpnController {
 
     internal fun setError(message: String?) {
         _lastError.value = message
+    }
+
+    internal fun updateHotspotState(state: HotspotRuntimeState) {
+        _hotspotState.value = state
     }
 
     fun clearError() {
@@ -111,6 +120,28 @@ object VpnController {
     suspend fun reloadSubnetPolicies(): String {
         val service = activeService ?: return "stopped"
         return service.reloadSubnetPolicies()
+    }
+
+    suspend fun refreshHotspotState(context: Context, probeRoot: Boolean = true): HotspotRuntimeState {
+        val service = activeService
+        if (service != null) {
+            return service.refreshHotspotState(probeRoot = probeRoot)
+        }
+        val mgr = RootHotspotManager(context.applicationContext)
+        val state = mgr.refreshState(vpnActive = false, probeRoot = probeRoot)
+        updateHotspotState(state)
+        return state
+    }
+
+    suspend fun cleanupHotspotRules(context: Context): String {
+        val service = activeService
+        if (service != null) {
+            return service.cleanupHotspotRules()
+        }
+        val mgr = RootHotspotManager(context.applicationContext)
+        val msg = mgr.forceCleanupResiduals()
+        updateHotspotState(mgr.state.value)
+        return msg
     }
 
     fun serviceLogFile(context: Context): File =

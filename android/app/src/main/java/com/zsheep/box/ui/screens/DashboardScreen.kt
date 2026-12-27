@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SentimentSatisfied
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SyncAlt
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +68,7 @@ import com.zsheep.box.R
 import com.zsheep.box.model.ConfigJSONHelper
 import com.zsheep.box.service.ProxySpeedTracker
 import com.zsheep.box.service.VpnConnectionState
+import com.zsheep.box.hotspot.HotspotBandHint
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.ui.components.CardActionPillButton
 import com.zsheep.box.ui.components.CardDivider
@@ -95,6 +97,7 @@ fun DashboardScreen(
     onOpenMitMHostnames: (Long) -> Unit,
     onOpenRewriteRules: (Long) -> Unit,
     onOpenRewriteHistory: (Long) -> Unit,
+    onOpenHotspotShare: () -> Unit,
 ) {
     val colors = SurgeTheme.colors
     val vpnStatus by VpnController.status.collectAsState()
@@ -108,6 +111,7 @@ fun DashboardScreen(
     val proxyUpSpeed by runtime.connectionsClient.proxyUplinkSpeed.collectAsState()
     val proxyDownSpeed by runtime.connectionsClient.proxyDownlinkSpeed.collectAsState()
     val dnsRecords by runtime.connectionsClient.dnsCacheRecords.collectAsState()
+    val hotspotState by VpnController.hotspotState.collectAsState()
 
     var showProfileSheet by remember { mutableStateOf(false) }
 
@@ -404,6 +408,82 @@ fun DashboardScreen(
                         iconTint = colors.accentBlue,
                         value = if (isConnected || statusSnap != null) dnsRecords.size.toString() else "0",
                         label = stringResource(R.string.stat_dns_cache),
+                    )
+                }
+            }
+        }
+
+        // Hotspot Share Status Card (Android)
+        item {
+            GroupedCard(cornerRadius = 14.dp, contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenHotspotShare),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                (if (hotspotState.isActive) colors.green else colors.accentBlue)
+                                    .copy(alpha = 0.14f),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WifiTethering,
+                            contentDescription = null,
+                            tint = if (hotspotState.isActive) colors.green else colors.accentBlue,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = l10n("Hotspot Share", "热点共享"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.primaryText,
+                        )
+                        val detail = buildString {
+                            if (hotspotState.isActive) {
+                                append(hotspotModeTitle(hotspotState.effectiveMode))
+                                if (hotspotState.activeInterface.isNotEmpty()) {
+                                    append(" · ${hotspotState.activeInterface}")
+                                }
+                                if (hotspotState.connectedClients > 0) {
+                                    append(" · ${hotspotState.connectedClients} ")
+                                    append(l10n("client(s)", "设备"))
+                                }
+                                if (hotspotState.bandHint == HotspotBandHint.BAND_2_4GHZ) {
+                                    append(" · 2.4GHz")
+                                }
+                            } else if (!hotspotState.lastError.isNullOrEmpty()) {
+                                append(l10n("Attention needed", "需要检查状态"))
+                            } else {
+                                append(l10n("Tap to configure Wi-Fi / USB sharing", "点击配置 Wi-Fi 热点或 USB 共享"))
+                            }
+                        }
+                        Text(
+                            text = detail,
+                            fontSize = 12.sp,
+                            color = when {
+                                hotspotState.isActive -> colors.green
+                                !hotspotState.lastError.isNullOrEmpty() -> colors.orange
+                                else -> colors.secondaryText
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    CardActionPillButton(
+                        text = if (hotspotState.isActive) l10n("Manage", "管理") else l10n("Setup", "配置"),
+                        onClick = onOpenHotspotShare,
                     )
                 }
             }

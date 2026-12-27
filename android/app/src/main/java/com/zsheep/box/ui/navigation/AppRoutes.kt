@@ -30,6 +30,7 @@ object AppRoutes {
 
     const val VPN_SETTINGS = "vpn_settings"
     const val PER_APP_PROXY = "per_app_proxy"
+    const val HOTSPOT_SHARE = "hotspot_share"
     const val GENERAL_SETTINGS = "general_settings"
     const val LOGS = "logs"
     const val SERVICE_LOG = "service_log"

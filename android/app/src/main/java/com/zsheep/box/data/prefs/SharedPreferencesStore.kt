@@ -2,6 +2,8 @@ package com.zsheep.box.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.zsheep.box.hotspot.HotspotShareConfig
+import com.zsheep.box.hotspot.HotspotShareMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,6 +148,135 @@ class SharedPreferencesStore private constructor(context: Context) {
         prefs.edit().putBoolean(KEY_BOOT_AUTO_CONNECT, enabled).apply()
     }
 
+    fun isHotspotShareEnabled(): Boolean = prefs.getBoolean(KEY_HS_ENABLED, false)
+    fun setHotspotShareEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_ENABLED, enabled).apply()
+    }
+
+    fun getHotspotShareMode(): HotspotShareMode =
+        HotspotShareMode.fromValue(prefs.getInt(KEY_HS_MODE, HotspotShareMode.ROOT_HYBRID_DIRECT.value))
+    fun setHotspotShareMode(mode: HotspotShareMode) {
+        prefs.edit().putInt(KEY_HS_MODE, mode.value).apply()
+    }
+
+    fun getHotspotManualInterface(): String = prefs.getString(KEY_HS_MANUAL_IFACE, "") ?: ""
+    fun setHotspotManualInterface(iface: String) {
+        prefs.edit().putString(KEY_HS_MANUAL_IFACE, iface.trim()).apply()
+    }
+
+    fun getHotspotRedirPort(): Int =
+        prefs.getInt(KEY_HS_REDIR_PORT, HotspotShareConfig.DEFAULT_REDIR_PORT).coerceIn(1, 65535)
+    fun setHotspotRedirPort(port: Int) {
+        prefs.edit().putInt(KEY_HS_REDIR_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun getHotspotDnsPort(): Int =
+        prefs.getInt(KEY_HS_DNS_PORT, HotspotShareConfig.DEFAULT_DNS_PORT).coerceIn(1, 65535)
+    fun setHotspotDnsPort(port: Int) {
+        prefs.edit().putInt(KEY_HS_DNS_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun getHotspotLanProxyPort(): Int =
+        prefs.getInt(KEY_HS_LAN_PORT, HotspotShareConfig.DEFAULT_LAN_PROXY_PORT).coerceIn(1, 65535)
+    fun setHotspotLanProxyPort(port: Int) {
+        prefs.edit().putInt(KEY_HS_LAN_PORT, port.coerceIn(1, 65535)).apply()
+    }
+
+    fun getHotspotLanProxyUsername(): String = prefs.getString(KEY_HS_LAN_USER, "") ?: ""
+    fun setHotspotLanProxyUsername(username: String) {
+        prefs.edit().putString(KEY_HS_LAN_USER, username).apply()
+    }
+
+    fun getHotspotLanProxyPassword(): String = prefs.getString(KEY_HS_LAN_PASS, "") ?: ""
+    fun setHotspotLanProxyPassword(password: String) {
+        prefs.edit().putString(KEY_HS_LAN_PASS, password).apply()
+    }
+
+    fun isHotspotHijackDns(): Boolean = prefs.getBoolean(KEY_HS_HIJACK_DNS, true)
+    fun setHotspotHijackDns(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_HIJACK_DNS, enabled).apply()
+    }
+
+    fun isHotspotBlockIpv6(): Boolean = prefs.getBoolean(KEY_HS_BLOCK_IPV6, true)
+    fun setHotspotBlockIpv6(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_BLOCK_IPV6, enabled).apply()
+    }
+
+    fun isHotspotDisableTetherOffload(): Boolean = prefs.getBoolean(KEY_HS_DISABLE_OFFLOAD, true)
+    fun setHotspotDisableTetherOffload(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_DISABLE_OFFLOAD, enabled).apply()
+    }
+
+    fun isHotspotSysctlTuning(): Boolean = prefs.getBoolean(KEY_HS_SYSCTL_TUNING, false)
+    fun setHotspotSysctlTuning(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_SYSCTL_TUNING, enabled).apply()
+    }
+
+    fun isHotspotKeepAwake(): Boolean = prefs.getBoolean(KEY_HS_KEEP_AWAKE, true)
+    fun setHotspotKeepAwake(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_KEEP_AWAKE, enabled).apply()
+    }
+
+    fun isHotspotSystemCompatZeroRoute(): Boolean = prefs.getBoolean(KEY_HS_SYS_COMPAT_ZERO_ROUTE, false)
+    fun setHotspotSystemCompatZeroRoute(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HS_SYS_COMPAT_ZERO_ROUTE, enabled).apply()
+    }
+
+    fun getHotspotShareConfig(): HotspotShareConfig = HotspotShareConfig(
+        enabled = isHotspotShareEnabled(),
+        mode = getHotspotShareMode(),
+        manualInterface = getHotspotManualInterface(),
+        redirPort = getHotspotRedirPort(),
+        dnsPort = getHotspotDnsPort(),
+        lanProxyPort = getHotspotLanProxyPort(),
+        lanProxyUsername = getHotspotLanProxyUsername(),
+        lanProxyPassword = getHotspotLanProxyPassword(),
+        hijackDns = isHotspotHijackDns(),
+        blockIpv6 = isHotspotBlockIpv6(),
+        disableTetherOffload = isHotspotDisableTetherOffload(),
+        enableSysctlTuning = isHotspotSysctlTuning(),
+        keepAwake = isHotspotKeepAwake(),
+        systemCompatZeroRoute = isHotspotSystemCompatZeroRoute(),
+    )
+
+    fun saveHotspotShareConfig(config: HotspotShareConfig) {
+        prefs.edit()
+            .putBoolean(KEY_HS_ENABLED, config.enabled)
+            .putInt(KEY_HS_MODE, config.mode.value)
+            .putString(KEY_HS_MANUAL_IFACE, config.manualInterface.trim())
+            .putInt(KEY_HS_REDIR_PORT, config.redirPort.coerceIn(1, 65535))
+            .putInt(KEY_HS_DNS_PORT, config.dnsPort.coerceIn(1, 65535))
+            .putInt(KEY_HS_LAN_PORT, config.lanProxyPort.coerceIn(1, 65535))
+            .putString(KEY_HS_LAN_USER, config.lanProxyUsername)
+            .putString(KEY_HS_LAN_PASS, config.lanProxyPassword)
+            .putBoolean(KEY_HS_HIJACK_DNS, config.hijackDns)
+            .putBoolean(KEY_HS_BLOCK_IPV6, config.blockIpv6)
+            .putBoolean(KEY_HS_DISABLE_OFFLOAD, config.disableTetherOffload)
+            .putBoolean(KEY_HS_SYSCTL_TUNING, config.enableSysctlTuning)
+            .putBoolean(KEY_HS_KEEP_AWAKE, config.keepAwake)
+            .putBoolean(KEY_HS_SYS_COMPAT_ZERO_ROUTE, config.systemCompatZeroRoute)
+            .apply()
+    }
+
+    fun resetHotspotShareSettings() {
+        prefs.edit()
+            .remove(KEY_HS_ENABLED)
+            .remove(KEY_HS_MODE)
+            .remove(KEY_HS_MANUAL_IFACE)
+            .remove(KEY_HS_REDIR_PORT)
+            .remove(KEY_HS_DNS_PORT)
+            .remove(KEY_HS_LAN_PORT)
+            .remove(KEY_HS_LAN_USER)
+            .remove(KEY_HS_LAN_PASS)
+            .remove(KEY_HS_HIJACK_DNS)
+            .remove(KEY_HS_BLOCK_IPV6)
+            .remove(KEY_HS_DISABLE_OFFLOAD)
+            .remove(KEY_HS_SYSCTL_TUNING)
+            .remove(KEY_HS_KEEP_AWAKE)
+            .remove(KEY_HS_SYS_COMPAT_ZERO_ROUTE)
+            .apply()
+    }
+
     fun resetGeneralSettings() {
         prefs.edit()
             .remove(KEY_LOG_LEVEL)
@@ -186,6 +317,20 @@ class SharedPreferencesStore private constructor(context: Context) {
         private const val KEY_PER_APP_MODE = "per_app_proxy_mode"
         private const val KEY_PER_APP_PACKAGES = "per_app_proxy_packages"
         private const val KEY_BOOT_AUTO_CONNECT = "boot_auto_connect"
+        private const val KEY_HS_ENABLED = "hotspot_share_enabled"
+        private const val KEY_HS_MODE = "hotspot_share_mode"
+        private const val KEY_HS_MANUAL_IFACE = "hotspot_share_manual_iface"
+        private const val KEY_HS_REDIR_PORT = "hotspot_share_redir_port"
+        private const val KEY_HS_DNS_PORT = "hotspot_share_dns_port"
+        private const val KEY_HS_LAN_PORT = "hotspot_share_lan_port"
+        private const val KEY_HS_LAN_USER = "hotspot_share_lan_user"
+        private const val KEY_HS_LAN_PASS = "hotspot_share_lan_pass"
+        private const val KEY_HS_HIJACK_DNS = "hotspot_share_hijack_dns"
+        private const val KEY_HS_BLOCK_IPV6 = "hotspot_share_block_ipv6"
+        private const val KEY_HS_DISABLE_OFFLOAD = "hotspot_share_disable_offload"
+        private const val KEY_HS_SYSCTL_TUNING = "hotspot_share_sysctl_tuning"
+        private const val KEY_HS_KEEP_AWAKE = "hotspot_share_keep_awake"
+        private const val KEY_HS_SYS_COMPAT_ZERO_ROUTE = "hotspot_share_sys_compat_zero_route"
 
         @Volatile
         private var INSTANCE: SharedPreferencesStore? = null
