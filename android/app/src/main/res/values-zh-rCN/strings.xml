@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">sing-box</string>
+    <string name="vpn_channel_name">sing-box VPN 服务</string>
+    <string name="vpn_notification_title">sing-box 正在运行</string>
+    <string name="vpn_notification_text">VPN 隧道已连接</string>
+    <string name="stop">停止</string>
+    <string name="start">启动</string>
+
+    <string name="tab_dashboard">仪表台</string>
+    <string name="tab_groups">策略组</string>
+    <string name="tab_settings">设置</string>
+
+    <string name="mode_rule">规则</string>
+    <string name="mode_direct">直连</string>
+    <string name="mode_global">全局</string>
+
+    <string name="card_status">状态</string>
+    <string name="card_traffic">速率</string>
+    <string name="card_traffic_total">流量</string>
+    <string name="label_memory">内存</string>
+    <string name="label_goroutine">Goroutine</string>
+    <string name="label_uplink">上传</string>
+    <string name="label_downlink">下载</string>
+
+    <string name="stat_active_connections">活跃连接</string>
+    <string name="stat_route_rules">路由规则</string>
+    <string name="stat_dns_cache">DNS缓存</string>
+
+    <string name="mitm_title">MitM</string>
+    <string name="mitm_desc">使用中间人（MitM）攻击解密 HTTPS 流量，以进行检查和高级功能</string>
+    <string name="ca_certificate">CA 证书</string>
+    <string name="hostnames">主机名</string>
+
+    <string name="rewrite_title">重写</string>
+    <string name="rewrite_desc">重定向请求、修改请求/响应头或使用脚本扩展</string>
+    <string name="rewrite_records">重写记录</string>
+</resources>

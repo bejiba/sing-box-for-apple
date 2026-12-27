@@ -1,0 +1,186 @@
+name: Build Android (sing-box APK)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Android build variant"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Debug
+          - Release
+      libbox_url:
+        description: "Optional direct URL to a zipped libbox.aar (overrides LIBBOX_AAR_URL var/secret)"
+        required: false
+        default: ""
+        type: string
+      sing_box_ref:
+        description: "Fallback SagerNet/sing-box git ref if building libbox.aar from source"
+        required: false
+        default: "v1.11.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-sfa:
+    name: Build SFA (.apk)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
+      LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_AAR_URL || secrets.LIBBOX_AAR_URL }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.11.0' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27 & CMake / Build-Tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Cache libbox.aar
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/libs/libbox.aar
+            android/app/libs/libbox-sources.jar
+          key: libbox-android-${{ env.SING_BOX_REF }}-go1.22.7-${{ hashFiles('patches/**') }}
+
+      - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
+        if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.7"
+          cache: false
+
+      - name: Prepare libbox.aar
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/libs
+          if [ -f "android/app/libs/libbox.aar" ]; then
+            echo "libbox.aar already present."
+            exit 0
+          fi
+
+          if [ -n "${LIBBOX_URL:-}" ]; then
+            echo "Downloading libbox.aar from configured URL..."
+            curl -fSL "$LIBBOX_URL" -o /tmp/libbox.archive
+            if [[ "$LIBBOX_URL" == *.aar ]]; then
+              mv /tmp/libbox.archive android/app/libs/libbox.aar
+            else
+              mkdir -p /tmp/libbox_extract
+              unzip -q /tmp/libbox.archive -d /tmp/libbox_extract
+              FOUND=$(find /tmp/libbox_extract -maxdepth 4 -type f -name "libbox.aar" | head -n 1)
+              if [ -z "$FOUND" ]; then
+                echo "::error::Archive did not contain libbox.aar"
+                exit 1
+              fi
+              mv "$FOUND" android/app/libs/libbox.aar
+              rm -rf /tmp/libbox.archive /tmp/libbox_extract
+            fi
+          else
+            echo "Building libbox.aar from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.22.7..."
+            go version
+            export PATH="$(go env GOPATH)/bin:${PATH}"
+            WORKSPACE_DIR="$(pwd)"
+            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
+            git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
+            pushd /tmp/sing-box-core
+            SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
+            if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
+              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
+                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
+                exit 1
+              fi
+              echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
+              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
+              git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
+            fi
+            make lib_install
+            go run ./cmd/internal/build_libbox -target android
+            popd
+            FOUND=$(find /tmp/sing-box-core -maxdepth 4 -type f -name "libbox.aar" | head -n 1)
+            if [ -z "$FOUND" ]; then
+              echo "::error::Failed to locate built libbox.aar"
+              exit 1
+            fi
+            cp "$FOUND" android/app/libs/libbox.aar
+            SOURCES_JAR="$(dirname "$FOUND")/libbox-sources.jar"
+            if [ -f "$SOURCES_JAR" ]; then
+              cp "$SOURCES_JAR" android/app/libs/libbox-sources.jar
+            fi
+            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
+          fi
+          ls -lh android/app/libs/
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('android/gradle/wrapper/**', 'android/**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-android-
+
+      - name: Bootstrap Gradle wrapper & build Android APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper --gradle-version 8.10.2
+          fi
+          chmod +x ./gradlew
+          if [ "${BUILD_CONFIGURATION}" = "Debug" ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            ./gradlew assembleRelease --no-daemon
+          fi
+
+      - name: Run unit tests
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Collect APKs
+        run: |
+          mkdir -p android_packages
+          find android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} android_packages/ \;
+          ls -lh android_packages/
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SFA-Android-${{ env.BUILD_CONFIGURATION }}
+          path: android_packages/*.apk
+          retention-days: 30

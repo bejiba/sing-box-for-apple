@@ -1,0 +1,203 @@
+package com.zsheep.box.ui.viewmodel
+
+import android.content.Context
+import com.zsheep.box.data.db.ProfileEntity
+import com.zsheep.box.data.db.ProfileRepository
+import com.zsheep.box.data.prefs.SharedPreferencesStore
+import com.zsheep.box.model.ConfigJSONHelper
+import com.zsheep.box.model.MitMSettings
+import com.zsheep.box.model.SurgeStyleStore
+import com.zsheep.box.service.BoxCommandClient
+import com.zsheep.box.service.BoxCommandType
+import com.zsheep.box.service.VpnConnectionState
+import com.zsheep.box.service.VpnController
+import com.zsheep.box.subnet.SubnetPolicyStore
+import io.nekohasekai.libbox.Libbox
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class DashboardProfileMeta(
+    val selectedProfile: ProfileEntity? = null,
+    val allProfiles: List<ProfileEntity> = emptyList(),
+    val routeRulesCount: Int = 0,
+    val groupIcons: Map<String, String> = emptyMap(),
+    val mitmSettings: MitMSettings = MitMSettings(),
+    val rewriteRulesCount: Int = 0,
+    val rewriteHistoryCount: Int = 0,
+)
+
+class DashboardRuntimeHolder(context: Context) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefs = SharedPreferencesStore.getInstance(appContext)
+    private val profileRepo = ProfileRepository(appContext)
+    private val surgeStore = SurgeStyleStore.getInstance(appContext)
+    private val subnetStore = SubnetPolicyStore.getInstance(appContext)
+
+    val statusClient = BoxCommandClient(appContext, BoxCommandType.STATUS)
+    val clashModeClient = BoxCommandClient(appContext, BoxCommandType.CLASH_MODE)
+    val connectionsClient = BoxCommandClient(appContext, BoxCommandType.CONNECTIONS)
+    val groupsClient = BoxCommandClient(appContext, BoxCommandType.GROUPS)
+    val logClient = BoxCommandClient(appContext, BoxCommandType.LOG, logMaxLines = prefs.getMaxLogLines())
+
+    private val _profileMeta = MutableStateFlow(DashboardProfileMeta())
+    val profileMeta: StateFlow<DashboardProfileMeta> = _profileMeta.asStateFlow()
+
+    @Volatile
+    private var isForeground = true
+
+    init {
+        scope.launch {
+            profileRepo.observeProfiles().collectLatest { list ->
+                refreshMeta(list)
+            }
+        }
+        scope.launch {
+            prefs.selectedProfileIdFlow.collectLatest {
+                refreshMeta(profileRepo.list())
+            }
+        }
+        scope.launch {
+            prefs.profileUpdateSignal.collectLatest {
+                refreshMeta(profileRepo.list())
+            }
+        }
+        scope.launch {
+            VpnController.status.collectLatest { state ->
+                when (state) {
+                    VpnConnectionState.STARTED -> if (isForeground) connectAll()
+                    VpnConnectionState.STOPPED -> disconnectAll(clearState = true)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    suspend fun refreshMeta(knownProfiles: List<ProfileEntity>? = null) = withContext(Dispatchers.IO) {
+        val list = knownProfiles ?: profileRepo.list()
+        var selectedId = prefs.getSelectedProfileId()
+        var selected = list.firstOrNull { it.id == selectedId }
+        if (selected == null && list.isNotEmpty()) {
+            selected = list.first()
+            prefs.setSelectedProfileId(selected.id)
+            selectedId = selected.id
+        }
+        if (selected == null) {
+            _profileMeta.value = DashboardProfileMeta(allProfiles = list)
+            return@withContext
+        }
+        val raw = runCatching { selected.readContent() }.getOrDefault("{}")
+        val summary = ConfigJSONHelper.summary(raw, selected.id, surgeStore, subnetStore)
+        val groupMeta = surgeStore.groupMetadata(selected.id)
+        val icons = groupMeta.mapValues { it.value.icon }.filterValues { it.isNotBlank() }
+        val mitm = surgeStore.mitmSettings(selected.id)
+        val rewriteCount = surgeStore.rewriteRules(selected.id).size
+        val historyCount = surgeStore.rewriteHistory(selected.id).size
+        _profileMeta.value = DashboardProfileMeta(
+            selectedProfile = selected,
+            allProfiles = list,
+            routeRulesCount = summary.rulesCount,
+            groupIcons = icons,
+            mitmSettings = mitm,
+            rewriteRulesCount = rewriteCount,
+            rewriteHistoryCount = historyCount,
+        )
+    }
+
+    fun onForegroundResume() {
+        isForeground = true
+        if (VpnController.status.value == VpnConnectionState.STARTED) {
+            connectAll()
+        }
+        scope.launch { refreshMeta() }
+    }
+
+    fun onBackgroundStop() {
+        isForeground = false
+        // Preserve displayed values (clearState = false) while pausing background polling sockets
+        disconnectAll(clearState = false)
+    }
+
+    fun connectAll() {
+        statusClient.connect()
+        clashModeClient.connect()
+        connectionsClient.connect()
+        groupsClient.connect()
+        logClient.connect()
+    }
+
+    fun disconnectAll(clearState: Boolean) {
+        statusClient.disconnect(clearState = clearState)
+        clashModeClient.disconnect(clearState = clearState)
+        connectionsClient.disconnect(clearState = clearState)
+        groupsClient.disconnect(clearState = clearState)
+        logClient.disconnect(clearState = clearState)
+    }
+
+    fun selectProfile(profile: ProfileEntity) {
+        scope.launch {
+            prefs.setSelectedProfileId(profile.id)
+            refreshMeta()
+            if (VpnController.status.value == VpnConnectionState.STARTED) {
+                VpnController.reloadService()
+            }
+        }
+    }
+
+    fun setClashMode(mode: String) {
+        scope.launch {
+            runCatching { Libbox.newStandaloneCommandClient()?.setClashMode(mode) }
+        }
+    }
+
+    fun selectOutbound(groupTag: String, outboundTag: String) {
+        scope.launch {
+            runCatching { Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag) }
+        }
+    }
+
+    fun urlTest(groupTag: String) {
+        scope.launch {
+            runCatching { Libbox.newStandaloneCommandClient()?.urlTest(groupTag) }
+        }
+    }
+
+    fun closeConnection(connectionId: String) {
+        scope.launch {
+            runCatching { Libbox.newStandaloneCommandClient()?.closeConnection(connectionId) }
+        }
+    }
+
+    fun closeAllConnections() {
+        scope.launch {
+            runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+        }
+    }
+
+    fun toggleMitM(enabled: Boolean) {
+        scope.launch {
+            val pid = _profileMeta.value.selectedProfile?.id ?: return@launch
+            val current = surgeStore.mitmSettings(pid)
+            surgeStore.saveMitMSettings(current.copy(enabled = enabled), pid)
+            prefs.notifyProfileUpdated()
+            refreshMeta()
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var INSTANCE: DashboardRuntimeHolder? = null
+
+        fun getInstance(context: Context): DashboardRuntimeHolder =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: DashboardRuntimeHolder(context.applicationContext).also { INSTANCE = it }
+            }
+    }
+}
