@@ -50,7 +50,6 @@ import coil.compose.AsyncImage
 import com.zsheep.box.ui.theme.SurgeTheme
 import java.util.Locale
 
-@Composable
 fun l10n(en: String, zh: String): String {
     val lang = Locale.getDefault().language.lowercase()
     return if (lang.startsWith("zh")) zh else en
