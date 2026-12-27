@@ -607,7 +607,7 @@ fun SubnetGroupEditorScreen(
 
     val monitor = remember { NetworkEnvironmentMonitor(context) }
     var envSnapshot by remember { mutableStateOf(monitor.probeCurrentSnapshot()) }
-    val needsLocPerm = rules.any { it.type.requiresLocationPermission } && !monitor.hasFineLocationPermission()
+    val needsLocPerm = rules.any { rule -> rule.type.requiresLocationPermission } && !monitor.hasFineLocationPermission()
 
     Scaffold(
         containerColor = colors.groupedBackground,

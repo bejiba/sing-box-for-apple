@@ -50,9 +50,16 @@ class SubnetPolicyStore private constructor(context: Context) {
         saveRootLocked(root)
     }
 
-    fun upsertGroup(group: SubnetGroupConfig, profileId: Long) = synchronized(lock) {
+    fun group(tag: String, profileId: Long): SubnetGroupConfig? = synchronized(lock) {
+        groups(profileId).firstOrNull { it.tag == tag }
+    }
+
+    fun upsertGroup(group: SubnetGroupConfig, profileId: Long, originalTag: String? = null) = synchronized(lock) {
         val root = loadRootLocked()
         val current = (root.profiles[profileId.toString()] ?: emptyList()).toMutableList()
+        if (originalTag != null && originalTag != group.tag) {
+            current.removeIf { it.tag == originalTag }
+        }
         val idx = current.indexOfFirst { it.tag == group.tag }
         if (idx >= 0) current[idx] = group else current.add(group)
         root.profiles[profileId.toString()] = current
