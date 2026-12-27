@@ -191,7 +191,8 @@ fun MitMCertificateScreen(
                                 putExtra(Intent.EXTRA_STREAM, uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, l10n("Export CA Certificate", "导出 CA 证书")))
+                            val chooserTitle = l10n("Export CA Certificate", "导出 CA 证书")
+                            context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
