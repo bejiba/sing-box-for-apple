@@ -725,32 +725,30 @@ fun SubnetGroupEditorScreen(
         }
     }
 
-    var tag by remember(profileId, initialTag) {
+    var tag: String by remember(profileId, initialTag) {
         mutableStateOf(existing?.tag ?: if (initialTag != "__new__") initialTag else "")
     }
-    var defaultOutbound by remember(profileId, initialTag) {
-        mutableStateOf(
-            existing?.defaultOutbound?.ifEmpty { null }?.let {
-                if (configStore.isLoaded) configStore.displayPolicyName(it) else it
-            } ?: "DIRECT",
-        )
+    var defaultOutbound: String by remember(profileId, initialTag) {
+        val initialDefault = existing?.defaultOutbound?.ifEmpty { null }?.let {
+            if (configStore.isLoaded) configStore.displayPolicyName(it) else it
+        } ?: "DIRECT"
+        mutableStateOf(initialDefault)
     }
-    var enabled by remember(profileId, initialTag) { mutableStateOf(existing?.enabled ?: true) }
-    var interruptConnections by remember(profileId, initialTag) {
+    var enabled: Boolean by remember(profileId, initialTag) { mutableStateOf(existing?.enabled ?: true) }
+    var interruptConnections: Boolean by remember(profileId, initialTag) {
         mutableStateOf(existing?.interruptExistConnections ?: true)
     }
-    var rules by remember(profileId, initialTag) {
-        mutableStateOf(
-            existing?.rules?.map { rule ->
-                rule.copy(
-                    outboundTag = if (configStore.isLoaded) {
-                        configStore.displayPolicyName(rule.outboundTag)
-                    } else {
-                        rule.outboundTag
-                    },
-                )
-            } ?: emptyList(),
-        )
+    var rules: List<SubnetRuleItem> by remember(profileId, initialTag) {
+        val initialRules: List<SubnetRuleItem> = existing?.rules?.map { rule ->
+            rule.copy(
+                outboundTag = if (configStore.isLoaded) {
+                    configStore.displayPolicyName(rule.outboundTag)
+                } else {
+                    rule.outboundTag
+                },
+            )
+        } ?: emptyList()
+        mutableStateOf(initialRules)
     }
     var editRulesMode by remember { mutableStateOf(false) }
 
@@ -1207,7 +1205,7 @@ fun SubnetGroupEditorScreen(
                             ) {
                                 if (editRulesMode) {
                                     CircleMinusButton(
-                                        onClick = { rules = rules.toMutableList().also { it.removeAt(idx) } },
+                                        onClick = { rules = rules.filterIndexed { i, _ -> i != idx } },
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                 }
@@ -1257,7 +1255,7 @@ fun SubnetGroupEditorScreen(
                                     }
                                 } else {
                                     IconButton(onClick = {
-                                        rules = rules.toMutableList().also { it.removeAt(idx) }
+                                        rules = rules.filterIndexed { i, _ -> i != idx }
                                     }) {
                                         Icon(Icons.Default.Delete, contentDescription = null, tint = colors.red, modifier = Modifier.size(18.dp))
                                     }
