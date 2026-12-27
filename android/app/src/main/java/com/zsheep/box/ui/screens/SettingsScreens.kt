@@ -527,7 +527,7 @@ fun LogsScreen(
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
-                        runCatching { Libbox.newStandaloneCommandClient()?.resetSystem() }
+                        runCatching { Libbox.newStandaloneCommandClient()?.resetLog() }
                     }) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.red)
                     }
@@ -815,7 +815,7 @@ fun CoreScreen(onBack: () -> Unit) {
             }
             OutlinedButton(
                 onClick = {
-                    runCatching { Libbox.newStandaloneCommandClient()?.resetSystem() }
+                    runCatching { Libbox.newStandaloneCommandClient()?.resetLog() }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {

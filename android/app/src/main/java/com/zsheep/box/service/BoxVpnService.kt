@@ -684,24 +684,6 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
-
-    override fun systemCertificates(): StringIterator {
-        val pems = ArrayList<String>()
-        runCatching {
-            val ks = KeyStore.getInstance("AndroidCAStore")
-            ks.load(null, null)
-            val aliases = ks.aliases()
-            while (aliases.hasMoreElements()) {
-                val alias = aliases.nextElement()
-                val cert = ks.getCertificate(alias) as? X509Certificate ?: continue
-                val b64 = Base64.getMimeEncoder(64, byteArrayOf('\n'.code.toByte())).encodeToString(cert.encoded)
-                pems.add("-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n")
-            }
-        }
-        return StringListIterator(pems)
-    }
-
     // --- CommandServerHandler ---
 
     override fun serviceReload() {
