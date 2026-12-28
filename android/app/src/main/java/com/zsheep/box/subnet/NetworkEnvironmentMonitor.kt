@@ -318,7 +318,7 @@ class NetworkEnvironmentMonitor(
         }
         val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
-        val subId = if (netType != PhysicalNetworkType.CELLULAR) {
+        val candidateSubId: Int? = if (netType != PhysicalNetworkType.CELLULAR) {
             // While on Wi-Fi/Wired, getActiveDataSubscriptionId() may linger on the old cellular SIM;
             // getDefaultDataSubscriptionId() reflects user SIM switches immediately.
             defaultSubId ?: activeApiSubId ?: callbackSubId
@@ -328,7 +328,8 @@ class NetworkEnvironmentMonitor(
             specifierSubId
         } else {
             activeApiSubId ?: callbackSubId ?: defaultSubId ?: specifierSubId
-        } ?: return SimProbeResult()
+        }
+        val subId: Int = candidateSubId ?: return SimProbeResult()
 
         var slotLabel: String? = null
         var carrierName: String? = null
