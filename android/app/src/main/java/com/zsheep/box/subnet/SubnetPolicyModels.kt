@@ -9,10 +9,14 @@ enum class SubnetConditionType(val raw: String, val labelEn: String, val labelZh
     BSSID("BSSID", "BSSID", "BSSID"),
     ROUTER("ROUTER", "Router IP", "路由器 IP"),
     TYPE("TYPE", "Network Type", "网络类型"),
+    SIM("SIM", "SIM Slot", "SIM 卡槽"),
     ;
 
     val requiresLocationPermission: Boolean
         get() = this == SSID || this == BSSID
+
+    val requiresPhoneStatePermission: Boolean
+        get() = this == SIM
 
     companion object {
         fun fromRaw(raw: String): SubnetConditionType? =
@@ -29,6 +33,16 @@ enum class PhysicalNetworkType(val raw: String) {
 
     companion object {
         val selectableCases: List<PhysicalNetworkType> = listOf(WIFI, CELLULAR, WIRED)
+    }
+}
+
+enum class SimSlot(val raw: String) {
+    SIM1("SIM1"),
+    SIM2("SIM2"),
+    ;
+
+    companion object {
+        val selectableCases: List<SimSlot> = listOf(SIM1, SIM2)
     }
 }
 
@@ -67,12 +81,15 @@ data class NetworkEnvironmentSnapshot(
     val bssid: String? = null,
     val router: String? = null,
     val interfaceName: String? = null,
+    val activeDataSimSlot: String? = null,
+    val activeDataSimCarrier: String? = null,
+    val activeDataSubscriptionId: Int = -1,
     val timestampMs: Long = System.currentTimeMillis(),
 ) {
     val normalizedBssid: String? = bssid?.let { SubnetMatcher.normalizeBSSID(it) }
 
     val environmentKey: String
-        get() = "${type.raw}|${ssid.orEmpty()}|${normalizedBssid.orEmpty()}|${router.orEmpty()}|${interfaceName.orEmpty()}"
+        get() = "${type.raw}|${ssid.orEmpty()}|${normalizedBssid.orEmpty()}|${router.orEmpty()}|${interfaceName.orEmpty()}|${activeDataSimSlot.orEmpty()}|$activeDataSubscriptionId"
 }
 
 data class SubnetMatchResult(
@@ -138,6 +155,26 @@ object SubnetMatcher {
                     else -> snapshot.type.raw == expected
                 }
             }
+            SubnetConditionType.SIM -> {
+                if (snapshot.type != PhysicalNetworkType.CELLULAR) return false
+                val normalizedPattern = normalizeSimSlot(pattern)
+                val activeSlot = normalizeSimSlot(snapshot.activeDataSimSlot)
+                if (normalizedPattern != null) {
+                    activeSlot == normalizedPattern
+                } else {
+                    val carrier = snapshot.activeDataSimCarrier?.takeIf { it.isNotEmpty() } ?: return false
+                    wildcardMatch(pattern = pattern, value = carrier, caseInsensitive = true)
+                }
+            }
+        }
+    }
+
+    fun normalizeSimSlot(raw: String?): String? {
+        val compact = raw?.trim()?.uppercase()?.replace(" ", "")?.replace("-", "")?.replace("_", "") ?: return null
+        return when (compact) {
+            "SIM1", "SLOT1", "1" -> SimSlot.SIM1.raw
+            "SIM2", "SLOT2", "2" -> SimSlot.SIM2.raw
+            else -> null
         }
     }
 

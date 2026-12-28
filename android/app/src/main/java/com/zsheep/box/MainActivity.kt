@@ -39,6 +39,10 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { _ -> }
 
+    private val phoneStatePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event) {
             Lifecycle.Event.ON_RESUME -> runtime.onForegroundResume()
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
                     runtime = runtime,
                     onToggleVpn = { handleVpnToggleRequest() },
                     onRequestLocationPermission = { requestFineLocationPermission() },
+                    onRequestPhoneStatePermission = { requestPhoneStatePermission() },
                 )
             }
         }
@@ -101,6 +106,12 @@ class MainActivity : ComponentActivity() {
     private fun requestFineLocationPermission() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             locationPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+    }
+
+    private fun requestPhoneStatePermission() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            phoneStatePermLauncher.launch(Manifest.permission.READ_PHONE_STATE)
         }
     }
 

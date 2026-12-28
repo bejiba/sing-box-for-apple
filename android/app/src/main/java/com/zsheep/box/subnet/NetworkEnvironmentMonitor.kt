@@ -2,16 +2,23 @@ package com.zsheep.box.subnet
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TelephonyNetworkSpecifier
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,18 +27,28 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
+import java.util.concurrent.Executors
 
 class NetworkEnvironmentMonitor(
     private val context: Context,
     private val debounceMs: Long = 400L,
 ) {
+    private val appContext = context.applicationContext
     private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val wifiManager =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val subscriptionManager =
+        appContext.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+    private val telephonyManager =
+        appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val callbackExecutor = Executors.newSingleThreadExecutor()
 
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var subscriptionsChangedListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
+    private var telephonyCallback: Any? = null
+    private var dataSubReceiver: BroadcastReceiver? = null
     private var debounceJob: Job? = null
     private var latestWifiInfo: WifiInfo? = null
     private var listener: ((NetworkEnvironmentSnapshot) -> Unit)? = null
@@ -72,6 +89,47 @@ class NetworkEnvironmentMonitor(
         runCatching {
             connectivityManager.registerNetworkCallback(request, cb)
         }
+
+        val subListener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+            override fun onSubscriptionsChanged() {
+                scheduleProbe()
+            }
+        }
+        subscriptionsChangedListener = subListener
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                subscriptionManager?.addOnSubscriptionsChangedListener(callbackExecutor, subListener)
+            } else {
+                @Suppress("DEPRECATION")
+                subscriptionManager?.addOnSubscriptionsChangedListener(subListener)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val tCb = object : TelephonyCallback(), TelephonyCallback.ActiveDataSubscriptionIdListener {
+                override fun onActiveDataSubscriptionIdChanged(subId: Int) {
+                    scheduleProbe()
+                }
+            }
+            telephonyCallback = tCb
+            runCatching {
+                telephonyManager?.registerTelephonyCallback(callbackExecutor, tCb)
+            }
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                scheduleProbe()
+            }
+        }
+        dataSubReceiver = receiver
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED")
+                addAction(SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+            }
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
     }
 
     fun stop() {
@@ -79,6 +137,20 @@ class NetworkEnvironmentMonitor(
         debounceJob = null
         callback?.let { runCatching { connectivityManager.unregisterNetworkCallback(it) } }
         callback = null
+        subscriptionsChangedListener?.let { listenerRef ->
+            runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(listenerRef) }
+        }
+        subscriptionsChangedListener = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (telephonyCallback as? TelephonyCallback)?.let { cb ->
+                runCatching { telephonyManager?.unregisterTelephonyCallback(cb) }
+            }
+        }
+        telephonyCallback = null
+        dataSubReceiver?.let { receiver ->
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+        dataSubReceiver = null
         listener = null
     }
 
@@ -94,9 +166,8 @@ class NetworkEnvironmentMonitor(
     @SuppressLint("MissingPermission")
     fun probeCurrentSnapshot(): NetworkEnvironmentSnapshot {
         val activeNetwork = findUnderlyingPhysicalNetwork()
-            ?: return NetworkEnvironmentSnapshot(type = PhysicalNetworkType.UNKNOWN)
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork)
-        val linkProps = connectivityManager.getLinkProperties(activeNetwork)
+        val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
+        val linkProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
 
         val netType = when {
             caps == null -> PhysicalNetworkType.UNKNOWN
@@ -106,6 +177,7 @@ class NetworkEnvironmentMonitor(
             else -> PhysicalNetworkType.UNKNOWN
         }
 
+        val simProbe = probeActiveDataSim(caps, netType)
         val router = extractGateway(linkProps)
         val ifName = linkProps?.interfaceName
 
@@ -131,6 +203,70 @@ class NetworkEnvironmentMonitor(
             bssid = bssid,
             router = router,
             interfaceName = ifName,
+            activeDataSimSlot = simProbe.slotLabel,
+            activeDataSimCarrier = simProbe.carrierName,
+            activeDataSubscriptionId = simProbe.subId,
+        )
+    }
+
+    private data class SimProbeResult(
+        val subId: Int = -1,
+        val slotLabel: String? = null,
+        val carrierName: String? = null,
+    )
+
+    @SuppressLint("MissingPermission")
+    private fun probeActiveDataSim(
+        caps: NetworkCapabilities?,
+        netType: PhysicalNetworkType,
+    ): SimProbeResult {
+        var subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        if (netType == PhysicalNetworkType.CELLULAR && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val specifierSubId = (caps?.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+                ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            if (specifierSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                subId = specifierSubId
+            }
+        }
+        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val activeSubId = runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
+                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+            if (activeSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                subId = activeSubId
+            }
+        }
+        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+            if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                subId = defaultSubId
+            }
+        }
+        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return SimProbeResult()
+        }
+
+        var slotLabel: String? = null
+        var carrierName: String? = null
+        if (hasPhoneStatePermission()) {
+            val info = runCatching { subscriptionManager?.getActiveSubscriptionInfo(subId) }.getOrNull()
+            if (info != null) {
+                if (info.simSlotIndex >= 0) {
+                    slotLabel = "SIM${info.simSlotIndex + 1}"
+                }
+                carrierName = info.carrierName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: info.displayName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        if (carrierName.isNullOrEmpty()) {
+            carrierName = runCatching {
+                telephonyManager?.createForSubscriptionId(subId)?.simOperatorName?.trim()
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+        return SimProbeResult(
+            subId = subId,
+            slotLabel = slotLabel,
+            carrierName = carrierName,
         )
     }
 
@@ -175,5 +311,8 @@ class NetworkEnvironmentMonitor(
     }
 
     fun hasFineLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun hasPhoneStatePermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
 }

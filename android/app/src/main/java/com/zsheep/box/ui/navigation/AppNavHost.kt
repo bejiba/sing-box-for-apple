@@ -83,6 +83,7 @@ fun AppNavHost(
     runtime: DashboardRuntimeHolder,
     onToggleVpn: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestPhoneStatePermission: () -> Unit,
 ) {
     val navController = rememberNavController()
     val colors = SurgeTheme.colors
@@ -256,6 +257,7 @@ fun AppNavHost(
                     profileId = pid,
                     initialTag = tag,
                     onRequestLocationPermission = onRequestLocationPermission,
+                    onRequestPhoneStatePermission = onRequestPhoneStatePermission,
                     onBack = { navController.popBackStack() },
                 )
             }

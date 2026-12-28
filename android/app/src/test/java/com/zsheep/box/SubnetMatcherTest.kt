@@ -69,4 +69,50 @@ class SubnetMatcherTest {
             SubnetMatcher.evaluate(group, NetworkEnvironmentSnapshot(type = PhysicalNetworkType.CELLULAR)).selectedOutbound,
         )
     }
+
+    @Test
+    fun switchesBetweenSim1AndSim2OnCellularAndIgnoresOnWifi() {
+        val group = SubnetGroupConfig(
+            tag = "DualSim",
+            rules = listOf(
+                SubnetRuleItem(type = SubnetConditionType.TYPE, pattern = "WIFI", outboundTag = "HomeWifiProxy"),
+                SubnetRuleItem(type = SubnetConditionType.SIM, pattern = "SIM1", outboundTag = "Sim1Proxy"),
+                SubnetRuleItem(type = SubnetConditionType.SIM, pattern = "sim 2", outboundTag = "Sim2Proxy"),
+            ),
+            defaultOutbound = "FallbackProxy",
+        )
+
+        val sim1Cellular = NetworkEnvironmentSnapshot(
+            type = PhysicalNetworkType.CELLULAR,
+            activeDataSimSlot = "SIM1",
+            activeDataSimCarrier = "China Mobile",
+            activeDataSubscriptionId = 1,
+        )
+        val sim2Cellular = NetworkEnvironmentSnapshot(
+            type = PhysicalNetworkType.CELLULAR,
+            activeDataSimSlot = "SIM2",
+            activeDataSimCarrier = "China Unicom",
+            activeDataSubscriptionId = 2,
+        )
+        val wifiWhileSim1Active = NetworkEnvironmentSnapshot(
+            type = PhysicalNetworkType.WIFI,
+            ssid = "Office",
+            activeDataSimSlot = "SIM1",
+            activeDataSubscriptionId = 1,
+        )
+
+        assertEquals("Sim1Proxy", SubnetMatcher.evaluate(group, sim1Cellular).selectedOutbound)
+        assertEquals("Sim2Proxy", SubnetMatcher.evaluate(group, sim2Cellular).selectedOutbound)
+        assertEquals("HomeWifiProxy", SubnetMatcher.evaluate(group, wifiWhileSim1Active).selectedOutbound)
+        assertEquals(false, sim1Cellular.environmentKey == sim2Cellular.environmentKey)
+
+        // Without explicit WIFI rule, SIM rule must not falsely match while connected to Wi-Fi
+        val simOnlyGroup = SubnetGroupConfig(
+            tag = "SimOnly",
+            rules = listOf(SubnetRuleItem(type = SubnetConditionType.SIM, pattern = "1", outboundTag = "Sim1Proxy")),
+            defaultOutbound = "FallbackProxy",
+        )
+        assertEquals("FallbackProxy", SubnetMatcher.evaluate(simOnlyGroup, wifiWhileSim1Active).selectedOutbound)
+        assertEquals("Sim1Proxy", SubnetMatcher.evaluate(simOnlyGroup, sim1Cellular).selectedOutbound)
+    }
 }

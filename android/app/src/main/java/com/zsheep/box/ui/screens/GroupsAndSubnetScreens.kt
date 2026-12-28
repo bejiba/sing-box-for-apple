@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +69,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zsheep.box.core.ConfigEditorStore
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.model.SurgeStyleStore
@@ -77,6 +81,7 @@ import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.subnet.NetworkEnvironmentMonitor
 import com.zsheep.box.subnet.PhysicalNetworkType
+import com.zsheep.box.subnet.SimSlot
 import com.zsheep.box.subnet.SubnetConditionType
 import com.zsheep.box.subnet.SubnetGroupConfig
 import com.zsheep.box.subnet.SubnetMatcher
@@ -698,6 +703,7 @@ fun SubnetGroupEditorScreen(
     profileId: Long,
     initialTag: String,
     onRequestLocationPermission: () -> Unit,
+    onRequestPhoneStatePermission: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -766,10 +772,34 @@ fun SubnetGroupEditorScreen(
     var quickRuleOutboundIndex by remember { mutableStateOf<Int?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     val monitor = remember { NetworkEnvironmentMonitor(context) }
     var envSnapshot by remember { mutableStateOf(monitor.probeCurrentSnapshot()) }
+    var permissionRefreshTick by remember { mutableStateOf(0) }
+
+    DisposableEffect(monitor, lifecycleOwner) {
+        monitor.start { snap ->
+            envSnapshot = snap
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick++
+                envSnapshot = monitor.probeCurrentSnapshot()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            monitor.stop()
+        }
+    }
+
+    val hasLocPerm = remember(permissionRefreshTick) { monitor.hasFineLocationPermission() }
+    val hasPhonePerm = remember(permissionRefreshTick) { monitor.hasPhoneStatePermission() }
     val needsLocPerm = (rules.any { it.type.requiresLocationPermission } || newCondType.requiresLocationPermission) &&
-        !monitor.hasFineLocationPermission()
+        !hasLocPerm
+    val needsPhonePerm = (rules.any { it.type.requiresPhoneStatePermission } || newCondType.requiresPhoneStatePermission) &&
+        !hasPhonePerm
 
     // Normalize display names if async load fallback happened
     val groupIcons = remember(profileId, configLoadedTick) {
@@ -940,10 +970,10 @@ fun SubnetGroupEditorScreen(
                                 checked = newCondType == t,
                                 onClick = {
                                     newCondType = t
-                                    newPattern = if (t == SubnetConditionType.TYPE) {
-                                        PhysicalNetworkType.CELLULAR.raw
-                                    } else {
-                                        ""
+                                    newPattern = when (t) {
+                                        SubnetConditionType.TYPE -> PhysicalNetworkType.CELLULAR.raw
+                                        SubnetConditionType.SIM -> SimSlot.SIM1.raw
+                                        else -> ""
                                     }
                                     ruleBuilderDirty = true
                                     showCondTypePicker = false
@@ -1087,6 +1117,36 @@ fun SubnetGroupEditorScreen(
                 }
             }
 
+            if (needsPhonePerm) {
+                item {
+                    GroupedCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRequestPhoneStatePermission() }
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = colors.orange)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = l10n("Phone Permission Required for SIM Slot", "匹配 SIM 卡槽需要电话状态权限"),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = l10n("Tap to grant Phone State permission to detect SIM1 / SIM2 switches.", "点击授权电话状态权限以识别 SIM1 / SIM2 切换。"),
+                                    fontSize = 12.sp,
+                                    color = colors.secondaryText,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Basic Info & Switches
             item {
                 SectionHeader(l10n("Basic", "基本设置"))
@@ -1117,6 +1177,23 @@ fun SubnetGroupEditorScreen(
                 SectionHeader(l10n("Live Network Diagnostics", "实时网络诊断"))
                 GroupedCard {
                     DiagnosticInfoRow(label = l10n("Network Type", "网络类型"), value = envSnapshot.type.raw)
+                    CardDivider()
+                    val simDiagValue = when {
+                        !hasPhonePerm -> envSnapshot.activeDataSimCarrier?.let { "$it (${l10n("grant perm for slot", "授权可识别卡槽")})" }
+                            ?: l10n("Permission needed", "需授权读取")
+                        !envSnapshot.activeDataSimSlot.isNullOrEmpty() -> {
+                            val carrierSuffix = envSnapshot.activeDataSimCarrier?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                            val standbySuffix = if (envSnapshot.type == PhysicalNetworkType.WIFI) {
+                                if (isZh) " (Wi-Fi 中)" else " (on Wi-Fi)"
+                            } else {
+                                ""
+                            }
+                            "${envSnapshot.activeDataSimSlot}$carrierSuffix$standbySuffix"
+                        }
+                        !envSnapshot.activeDataSimCarrier.isNullOrEmpty() -> envSnapshot.activeDataSimCarrier!!
+                        else -> "-"
+                    }
+                    DiagnosticInfoRow(label = l10n("Data SIM", "数据 SIM"), value = simDiagValue)
                     CardDivider()
                     DiagnosticInfoRow(label = "SSID", value = envSnapshot.ssid?.ifEmpty { "-" } ?: "-")
                     CardDivider()
@@ -1285,6 +1362,20 @@ fun SubnetGroupEditorScreen(
                                 },
                             )
                         }
+                    } else if (newCondType == SubnetConditionType.SIM) {
+                        val slots = SimSlot.selectableCases
+                        val normalized = SubnetMatcher.normalizeSimSlot(newPattern)
+                        val selectedIdx = slots.indexOfFirst { it.raw == normalized }.coerceAtLeast(0)
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            IosSegmentedControl(
+                                options = slots.map { it.raw },
+                                selectedIndex = selectedIdx,
+                                onSelect = { idx ->
+                                    newPattern = slots[idx].raw
+                                    ruleBuilderDirty = true
+                                },
+                            )
+                        }
                     } else {
                         val placeholder = when (newCondType) {
                             SubnetConditionType.SSID -> "HomeWiFi-*"
@@ -1324,7 +1415,7 @@ fun SubnetGroupEditorScreen(
                                     outboundTag = newRuleOutbound.trim(),
                                 )
                                 ruleBuilderDirty = false
-                                if (newCondType != SubnetConditionType.TYPE) {
+                                if (newCondType != SubnetConditionType.TYPE && newCondType != SubnetConditionType.SIM) {
                                     newPattern = ""
                                 }
                             }
@@ -1478,14 +1569,24 @@ private fun SubnetRuleEditModal(
                                 checked = condType == t,
                                 onClick = {
                                     condType = t
-                                    if (t == SubnetConditionType.TYPE &&
-                                        PhysicalNetworkType.selectableCases.none { it.raw.equals(pattern, ignoreCase = true) }
-                                    ) {
-                                        pattern = PhysicalNetworkType.CELLULAR.raw
-                                    } else if (t != SubnetConditionType.TYPE &&
-                                        PhysicalNetworkType.selectableCases.any { it.raw.equals(pattern, ignoreCase = true) }
-                                    ) {
-                                        pattern = ""
+                                    when (t) {
+                                        SubnetConditionType.TYPE -> {
+                                            if (PhysicalNetworkType.selectableCases.none { it.raw.equals(pattern, ignoreCase = true) }) {
+                                                pattern = PhysicalNetworkType.CELLULAR.raw
+                                            }
+                                        }
+                                        SubnetConditionType.SIM -> {
+                                            if (SubnetMatcher.normalizeSimSlot(pattern) == null) {
+                                                pattern = SimSlot.SIM1.raw
+                                            }
+                                        }
+                                        else -> {
+                                            if (PhysicalNetworkType.selectableCases.any { it.raw.equals(pattern, ignoreCase = true) } ||
+                                                SubnetMatcher.normalizeSimSlot(pattern) != null
+                                            ) {
+                                                pattern = ""
+                                            }
+                                        }
                                     }
                                     showCondPicker = false
                                 },
@@ -1570,6 +1671,17 @@ private fun SubnetRuleEditModal(
                                 options = types.map { it.raw },
                                 selectedIndex = selectedIdx,
                                 onSelect = { idx -> pattern = types[idx].raw },
+                            )
+                        }
+                    } else if (condType == SubnetConditionType.SIM) {
+                        val slots = SimSlot.selectableCases
+                        val normalized = SubnetMatcher.normalizeSimSlot(pattern)
+                        val selectedIdx = slots.indexOfFirst { it.raw == normalized }.coerceAtLeast(0)
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            IosSegmentedControl(
+                                options = slots.map { it.raw },
+                                selectedIndex = selectedIdx,
+                                onSelect = { idx -> pattern = slots[idx].raw },
                             )
                         }
                     } else {

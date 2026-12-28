@@ -120,7 +120,7 @@ class SubnetPolicyCoordinator(
                     "default"
                 }
                 logger?.invoke(
-                    "(subnet) '${group.tag}' -> '$target' ($reason, net=${snapshot.type.raw}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",
+                    "(subnet) '${group.tag}' -> '$target' ($reason, net=${snapshot.type.raw}, sim=${snapshot.activeDataSimSlot ?: "-"}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",
                 )
             } catch (e: Throwable) {
                 logger?.invoke("(subnet) selectOutbound failed for '${group.tag}' -> '$target': ${e.message}")
