@@ -16,6 +16,8 @@ import android.net.TelephonyNetworkSpecifier
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -28,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class NetworkEnvironmentMonitor(
     private val context: Context,
@@ -44,8 +47,11 @@ class NetworkEnvironmentMonitor(
         appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val callbackExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val startGeneration = AtomicLong(0L)
 
     private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
     private var subscriptionsChangedListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
     private var telephonyCallback: Any? = null
     private var dataSubReceiver: BroadcastReceiver? = null
@@ -90,18 +96,26 @@ class NetworkEnvironmentMonitor(
             connectivityManager.registerNetworkCallback(request, cb)
         }
 
-        val subListener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
-            override fun onSubscriptionsChanged() {
-                scheduleProbe()
+        val gen = startGeneration.incrementAndGet()
+        mainHandler.post {
+            if (startGeneration.get() != gen) return@post
+            subscriptionsChangedListener?.let { old ->
+                runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(old) }
+                subscriptionsChangedListener = null
             }
-        }
-        subscriptionsChangedListener = subListener
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                subscriptionManager?.addOnSubscriptionsChangedListener(callbackExecutor, subListener)
-            } else {
-                @Suppress("DEPRECATION")
-                subscriptionManager?.addOnSubscriptionsChangedListener(subListener)
+            runCatching {
+                val subListener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+                    override fun onSubscriptionsChanged() {
+                        scheduleProbe()
+                    }
+                }
+                subscriptionsChangedListener = subListener
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    subscriptionManager?.addOnSubscriptionsChangedListener(callbackExecutor, subListener)
+                } else {
+                    @Suppress("DEPRECATION")
+                    subscriptionManager?.addOnSubscriptionsChangedListener(subListener)
+                }
             }
         }
 
@@ -133,14 +147,17 @@ class NetworkEnvironmentMonitor(
     }
 
     fun stop() {
+        startGeneration.incrementAndGet()
         debounceJob?.cancel()
         debounceJob = null
         callback?.let { runCatching { connectivityManager.unregisterNetworkCallback(it) } }
         callback = null
-        subscriptionsChangedListener?.let { listenerRef ->
-            runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(listenerRef) }
+        mainHandler.post {
+            subscriptionsChangedListener?.let { subListener ->
+                runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(subListener) }
+                subscriptionsChangedListener = null
+            }
         }
-        subscriptionsChangedListener = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (telephonyCallback as? TelephonyCallback)?.let { cb ->
                 runCatching { telephonyManager?.unregisterTelephonyCallback(cb) }
