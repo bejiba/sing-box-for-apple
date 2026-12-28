@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -18,6 +19,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -51,10 +53,16 @@ class NetworkEnvironmentMonitor(
     private val startGeneration = AtomicLong(0L)
 
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var bestCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var bestUnderlyingNetwork: Network? = null
+    @Volatile
+    private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
     @Volatile
     private var subscriptionsChangedListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
     private var telephonyCallback: Any? = null
     private var dataSubReceiver: BroadcastReceiver? = null
+    private var defaultDataObserver: ContentObserver? = null
     private var debounceJob: Job? = null
     private var latestWifiInfo: WifiInfo? = null
     private var listener: ((NetworkEnvironmentSnapshot) -> Unit)? = null
@@ -96,6 +104,37 @@ class NetworkEnvironmentMonitor(
             connectivityManager.registerNetworkCallback(request, cb)
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val bestCb = object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) {
+                    bestUnderlyingNetwork = network
+                    scheduleProbe()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    bestUnderlyingNetwork = network
+                    (caps.transportInfo as? WifiInfo)?.let { latestWifiInfo = it }
+                    scheduleProbe()
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    bestUnderlyingNetwork = network
+                    scheduleProbe()
+                }
+
+                override fun onLost(network: Network) {
+                    if (bestUnderlyingNetwork == network) {
+                        bestUnderlyingNetwork = null
+                    }
+                    scheduleProbe()
+                }
+            }
+            bestCallback = bestCb
+            runCatching {
+                connectivityManager.registerBestMatchingNetworkCallback(request, bestCb, mainHandler)
+            }
+        }
+
         val gen = startGeneration.incrementAndGet()
         mainHandler.post {
             if (startGeneration.get() != gen) return@post
@@ -122,6 +161,7 @@ class NetworkEnvironmentMonitor(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val tCb = object : TelephonyCallback(), TelephonyCallback.ActiveDataSubscriptionIdListener {
                 override fun onActiveDataSubscriptionIdChanged(subId: Int) {
+                    latestActiveDataSubId = subId
                     scheduleProbe()
                 }
             }
@@ -141,8 +181,21 @@ class NetworkEnvironmentMonitor(
             val filter = IntentFilter().apply {
                 addAction("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED")
                 addAction(SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                addAction("android.telephony.action.DEFAULT_DATA_SUBSCRIPTION_CHANGED")
             }
-            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }
+
+        val obs = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleProbe()
+            }
+        }
+        defaultDataObserver = obs
+        runCatching {
+            val cr = appContext.contentResolver
+            Settings.Global.getUriFor("multi_sim_data_call")?.let { cr.registerContentObserver(it, false, obs) }
+            Settings.Global.getUriFor("multi_sim_data_call_subscription")?.let { cr.registerContentObserver(it, false, obs) }
         }
     }
 
@@ -152,6 +205,10 @@ class NetworkEnvironmentMonitor(
         debounceJob = null
         callback?.let { runCatching { connectivityManager.unregisterNetworkCallback(it) } }
         callback = null
+        bestCallback?.let { runCatching { connectivityManager.unregisterNetworkCallback(it) } }
+        bestCallback = null
+        bestUnderlyingNetwork = null
+        latestActiveDataSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         mainHandler.post {
             subscriptionsChangedListener?.let { subListener ->
                 runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(subListener) }
@@ -168,6 +225,10 @@ class NetworkEnvironmentMonitor(
             runCatching { appContext.unregisterReceiver(receiver) }
         }
         dataSubReceiver = null
+        defaultDataObserver?.let { obs ->
+            runCatching { appContext.contentResolver.unregisterContentObserver(obs) }
+        }
+        defaultDataObserver = null
         listener = null
     }
 
@@ -182,7 +243,7 @@ class NetworkEnvironmentMonitor(
 
     @SuppressLint("MissingPermission")
     fun probeCurrentSnapshot(): NetworkEnvironmentSnapshot {
-        val activeNetwork = findUnderlyingPhysicalNetwork()
+        val (activeNetwork, isAuthoritativeNetwork) = findUnderlyingPhysicalNetwork()
         val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
         val linkProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
 
@@ -194,7 +255,7 @@ class NetworkEnvironmentMonitor(
             else -> PhysicalNetworkType.UNKNOWN
         }
 
-        val simProbe = probeActiveDataSim(caps, netType)
+        val simProbe = probeActiveDataSim(caps, netType, isAuthoritativeNetwork)
         val router = extractGateway(linkProps)
         val ifName = linkProps?.interfaceName
 
@@ -236,43 +297,56 @@ class NetworkEnvironmentMonitor(
     private fun probeActiveDataSim(
         caps: NetworkCapabilities?,
         netType: PhysicalNetworkType,
+        isAuthoritativeNetwork: Boolean,
     ): SimProbeResult {
-        var subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
-        if (netType == PhysicalNetworkType.CELLULAR && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val specifierSubId = (caps?.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
-                ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
-            if (specifierSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                subId = specifierSubId
-            }
-        }
-        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val activeSubId = runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
+        val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+            .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        val activeApiSubId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
                 .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
-            if (activeSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                subId = activeSubId
-            }
+                .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        } else {
+            null
         }
-        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-            val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
-                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
-            if (defaultSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                subId = defaultSubId
-            }
+        val callbackSubId = latestActiveDataSubId.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        val specifierSubId = if (netType == PhysicalNetworkType.CELLULAR && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            (caps?.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+                ?.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        } else {
+            null
         }
-        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-            return SimProbeResult()
-        }
+        val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+        val subId = if (netType != PhysicalNetworkType.CELLULAR) {
+            // While on Wi-Fi/Wired, getActiveDataSubscriptionId() may linger on the old cellular SIM;
+            // getDefaultDataSubscriptionId() reflects user SIM switches immediately.
+            defaultSubId ?: activeApiSubId ?: callbackSubId
+        } else if (isAuthoritativeNetwork && isValidated && specifierSubId != null &&
+            (activeApiSubId == null || activeApiSubId == specifierSubId)
+        ) {
+            specifierSubId
+        } else {
+            activeApiSubId ?: callbackSubId ?: defaultSubId ?: specifierSubId
+        } ?: return SimProbeResult()
 
         var slotLabel: String? = null
         var carrierName: String? = null
         if (hasPhoneStatePermission()) {
             val info = runCatching { subscriptionManager?.getActiveSubscriptionInfo(subId) }.getOrNull()
+            val slotIdx = info?.simSlotIndex?.takeIf { it >= 0 }
+                ?: runCatching { SubscriptionManager.getSlotIndex(subId) }.getOrDefault(-1)
+            if (slotIdx >= 0) {
+                slotLabel = "SIM${slotIdx + 1}"
+            }
             if (info != null) {
-                if (info.simSlotIndex >= 0) {
-                    slotLabel = "SIM${info.simSlotIndex + 1}"
-                }
                 carrierName = info.carrierName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                     ?: info.displayName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        } else {
+            val slotIdx = runCatching { SubscriptionManager.getSlotIndex(subId) }.getOrDefault(-1)
+            if (slotIdx >= 0) {
+                slotLabel = "SIM${slotIdx + 1}"
             }
         }
         if (carrierName.isNullOrEmpty()) {
@@ -287,28 +361,81 @@ class NetworkEnvironmentMonitor(
         )
     }
 
-    private fun findUnderlyingPhysicalNetwork(): Network? {
-        val networks = @Suppress("DEPRECATION") connectivityManager.allNetworks
+    private fun isUsablePhysicalNetwork(net: Network?): Boolean {
+        if (net == null) return false
+        val caps = connectivityManager.getNetworkCapabilities(net) ?: return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun findUnderlyingPhysicalNetwork(): Pair<Network?, Boolean> {
+        val active = connectivityManager.activeNetwork
+        if (isUsablePhysicalNetwork(active)) {
+            return active to true
+        }
+        val bestMatching = bestUnderlyingNetwork
+        if (isUsablePhysicalNetwork(bestMatching)) {
+            return bestMatching to true
+        }
+
+        val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
+            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        val activeApiSubId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
+                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+        } else {
+            SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        }
+        val preferredSubId = activeApiSubId.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+            ?: defaultSubId
+
+        @Suppress("DEPRECATION")
+        val networks = connectivityManager.allNetworks
         var best: Network? = null
-        var bestPriority = Int.MAX_VALUE
+        var bestTransportRank = Int.MAX_VALUE
+        var bestValidatedRank = Int.MAX_VALUE
+        var bestSimRank = Int.MAX_VALUE
+
         for (net in networks) {
             val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            val priority = when {
+            val transportRank = when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 0
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
                 else -> 3
             }
-            if (priority < bestPriority) {
-                bestPriority = priority
+            val validatedRank = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 0 else 1
+            val simRank = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            ) {
+                val specSubId = (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+                    ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                when {
+                    specSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID && specSubId == preferredSubId -> 0
+                    specSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID && specSubId == defaultSubId -> 1
+                    else -> 2
+                }
+            } else {
+                0
+            }
+
+            val isBetter = transportRank < bestTransportRank ||
+                (transportRank == bestTransportRank && (
+                    validatedRank < bestValidatedRank ||
+                        (validatedRank == bestValidatedRank && simRank < bestSimRank)
+                    ))
+            if (isBetter) {
+                bestTransportRank = transportRank
+                bestValidatedRank = validatedRank
+                bestSimRank = simRank
                 best = net
             }
         }
-        return best ?: connectivityManager.activeNetwork?.takeIf {
-            connectivityManager.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
-        }
+        return best to false
     }
 
     private fun extractGateway(linkProps: LinkProperties?): String? {

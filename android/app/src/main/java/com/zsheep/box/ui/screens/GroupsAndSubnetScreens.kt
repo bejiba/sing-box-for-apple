@@ -1,5 +1,7 @@
 package com.zsheep.box.ui.screens
 
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -773,13 +775,16 @@ fun SubnetGroupEditorScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val monitor = remember { NetworkEnvironmentMonitor(context) }
     var envSnapshot by remember { mutableStateOf(monitor.probeCurrentSnapshot()) }
     var permissionRefreshTick by remember { mutableStateOf(0) }
 
     DisposableEffect(monitor, lifecycleOwner) {
         monitor.start { snap ->
-            envSnapshot = snap
+            mainHandler.post {
+                envSnapshot = snap
+            }
         }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -1179,8 +1184,6 @@ fun SubnetGroupEditorScreen(
                     DiagnosticInfoRow(label = l10n("Network Type", "网络类型"), value = envSnapshot.type.raw)
                     CardDivider()
                     val simDiagValue = when {
-                        !hasPhonePerm -> envSnapshot.activeDataSimCarrier?.let { "$it (${l10n("grant perm for slot", "授权可识别卡槽")})" }
-                            ?: l10n("Permission needed", "需授权读取")
                         !envSnapshot.activeDataSimSlot.isNullOrEmpty() -> {
                             val carrierSuffix = envSnapshot.activeDataSimCarrier?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                             val standbySuffix = if (envSnapshot.type == PhysicalNetworkType.WIFI) {
@@ -1190,10 +1193,20 @@ fun SubnetGroupEditorScreen(
                             }
                             "${envSnapshot.activeDataSimSlot}$carrierSuffix$standbySuffix"
                         }
+                        !hasPhonePerm -> envSnapshot.activeDataSimCarrier?.let { "$it (${l10n("tap to grant slot perm", "点击授权识别卡槽")})" }
+                            ?: l10n("Permission needed (tap)", "需授权读取 (点击授权)")
                         !envSnapshot.activeDataSimCarrier.isNullOrEmpty() -> envSnapshot.activeDataSimCarrier!!
                         else -> "-"
                     }
-                    DiagnosticInfoRow(label = l10n("Data SIM", "数据 SIM"), value = simDiagValue)
+                    DiagnosticInfoRow(
+                        label = l10n("Data SIM", "数据 SIM"),
+                        value = simDiagValue,
+                        onClick = if (!hasPhonePerm && envSnapshot.activeDataSimSlot.isNullOrEmpty()) {
+                            { onRequestPhoneStatePermission() }
+                        } else {
+                            null
+                        },
+                    )
                     CardDivider()
                     DiagnosticInfoRow(label = "SSID", value = envSnapshot.ssid?.ifEmpty { "-" } ?: "-")
                     CardDivider()
@@ -1494,11 +1507,13 @@ fun SubnetGroupEditorScreen(
 private fun DiagnosticInfoRow(
     label: String,
     value: String,
+    onClick: (() -> Unit)? = null,
 ) {
     val colors = SurgeTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1513,7 +1528,7 @@ private fun DiagnosticInfoRow(
             text = value,
             fontSize = 15.sp,
             fontFamily = FontFamily.Monospace,
-            color = colors.primaryText,
+            color = if (onClick != null) colors.orange else colors.primaryText,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
