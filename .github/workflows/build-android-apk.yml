@@ -145,6 +145,15 @@ jobs:
               git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
               go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
             fi
+            if [ -f "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch" ]; then
+              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+                echo "Applying selector interrupt & closeConnections fix to sing-box (${SING_BOX_REF})..."
+                git apply --check "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch"
+                git apply "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch"
+              else
+                echo "::warning::Skipping patches/sing-box-selector-interrupt.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+              fi
+            fi
             make lib_install
             go run ./cmd/internal/build_libbox -target android
             popd
@@ -186,6 +195,15 @@ jobs:
               git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
               git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
               go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
+            fi
+            if [ -f "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch" ]; then
+              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+                echo "Applying selector interrupt & closeConnections fix to sing-box (${SING_BOX_REF})..."
+                git apply --check "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch"
+                git apply "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch"
+              else
+                echo "::warning::Skipping patches/sing-box-selector-interrupt.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+              fi
             fi
             popd
           fi
