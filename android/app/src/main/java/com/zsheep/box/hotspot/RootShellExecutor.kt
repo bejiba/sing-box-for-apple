@@ -295,6 +295,18 @@ class RootShellExecutor {
                   fi
                 fi
 
+                # Non-blocking probe: xt_conntrack (preferred over legacy xt_state in FORWARD)
+                HAS_XT_CONNTRACK=0
+                if [ -n "${'$'}IPT" ]; then
+                  TCC="SB_PR_CT_${'$'}${'$'}"
+                  "${'$'}IPT" ${'$'}BEST_WOPT -t filter -N "${'$'}TCC" >/dev/null 2>&1 || true
+                  if "${'$'}IPT" ${'$'}BEST_WOPT -t filter -A "${'$'}TCC" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN >/dev/null 2>&1; then
+                    HAS_XT_CONNTRACK=1
+                  fi
+                  "${'$'}IPT" ${'$'}BEST_WOPT -t filter -F "${'$'}TCC" >/dev/null 2>&1 || true
+                  "${'$'}IPT" ${'$'}BEST_WOPT -t filter -X "${'$'}TCC" >/dev/null 2>&1 || true
+                fi
+
                 HAS_IP6_OWNER=0
                 HAS_IP6_REJECT=0
                 if [ -n "${'$'}IP6T" ]; then
@@ -378,6 +390,7 @@ class RootShellExecutor {
                 echo "HAS_TPROXY=${'$'}HAS_TPROXY"
                 echo "HAS_MARK=${'$'}HAS_MARK"
                 echo "HAS_XT_OWNER=${'$'}HAS_XT_OWNER"
+                echo "HAS_XT_CONNTRACK=${'$'}HAS_XT_CONNTRACK"
                 echo "HAS_IP6_OWNER=${'$'}HAS_IP6_OWNER"
                 echo "HAS_IP6_REJECT=${'$'}HAS_IP6_REJECT"
                 echo "HAS_POLICY_ROUTE=${'$'}HAS_POLICY_ROUTE"
@@ -426,10 +439,11 @@ class RootShellExecutor {
                 tetherOffloadStatus = map["OFFLOAD_STATUS"].orEmpty().ifBlank { "unknown" },
                 hasIp6Tables = ip6tBin.isNotEmpty(),
                 hasXtOwner = map["HAS_XT_OWNER"] == "1",
+                hasXtConntrack = map["HAS_XT_CONNTRACK"] == "1",
                 hasIp6XtOwner = map["HAS_IP6_OWNER"] == "1",
                 hasIp6Reject = map["HAS_IP6_REJECT"] == "1",
                 detail = buildString {
-                    append("ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} owner=${map["HAS_XT_OWNER"]} ip6owner=${map["HAS_IP6_OWNER"]} ip6rej=${map["HAS_IP6_REJECT"]} iprule=${map["HAS_POLICY_ROUTE"]}")
+                    append("ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} owner=${map["HAS_XT_OWNER"]} ct=${map["HAS_XT_CONNTRACK"]} ip6owner=${map["HAS_IP6_OWNER"]} ip6rej=${map["HAS_IP6_REJECT"]} iprule=${map["HAS_POLICY_ROUTE"]}")
                     map["IPT_DIAG"]?.takeIf { it.isNotBlank() }?.let { append(" | cands: $it") }
                     map["PROC_TABLES"]?.takeIf { it.isNotBlank() }?.let { append(" | tables: $it") }
                     if (map["PROC_HAS_TPROXY"] == "1" || map["PROC_HAS_MARK"] == "1") {

@@ -76,7 +76,7 @@ data class HotspotInterfaceInfo(
  *                                      hasXtRedirect, hasXtTProxy, hasXtMark, hasPolicyRouting
  * Group 3 (Kernel & Platform): canIpForward, canDisableRpFilter, tetherOffloadStatus
  * Group 4 (Network Topology): evaluated dynamically against active hotspot & upstream interfaces
- * Bonus (non-blocking): hasIp6Tables, hasXtOwner, hasIp6XtOwner, hasIp6Reject
+ * Bonus (non-blocking): hasIp6Tables, hasXtOwner, hasXtConntrack, hasIp6XtOwner, hasIp6Reject
  */
 data class TProxyAdmissionReport(
     val hasRootUid0: Boolean = false,
@@ -95,6 +95,7 @@ data class TProxyAdmissionReport(
     val tetherOffloadStatus: String = "unknown",
     val hasIp6Tables: Boolean = false,
     val hasXtOwner: Boolean = false,
+    val hasXtConntrack: Boolean = false,
     val hasIp6XtOwner: Boolean = false,
     val hasIp6Reject: Boolean = false,
     val detail: String = "",
@@ -501,13 +502,13 @@ object HotspotFirewallBuilder {
      * IMPORTANT: 198.18.0.0/15 (Fake-IP) MUST NEVER be included here.
      */
     val PRIVATE_RETURN_CIDRS = listOf(
-        "0.0.0.0/8",
+        "192.168.0.0/16",
         "10.0.0.0/8",
+        "172.16.0.0/12",
+        "224.0.0.0/4",
         "127.0.0.0/8",
         "169.254.0.0/16",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "224.0.0.0/4",
+        "0.0.0.0/8",
         "240.0.0.0/4",
         "255.255.255.255/32",
     )
@@ -517,6 +518,7 @@ object HotspotFirewallBuilder {
      * IMPORTANT: 198.18.0.0/15 (Fake-IP) MUST NEVER be thrown so it routes into the VPN tun interface.
      */
     val TABLE_THROW_CIDRS = listOf(
+        "0.0.0.0/8",
         "10.0.0.0/8",
         "127.0.0.0/8",
         "169.254.0.0/16",
@@ -530,12 +532,25 @@ object HotspotFirewallBuilder {
     data class SysctlSnapshot(
         val ipForward: String? = null,
         val rpFilterAll: String? = null,
+        val rpFilterDefault: String? = null,
         val rpFilterHotspot: String? = null,
         val rpFilterTun: String? = null,
         val rmemMax: String? = null,
         val wmemMax: String? = null,
+        val rmemDefault: String? = null,
+        val wmemDefault: String? = null,
+        val udpRmemMin: String? = null,
+        val udpWmemMin: String? = null,
         val tcpRmem: String? = null,
         val tcpWmem: String? = null,
+        val tcpMtuProbing: String? = null,
+        val tcpSlowStartAfterIdle: String? = null,
+        val tcpFastopen: String? = null,
+        val somaxconn: String? = null,
+        val tcpMaxSynBacklog: String? = null,
+        val nfConntrackMax: String? = null,
+        val defaultQdisc: String? = null,
+        val tcpCongestionControl: String? = null,
         val netdevMaxBacklog: String? = null,
     )
 
@@ -559,6 +574,7 @@ object HotspotFirewallBuilder {
         enableSysctlTuning: Boolean,
         enableLocalOutputProxy: Boolean = false,
         hasXtOwner: Boolean = false,
+        hasXtConntrack: Boolean = false,
         hasIp6XtOwner: Boolean = false,
         hasIp6Reject: Boolean = false,
         selfUid: Int = -1,
@@ -665,6 +681,11 @@ object HotspotFirewallBuilder {
                     restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p udp --dport 53 -j REDIRECT --to-ports $dnsPort")
                     restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp --dport 53 -j REDIRECT --to-ports $dnsPort")
                 }
+                // Fast-path: in ROOT_HYBRID_DIRECT, non-DNS UDP/ICMP/etc. go via TUN, never REDIRECT.
+                // Skip all private CIDR checks for non-TCP flows.
+                if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
+                    restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface ! -p tcp -j RETURN")
+                }
                 // Return local/private/multicast/broadcast CIDRs (198.18.0.0/15 Fake-IP is intentionally NOT listed)
                 for (cidr in PRIVATE_RETURN_CIDRS) {
                     restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -d $cidr -j RETURN")
@@ -760,12 +781,21 @@ object HotspotFirewallBuilder {
             if (hijackDns) {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $dnsPort -j ACCEPT")
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
+                // Guard 0.0.0.0-bound DNS/redirect ports against direct access from upstream Wi-Fi/cellular
+                restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p udp --dport $dnsPort -j DROP")
+                restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p tcp --dport $dnsPort -j DROP")
             }
+            restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p tcp --dport $redirPort -j DROP")
         }
 
         if (hasTunForForward) {
+            val estRule = if (hasXtConntrack) {
+                "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+            } else {
+                "-m state --state RELATED,ESTABLISHED -j ACCEPT"
+            }
+            restore.appendLine("-A $CHAIN_FILTER_FWD -i $tunIface -o $hotspotIface $estRule")
             restore.appendLine("-A $CHAIN_FILTER_FWD -i $hotspotIface -o $tunIface -j ACCEPT")
-            restore.appendLine("-A $CHAIN_FILTER_FWD -i $tunIface -o $hotspotIface -m state --state RELATED,ESTABLISHED -j ACCEPT")
         }
         restore.appendLine("COMMIT")
 
@@ -894,6 +924,16 @@ object HotspotFirewallBuilder {
         }
         sb.appendLine("\$IPT -t filter -D INPUT -i \$IFACE -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -I INPUT 1 -i \$IFACE -j $CHAIN_FILTER_INPUT")
+        if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
+            sb.appendLine("\$IPT -t filter -D INPUT -p tcp --dport $redirPort -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
+            sb.appendLine("\$IPT -t filter -I INPUT 2 -p tcp --dport $redirPort -j $CHAIN_FILTER_INPUT")
+            if (hijackDns) {
+                sb.appendLine("\$IPT -t filter -D INPUT -p udp --dport $dnsPort -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
+                sb.appendLine("\$IPT -t filter -I INPUT 3 -p udp --dport $dnsPort -j $CHAIN_FILTER_INPUT")
+                sb.appendLine("\$IPT -t filter -D INPUT -p tcp --dport $dnsPort -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
+                sb.appendLine("\$IPT -t filter -I INPUT 4 -p tcp --dport $dnsPort -j $CHAIN_FILTER_INPUT")
+            }
+        }
         if (useLocalProxy) {
             sb.appendLine("\$IPT -t filter -D INPUT -i lo -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
             sb.appendLine("\$IPT -t filter -I INPUT 1 -i lo -j $CHAIN_FILTER_INPUT")
@@ -944,11 +984,19 @@ object HotspotFirewallBuilder {
         } else if (hasTunForForward) {
             sb.appendLine("ip rule del fwmark $MARK_TPROXY_HEX/$MARK_MASK_FULL lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
             sb.appendLine("ip rule del iif \$IFACE lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY 2>/dev/null || true")
-            sb.appendLine("ip route flush table $ROUTE_TABLE_ID 2>/dev/null || true")
+            sb.appendLine("if ! ip -batch - << SB_HS_RT_EOF 2>/dev/null; then")
+            sb.appendLine("route flush table $ROUTE_TABLE_ID")
             for (cidr in TABLE_THROW_CIDRS) {
-                sb.appendLine("ip route replace throw $cidr table $ROUTE_TABLE_ID 2>/dev/null || true")
+                sb.appendLine("route replace throw $cidr table $ROUTE_TABLE_ID")
             }
-            sb.appendLine("ip route replace default dev \$TUN table $ROUTE_TABLE_ID")
+            sb.appendLine("route replace default dev \$TUN table $ROUTE_TABLE_ID")
+            sb.appendLine("SB_HS_RT_EOF")
+            sb.appendLine("  ip route flush table $ROUTE_TABLE_ID 2>/dev/null || true")
+            for (cidr in TABLE_THROW_CIDRS) {
+                sb.appendLine("  ip route replace throw $cidr table $ROUTE_TABLE_ID")
+            }
+            sb.appendLine("  ip route replace default dev \$TUN table $ROUTE_TABLE_ID")
+            sb.appendLine("fi")
             sb.appendLine("ip rule add iif \$IFACE lookup $ROUTE_TABLE_ID priority $IP_RULE_PRIORITY")
             sb.appendLine()
         }
@@ -968,7 +1016,8 @@ object HotspotFirewallBuilder {
             sb.appendLine("*filter")
             sb.appendLine(":$CHAIN_FILTER6_FWD - [0:0]")
             sb.appendLine("-F $CHAIN_FILTER6_FWD")
-            sb.appendLine("-A $CHAIN_FILTER6_FWD -i $hotspotIface -j DROP")
+            val fwd6Target = if (hasIp6Reject) "REJECT" else "DROP"
+            sb.appendLine("-A $CHAIN_FILTER6_FWD -i $hotspotIface -j $fwd6Target")
             if (useLocalOut6) {
                 val rejectTarget = if (hasIp6Reject) "REJECT" else "DROP"
                 sb.appendLine(":$CHAIN_OUT6_FILTER - [0:0]")
@@ -1014,6 +1063,7 @@ object HotspotFirewallBuilder {
         // Forwarding + rp_filter
         sb.appendLine("sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true")
+        sb.appendLine("sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.\$IFACE.rp_filter=0 >/dev/null 2>&1 || true")
         if (useLocalProxy) {
             sb.appendLine("sysctl -w net.ipv4.conf.lo.rp_filter=0 >/dev/null 2>&1 || true")
@@ -1025,9 +1075,23 @@ object HotspotFirewallBuilder {
         if (enableSysctlTuning) {
             sb.appendLine("sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true")
             sb.appendLine("sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.core.rmem_default=524288 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.core.wmem_default=524288 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.udp_rmem_min=16384 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.udp_wmem_min=16384 >/dev/null 2>&1 || true")
             sb.appendLine("sysctl -w net.ipv4.tcp_rmem='4096 262144 8388608' >/dev/null 2>&1 || true")
             sb.appendLine("sysctl -w net.ipv4.tcp_wmem='4096 262144 8388608' >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.core.somaxconn=4096 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.ipv4.tcp_max_syn_backlog=4096 >/dev/null 2>&1 || true")
+            sb.appendLine("sysctl -w net.netfilter.nf_conntrack_max=65536 >/dev/null 2>&1 || true")
             sb.appendLine("sysctl -w net.core.netdev_max_backlog=8192 >/dev/null 2>&1 || true")
+            sb.appendLine("if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then")
+            sb.appendLine("  sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 || true")
+            sb.appendLine("  sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true")
+            sb.appendLine("fi")
         }
 
         sb.appendLine("echo 'SB_HS_OK'")
@@ -1110,6 +1174,8 @@ object HotspotFirewallBuilder {
         sb.appendLine("\$IPT -t mangle -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_MANGLE_LO' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t mangle -S OUTPUT 2>/dev/null | grep ' -j $CHAIN_OUT_MANGLE' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t filter -S INPUT 2>/dev/null | grep ' -j $CHAIN_FILTER_INPUT' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t filter \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t filter -S FORWARD 2>/dev/null | grep ' -j $CHAIN_FILTER_FWD' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t filter \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t mangle -S FORWARD 2>/dev/null | grep ' -j $CHAIN_MANGLE_FWD' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
 
         sb.appendLine("\$IPT -t nat -F $CHAIN_NAT_PRE 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -X $CHAIN_NAT_PRE 2>/dev/null || true")
@@ -1153,6 +1219,7 @@ object HotspotFirewallBuilder {
         if (sysctlSnapshot != null) {
             sysctlSnapshot.ipForward?.let { sb.appendLine("sysctl -w net.ipv4.ip_forward='$it' >/dev/null 2>&1 || true") }
             sysctlSnapshot.rpFilterAll?.let { sb.appendLine("sysctl -w net.ipv4.conf.all.rp_filter='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.rpFilterDefault?.let { sb.appendLine("sysctl -w net.ipv4.conf.default.rp_filter='$it' >/dev/null 2>&1 || true") }
             if (safeIface.isNotEmpty()) {
                 sysctlSnapshot.rpFilterHotspot?.let { sb.appendLine("sysctl -w net.ipv4.conf.$safeIface.rp_filter='$it' >/dev/null 2>&1 || true") }
             }
@@ -1161,8 +1228,20 @@ object HotspotFirewallBuilder {
             }
             sysctlSnapshot.rmemMax?.let { sb.appendLine("sysctl -w net.core.rmem_max='$it' >/dev/null 2>&1 || true") }
             sysctlSnapshot.wmemMax?.let { sb.appendLine("sysctl -w net.core.wmem_max='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.rmemDefault?.let { sb.appendLine("sysctl -w net.core.rmem_default='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.wmemDefault?.let { sb.appendLine("sysctl -w net.core.wmem_default='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.udpRmemMin?.let { sb.appendLine("sysctl -w net.ipv4.udp_rmem_min='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.udpWmemMin?.let { sb.appendLine("sysctl -w net.ipv4.udp_wmem_min='$it' >/dev/null 2>&1 || true") }
             sysctlSnapshot.tcpRmem?.let { sb.appendLine("sysctl -w net.ipv4.tcp_rmem='$it' >/dev/null 2>&1 || true") }
             sysctlSnapshot.tcpWmem?.let { sb.appendLine("sysctl -w net.ipv4.tcp_wmem='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.tcpMtuProbing?.let { sb.appendLine("sysctl -w net.ipv4.tcp_mtu_probing='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.tcpSlowStartAfterIdle?.let { sb.appendLine("sysctl -w net.ipv4.tcp_slow_start_after_idle='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.tcpFastopen?.let { sb.appendLine("sysctl -w net.ipv4.tcp_fastopen='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.somaxconn?.let { sb.appendLine("sysctl -w net.core.somaxconn='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.tcpMaxSynBacklog?.let { sb.appendLine("sysctl -w net.ipv4.tcp_max_syn_backlog='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.nfConntrackMax?.let { sb.appendLine("sysctl -w net.netfilter.nf_conntrack_max='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.defaultQdisc?.let { sb.appendLine("sysctl -w net.core.default_qdisc='$it' >/dev/null 2>&1 || true") }
+            sysctlSnapshot.tcpCongestionControl?.let { sb.appendLine("sysctl -w net.ipv4.tcp_congestion_control='$it' >/dev/null 2>&1 || true") }
             sysctlSnapshot.netdevMaxBacklog?.let { sb.appendLine("sysctl -w net.core.netdev_max_backlog='$it' >/dev/null 2>&1 || true") }
         }
 
@@ -1254,58 +1333,75 @@ object HotspotConfigPreprocessor {
 
         var listenIpUsed: String? = null
         val prependedRules = ArrayList<JSONObject>()
+        val trafficTags = ArrayList<String>()
 
         if (config.enabled) {
             when (config.mode) {
-                // Inject redirect + direct into in-process libbox for ROOT_HYBRID_DIRECT,
-                // and also as ready fallback when user selected ROOT_DIRECT_TPROXY (so fallback
-                // to Tier 1.5 doesn't require reloading the main VPN tunnel!).
-                HotspotShareMode.ROOT_HYBRID_DIRECT,
-                HotspotShareMode.ROOT_DIRECT_TPROXY,
-                -> {
+                HotspotShareMode.ROOT_HYBRID_DIRECT -> {
                     val redirPort = sanitizePort(config.redirPort, HotspotShareConfig.DEFAULT_REDIR_PORT, "redir", warnings)
                     val dnsPort = sanitizePort(config.dnsPort, HotspotShareConfig.DEFAULT_DNS_PORT, "DNS", warnings)
 
-                    // Only inject into libbox for ROOT_HYBRID_DIRECT; for ROOT_DIRECT_TPROXY the
-                    // standalone Root helper owns these ports so we must NOT collide on 17892/15353!
-                    if (config.mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
+                    // Warn (do not mutate user config) on suboptimal TUN settings for forwarded UDP/QUIC.
+                    for (i in 0 until cleanedInbounds.length()) {
+                        val obj = cleanedInbounds.optJSONObject(i) ?: continue
+                        if (obj.optString("type", "") != "tun") continue
+                        val mtu = obj.optInt("mtu", 0)
+                        if (mtu > 1500) {
+                            warnings.add("TUN mtu=$mtu exceeds 1500; 1400-1500 is recommended in ROOT_HYBRID_DIRECT to avoid Wi-Fi/5G UDP fragmentation.")
+                        }
+                        if (obj.optString("stack", "").equals("gvisor", ignoreCase = true)) {
+                            warnings.add("TUN stack=gvisor has higher UDP/QUIC CPU overhead in ROOT_HYBRID_DIRECT; system or mixed is recommended.")
+                        }
+                    }
+
+                    cleanedInbounds.put(
+                        JSONObject().apply {
+                            put("type", "redirect")
+                            put("tag", TAG_REDIR)
+                            put("listen", "0.0.0.0")
+                            put("listen_port", redirPort)
+                        },
+                    )
+                    injectedTags.add(TAG_REDIR)
+                    trafficTags.add(TAG_REDIR)
+                    listenIpUsed = "0.0.0.0"
+
+                    if (config.hijackDns) {
                         cleanedInbounds.put(
                             JSONObject().apply {
-                                put("type", "redirect")
-                                put("tag", TAG_REDIR)
+                                put("type", "direct")
+                                put("tag", TAG_DNS)
                                 put("listen", "0.0.0.0")
-                                put("listen_port", redirPort)
+                                put("listen_port", dnsPort)
                             },
                         )
-                        injectedTags.add(TAG_REDIR)
-                        listenIpUsed = "0.0.0.0"
-
-                        if (config.hijackDns) {
-                            cleanedInbounds.put(
-                                JSONObject().apply {
-                                    put("type", "direct")
-                                    put("tag", TAG_DNS)
-                                    put("listen", "0.0.0.0")
-                                    put("listen_port", dnsPort)
-                                },
-                            )
-                            injectedTags.add(TAG_DNS)
-                            prependedRules.add(
-                                JSONObject().apply {
-                                    put("inbound", JSONArray().put(TAG_DNS))
-                                    put("action", "hijack-dns")
-                                },
-                            )
-                        }
-
+                        injectedTags.add(TAG_DNS)
                         prependedRules.add(
                             JSONObject().apply {
-                                put("inbound", JSONArray().put(TAG_REDIR))
-                                put("action", "sniff")
+                                put("inbound", JSONArray().put(TAG_DNS))
+                                put("action", "hijack-dns")
                             },
                         )
                     }
+
+                    prependedRules.add(
+                        JSONObject().apply {
+                            put("inbound", JSONArray().put(TAG_REDIR))
+                            put("action", "sniff")
+                        },
+                    )
+
+                    // Enable reverse_mapping so non-Fake-IP / cached / non-SNI connections still match domain rules.
+                    root.optJSONObject("dns")?.let { dnsObj ->
+                        if (!dnsObj.has("reverse_mapping")) {
+                            dnsObj.put("reverse_mapping", true)
+                        }
+                    }
                 }
+
+                // In ROOT_DIRECT_TPROXY the standalone Root helper owns redir/tproxy/dns ports;
+                // never inject them into in-process libbox to avoid port collisions.
+                HotspotShareMode.ROOT_DIRECT_TPROXY -> Unit
 
                 HotspotShareMode.LAN_PROXY -> {
                     val port = sanitizePort(config.lanProxyPort, HotspotShareConfig.DEFAULT_LAN_PROXY_PORT, "LAN proxy", warnings)
@@ -1339,6 +1435,7 @@ object HotspotConfigPreprocessor {
                     }
                     cleanedInbounds.put(mixed)
                     injectedTags.add(TAG_MIXED)
+                    trafficTags.add(TAG_MIXED)
 
                     prependedRules.add(
                         JSONObject().apply {
@@ -1357,9 +1454,11 @@ object HotspotConfigPreprocessor {
 
         root.put("inbounds", cleanedInbounds)
 
+        // Expand only traffic inbounds (never TAG_DNS) into general route.rules;
+        // expand all injected tags (including TAG_DNS) into dns.rules.
         normalizeAndExpandInboundInRules(
             rules = cleanedRules,
-            targetInboundTags = injectedTags,
+            targetInboundTags = trafficTags,
             skipBareHijackDns = true,
         )
         root.optJSONObject("dns")?.optJSONArray("rules")?.let { dnsRules ->

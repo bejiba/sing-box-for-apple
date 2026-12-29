@@ -169,6 +169,16 @@ class RootHotspotManager(context: Context) {
         tuns.sorted().lastOrNull()
     }.getOrNull()
 
+    private suspend fun waitForVpnTunInterface(timeoutMs: Long = 2_000L): String {
+        discoverVpnTunInterface()?.let { return it }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            delay(100L)
+            discoverVpnTunInterface()?.let { return it }
+        }
+        return ""
+    }
+
     /**
      * Resolves the effective hotspot mode BEFORE Libbox.newService() so we never bind
      * redir/dns ports inside both libbox and the standalone Root helper simultaneously.
@@ -305,7 +315,11 @@ class RootHotspotManager(context: Context) {
         val upstream = findUpstreamInterface()
         val detected = discoverDownstreamInterfaces(upstream)
         val chosen = HotspotInterfaceMatcher.selectBestInterface(detected, config.manualInterface, upstream)
-        val tunName = discoverVpnTunInterface().orEmpty()
+        val tunName = if (config.mode == HotspotShareMode.ROOT_HYBRID_DIRECT || config.mode == HotspotShareMode.ROOT_TUN_FORWARD) {
+            waitForVpnTunInterface()
+        } else {
+            discoverVpnTunInterface().orEmpty()
+        }
 
         // Always clean up any previous helper / stale rules before re-applying
         if (cleanupScriptFile().exists() || helperPidFile().exists()) {
@@ -377,9 +391,10 @@ class RootHotspotManager(context: Context) {
             return@withLock s
         }
 
-        // Root modes: probe full 4-group admission checklist
+        // Root modes: reuse probe just performed by resolveEffectiveModeForStart() when available
+        // to avoid a duplicate 1-3s su probe on every connect.
         val caps = shell.probeCapabilities(
-            forceRefresh = true,
+            forceRefresh = preResolvedDecision == null,
             helperBinaryPath = helperBinaryFile().absolutePath,
             hotspotIface = chosen?.name.orEmpty(),
             tproxyPort = config.tproxyPort,
@@ -513,6 +528,10 @@ class RootHotspotManager(context: Context) {
             return@withLock s
         }
 
+        if (effectiveMode == HotspotShareMode.ROOT_HYBRID_DIRECT && tunName.isEmpty()) {
+            logger("(hotspot) warning: VPN tun interface not ready; UDP forwarding skipped (TCP/DNS REDIRECT still active)")
+        }
+
         val hotspotSubnet = chosen.ipv4
             ?.let { HotspotInterfaceMatcher.toNetworkCidr(it, chosen.prefixLength) }
             .orEmpty()
@@ -530,6 +549,8 @@ class RootHotspotManager(context: Context) {
             hijackDns = config.hijackDns,
             blockIpv6 = config.blockIpv6 && adm.hasIp6Tables,
             enableSysctlTuning = config.enableSysctlTuning,
+            hasXtConntrack = adm.hasXtConntrack,
+            hasIp6Reject = adm.hasIp6Reject,
         )
         val applyFile = applyScriptFile()
         writeScriptFile(applyFile, applyScript)
@@ -1244,6 +1265,7 @@ class RootHotspotManager(context: Context) {
         val cmd = buildString {
             appendLine("echo \"ip_forward=\$(sysctl -n net.ipv4.ip_forward 2>/dev/null || true)\"")
             appendLine("echo \"rp_all=\$(sysctl -n net.ipv4.conf.all.rp_filter 2>/dev/null || true)\"")
+            appendLine("echo \"rp_def=\$(sysctl -n net.ipv4.conf.default.rp_filter 2>/dev/null || true)\"")
             appendLine("echo \"rp_hs=\$(sysctl -n net.ipv4.conf.$hotspotIface.rp_filter 2>/dev/null || true)\"")
             if (tunIface.isNotEmpty() && HotspotInterfaceMatcher.isValidIfaceName(tunIface)) {
                 appendLine("echo \"rp_tun=\$(sysctl -n net.ipv4.conf.$tunIface.rp_filter 2>/dev/null || true)\"")
@@ -1251,8 +1273,20 @@ class RootHotspotManager(context: Context) {
             if (includeHighBdp) {
                 appendLine("echo \"rmem=\$(sysctl -n net.core.rmem_max 2>/dev/null || true)\"")
                 appendLine("echo \"wmem=\$(sysctl -n net.core.wmem_max 2>/dev/null || true)\"")
+                appendLine("echo \"rmem_def=\$(sysctl -n net.core.rmem_default 2>/dev/null || true)\"")
+                appendLine("echo \"wmem_def=\$(sysctl -n net.core.wmem_default 2>/dev/null || true)\"")
+                appendLine("echo \"udp_rmin=\$(sysctl -n net.ipv4.udp_rmem_min 2>/dev/null || true)\"")
+                appendLine("echo \"udp_wmin=\$(sysctl -n net.ipv4.udp_wmem_min 2>/dev/null || true)\"")
                 appendLine("echo \"tcp_rmem=\$(sysctl -n net.ipv4.tcp_rmem 2>/dev/null || true)\"")
                 appendLine("echo \"tcp_wmem=\$(sysctl -n net.ipv4.tcp_wmem 2>/dev/null || true)\"")
+                appendLine("echo \"mtu_probe=\$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || true)\"")
+                appendLine("echo \"slow_start=\$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null || true)\"")
+                appendLine("echo \"tfo=\$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null || true)\"")
+                appendLine("echo \"somaxconn=\$(sysctl -n net.core.somaxconn 2>/dev/null || true)\"")
+                appendLine("echo \"syn_backlog=\$(sysctl -n net.ipv4.tcp_max_syn_backlog 2>/dev/null || true)\"")
+                appendLine("echo \"ct_max=\$(sysctl -n net.netfilter.nf_conntrack_max 2>/dev/null || true)\"")
+                appendLine("echo \"qdisc=\$(sysctl -n net.core.default_qdisc 2>/dev/null || true)\"")
+                appendLine("echo \"cc=\$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)\"")
                 appendLine("echo \"backlog=\$(sysctl -n net.core.netdev_max_backlog 2>/dev/null || true)\"")
             }
         }
@@ -1269,12 +1303,25 @@ class RootHotspotManager(context: Context) {
         return HotspotFirewallBuilder.SysctlSnapshot(
             ipForward = kv["ip_forward"],
             rpFilterAll = kv["rp_all"],
+            rpFilterDefault = kv["rp_def"],
             rpFilterHotspot = kv["rp_hs"],
             rpFilterTun = kv["rp_tun"],
             rmemMax = kv["rmem"],
             wmemMax = kv["wmem"],
+            rmemDefault = kv["rmem_def"],
+            wmemDefault = kv["wmem_def"],
+            udpRmemMin = kv["udp_rmin"],
+            udpWmemMin = kv["udp_wmin"],
             tcpRmem = kv["tcp_rmem"],
             tcpWmem = kv["tcp_wmem"],
+            tcpMtuProbing = kv["mtu_probe"],
+            tcpSlowStartAfterIdle = kv["slow_start"],
+            tcpFastopen = kv["tfo"],
+            somaxconn = kv["somaxconn"],
+            tcpMaxSynBacklog = kv["syn_backlog"],
+            nfConntrackMax = kv["ct_max"],
+            defaultQdisc = kv["qdisc"],
+            tcpCongestionControl = kv["cc"],
             netdevMaxBacklog = kv["backlog"],
         )
     }

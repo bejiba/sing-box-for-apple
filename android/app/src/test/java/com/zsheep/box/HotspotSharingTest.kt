@@ -944,4 +944,174 @@ class HotspotSharingTest {
         assertTrue(cleanup.contains("-D INPUT -i lo -j SB_HS_INPUT"))
         assertTrue(cleanup.contains("-D OUTPUT -j SB_HS_OUT6_FILTER"))
     }
+
+    @Test
+    fun firewallHybridDirectOptimizationsFastPathGuardRejectAndSysctl() {
+        val script = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_HYBRID_DIRECT,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "tun42",
+            redirPort = 17892,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = true,
+            hasXtConntrack = true,
+            hasIp6Reject = true,
+        )
+
+        val idxDnsUdp = script.indexOf("-A SB_HS_NAT -i wlan2 -p udp --dport 53 -j REDIRECT --to-ports 15353")
+        val idxDnsTcp = script.indexOf("-A SB_HS_NAT -i wlan2 -p tcp --dport 53 -j REDIRECT --to-ports 15353")
+        val idxNonTcp = script.indexOf("-A SB_HS_NAT -i wlan2 ! -p tcp -j RETURN")
+        val idx192 = script.indexOf("-A SB_HS_NAT -i wlan2 -d 192.168.0.0/16 -j RETURN")
+        val idx10 = script.indexOf("-A SB_HS_NAT -i wlan2 -d 10.0.0.0/8 -j RETURN")
+        val idx172 = script.indexOf("-A SB_HS_NAT -i wlan2 -d 172.16.0.0/12 -j RETURN")
+        val idx224 = script.indexOf("-A SB_HS_NAT -i wlan2 -d 224.0.0.0/4 -j RETURN")
+        val idxPriv = script.indexOf("-A SB_HS_NAT -i wlan2 -d 0.0.0.0/8 -j RETURN")
+        assertTrue(idxDnsUdp >= 0 && idxDnsTcp > idxDnsUdp && idxNonTcp > idxDnsTcp)
+        assertTrue(idx192 > idxNonTcp && idx10 > idx192 && idx172 > idx10 && idx224 > idx172 && idxPriv > idx224)
+
+        assertTrue(script.contains("if ! ip -batch - << SB_HS_RT_EOF 2>/dev/null; then"))
+        assertTrue(script.contains("route replace throw 0.0.0.0/8 table 2025"))
+        assertTrue(script.contains("route replace throw 240.0.0.0/4 table 2025"))
+        assertTrue(script.contains("  ip route replace throw 0.0.0.0/8 table 2025"))
+        assertTrue(script.contains("  ip route replace default dev \$TUN table 2025"))
+        assertFalse(script.contains("throw 198.18.0.0/15"))
+
+        val idxEst = script.indexOf("-A SB_HS_FWD -i tun42 -o wlan2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
+        val idxNew = script.indexOf("-A SB_HS_FWD -i wlan2 -o tun42 -j ACCEPT")
+        assertTrue(idxEst >= 0 && idxNew > idxEst)
+        assertTrue(script.contains("-A SB_HS_POST -o tun42 -j MASQUERADE"))
+
+        assertTrue(script.contains("-A SB_HS_INPUT ! -i wlan2 ! -i lo -p udp --dport 15353 -j DROP"))
+        assertTrue(script.contains("-A SB_HS_INPUT ! -i wlan2 ! -i lo -p tcp --dport 15353 -j DROP"))
+        assertTrue(script.contains("-A SB_HS_INPUT ! -i wlan2 ! -i lo -p tcp --dport 17892 -j DROP"))
+        assertTrue(script.contains("-I INPUT 2 -p tcp --dport 17892 -j SB_HS_INPUT"))
+        assertTrue(script.contains("-I INPUT 3 -p udp --dport 15353 -j SB_HS_INPUT"))
+        assertTrue(script.contains("-I INPUT 4 -p tcp --dport 15353 -j SB_HS_INPUT"))
+
+        assertTrue(script.contains("-A SB_HS_FWD6 -i wlan2 -j REJECT"))
+        assertTrue(script.contains("net.ipv4.conf.default.rp_filter=0"))
+        assertTrue(script.contains("net.core.rmem_default=524288"))
+        assertTrue(script.contains("net.core.wmem_default=524288"))
+        assertTrue(script.contains("net.ipv4.udp_rmem_min=16384"))
+        assertTrue(script.contains("net.ipv4.udp_wmem_min=16384"))
+        assertTrue(script.contains("net.ipv4.tcp_mtu_probing=1"))
+        assertTrue(script.contains("net.ipv4.tcp_slow_start_after_idle=0"))
+        assertTrue(script.contains("net.ipv4.tcp_fastopen=3"))
+        assertTrue(script.contains("net.core.somaxconn=4096"))
+        assertTrue(script.contains("net.ipv4.tcp_max_syn_backlog=4096"))
+        assertTrue(script.contains("net.netfilter.nf_conntrack_max=65536"))
+        assertTrue(script.contains("grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control"))
+        assertTrue(script.contains("net.core.default_qdisc=fq"))
+        assertTrue(script.contains("net.ipv4.tcp_congestion_control=bbr"))
+
+        val dropFallback = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_HYBRID_DIRECT,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "tun42",
+            redirPort = 17892,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            hasXtConntrack = false,
+            hasIp6Reject = false,
+        )
+        assertTrue(dropFallback.contains("-A SB_HS_FWD -i tun42 -o wlan2 -m state --state RELATED,ESTABLISHED -j ACCEPT"))
+        assertTrue(dropFallback.contains("-A SB_HS_FWD6 -i wlan2 -j DROP"))
+
+        val cleanup = HotspotFirewallBuilder.buildCleanupScript(
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "tun42",
+            sysctlSnapshot = HotspotFirewallBuilder.SysctlSnapshot(
+                rpFilterDefault = "1",
+                rmemDefault = "212992",
+                wmemDefault = "212992",
+                udpRmemMin = "4096",
+                udpWmemMin = "4096",
+                tcpMtuProbing = "0",
+                tcpSlowStartAfterIdle = "1",
+                tcpFastopen = "1",
+                somaxconn = "128",
+                tcpMaxSynBacklog = "512",
+                nfConntrackMax = "32768",
+                defaultQdisc = "pfifo_fast",
+                tcpCongestionControl = "cubic",
+            ),
+        )
+        assertTrue(cleanup.contains("\$IPT -t filter -S FORWARD 2>/dev/null | grep ' -j SB_HS_FWD'"))
+        assertTrue(cleanup.contains("\$IPT -t mangle -S FORWARD 2>/dev/null | grep ' -j SB_HS_MANGLE'"))
+        assertTrue(cleanup.contains("net.ipv4.conf.default.rp_filter='1'"))
+        assertTrue(cleanup.contains("net.core.rmem_default='212992'"))
+        assertTrue(cleanup.contains("net.core.wmem_default='212992'"))
+        assertTrue(cleanup.contains("net.ipv4.udp_rmem_min='4096'"))
+        assertTrue(cleanup.contains("net.ipv4.udp_wmem_min='4096'"))
+        assertTrue(cleanup.contains("net.ipv4.tcp_mtu_probing='0'"))
+        assertTrue(cleanup.contains("net.ipv4.tcp_slow_start_after_idle='1'"))
+        assertTrue(cleanup.contains("net.ipv4.tcp_fastopen='1'"))
+        assertTrue(cleanup.contains("net.core.somaxconn='128'"))
+        assertTrue(cleanup.contains("net.ipv4.tcp_max_syn_backlog='512'"))
+        assertTrue(cleanup.contains("net.netfilter.nf_conntrack_max='32768'"))
+        assertTrue(cleanup.contains("net.core.default_qdisc='pfifo_fast'"))
+        assertTrue(cleanup.contains("net.ipv4.tcp_congestion_control='cubic'"))
+    }
+
+    @Test
+    fun preprocessorHybridReverseMappingTagIsolationAndTunWarnings() {
+        val raw = """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "dns_local", "address": "local" }
+                ],
+                "rules": [
+                  { "inbound": "tun-in", "server": "dns_local" }
+                ]
+              },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "mtu": 9000, "stack": "gvisor" }
+              ],
+              "route": {
+                "rules": [
+                  { "inbound": "tun-in", "outbound": "direct" }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val res = HotspotConfigPreprocessor.prepareConfigForKernel(
+            rawJSON = raw,
+            config = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_HYBRID_DIRECT, hijackDns = true),
+        )
+        val root = JSONObject(res.kernelJSON)
+        assertTrue(root.getJSONObject("dns").getBoolean("reverse_mapping"))
+        assertEquals("local", root.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("address"))
+
+        val routeRules = root.getJSONObject("route").getJSONArray("rules")
+        assertEquals("hijack-dns", routeRules.getJSONObject(0).getString("action"))
+        assertEquals("sniff", routeRules.getJSONObject(1).getString("action"))
+        val expandedRouteInbounds = routeRules.getJSONObject(2).getJSONArray("inbound").let { arr ->
+            (0 until arr.length()).map { arr.getString(it) }
+        }
+        assertTrue(expandedRouteInbounds.contains(HotspotConfigPreprocessor.TAG_REDIR))
+        assertFalse(expandedRouteInbounds.contains(HotspotConfigPreprocessor.TAG_DNS))
+
+        val expandedDnsInbounds = root.getJSONObject("dns").getJSONArray("rules").getJSONObject(0).getJSONArray("inbound").let { arr ->
+            (0 until arr.length()).map { arr.getString(it) }
+        }
+        assertTrue(expandedDnsInbounds.containsAll(listOf("tun-in", HotspotConfigPreprocessor.TAG_REDIR, HotspotConfigPreprocessor.TAG_DNS)))
+
+        val tunObj = root.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals(9000, tunObj.getInt("mtu"))
+        assertEquals("gvisor", tunObj.getString("stack"))
+        assertTrue(res.warnings.any { it.contains("mtu=9000") })
+        assertTrue(res.warnings.any { it.contains("stack=gvisor") })
+    }
 }
