@@ -243,7 +243,13 @@ class NetworkEnvironmentMonitor(
 
     @SuppressLint("MissingPermission")
     fun probeCurrentSnapshot(): NetworkEnvironmentSnapshot {
-        val (activeNetwork, isAuthoritativeNetwork) = findUnderlyingPhysicalNetwork()
+        val selection = PhysicalNetworkSelector.selectAuthoritativeNetwork(
+            cm = connectivityManager,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+            preferredSubIdOverride = latestActiveDataSubId,
+        )
+        val activeNetwork = selection.network
+        val isAuthoritativeNetwork = selection.isAuthoritative
         val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
         val linkProps = activeNetwork?.let { connectivityManager.getLinkProperties(it) }
 
@@ -362,82 +368,6 @@ class NetworkEnvironmentMonitor(
         )
     }
 
-    private fun isUsablePhysicalNetwork(net: Network?): Boolean {
-        if (net == null) return false
-        val caps = connectivityManager.getNetworkCapabilities(net) ?: return false
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    private fun findUnderlyingPhysicalNetwork(): Pair<Network?, Boolean> {
-        val active = connectivityManager.activeNetwork
-        if (isUsablePhysicalNetwork(active)) {
-            return active to true
-        }
-        val bestMatching = bestUnderlyingNetwork
-        if (isUsablePhysicalNetwork(bestMatching)) {
-            return bestMatching to true
-        }
-
-        val defaultSubId = runCatching { SubscriptionManager.getDefaultDataSubscriptionId() }
-            .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
-        val activeApiSubId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { SubscriptionManager.getActiveDataSubscriptionId() }
-                .getOrDefault(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
-        } else {
-            SubscriptionManager.INVALID_SUBSCRIPTION_ID
-        }
-        val preferredSubId = activeApiSubId.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
-            ?: defaultSubId
-
-        @Suppress("DEPRECATION")
-        val networks = connectivityManager.allNetworks
-        var best: Network? = null
-        var bestTransportRank = Int.MAX_VALUE
-        var bestValidatedRank = Int.MAX_VALUE
-        var bestSimRank = Int.MAX_VALUE
-
-        for (net in networks) {
-            val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            val transportRank = when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 0
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
-                else -> 3
-            }
-            val validatedRank = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 0 else 1
-            val simRank = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-            ) {
-                val specSubId = (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
-                    ?: SubscriptionManager.INVALID_SUBSCRIPTION_ID
-                when {
-                    specSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID && specSubId == preferredSubId -> 0
-                    specSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID && specSubId == defaultSubId -> 1
-                    else -> 2
-                }
-            } else {
-                0
-            }
-
-            val isBetter = transportRank < bestTransportRank ||
-                (transportRank == bestTransportRank && (
-                    validatedRank < bestValidatedRank ||
-                        (validatedRank == bestValidatedRank && simRank < bestSimRank)
-                    ))
-            if (isBetter) {
-                bestTransportRank = transportRank
-                bestValidatedRank = validatedRank
-                bestSimRank = simRank
-                best = net
-            }
-        }
-        return best to false
-    }
 
     private fun extractGateway(linkProps: LinkProperties?): String? {
         if (linkProps == null) return null

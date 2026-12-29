@@ -1,7 +1,7 @@
 package com.zsheep.box.subnet
 
 import android.content.Context
-import com.zsheep.box.service.VpnController
+import com.zsheep.box.hotspot.ClashApiClient
 import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +40,9 @@ class SubnetPolicyCoordinator(
         }
 
         monitor.start { snapshot ->
-            evaluateAndApply(snapshot, force = false)
+            scope.launch {
+                evaluateAndApply(snapshot, force = false)
+            }
         }
 
         scope.launch {
@@ -68,7 +70,9 @@ class SubnetPolicyCoordinator(
         }
         if (shouldRun) {
             monitor.start { snapshot ->
-                evaluateAndApply(snapshot, force = false)
+                scope.launch {
+                    evaluateAndApply(snapshot, force = false)
+                }
             }
             val snap = monitor.probeCurrentSnapshot()
             evaluateAndApply(snap, force = true)
@@ -81,7 +85,7 @@ class SubnetPolicyCoordinator(
         }
     }
 
-    private fun evaluateAndApply(snapshot: NetworkEnvironmentSnapshot, force: Boolean) {
+    private suspend fun evaluateAndApply(snapshot: NetworkEnvironmentSnapshot, force: Boolean) {
         val currentGroups: List<SubnetGroupConfig>
         val environmentChanged: Boolean
         synchronized(lock) {
@@ -102,6 +106,27 @@ class SubnetPolicyCoordinator(
             }
             if (alreadyApplied) continue
 
+            val reason = if (result.matchedRuleIndex != null && result.matchedRule != null) {
+                "rule #${result.matchedRuleIndex + 1} [${result.matchedRule.type.raw}=${result.matchedRule.pattern}]"
+            } else {
+                "default"
+            }
+
+            if (ClashApiClient.isActive()) {
+                val res = ClashApiClient.selectOutbound(group.tag, target)
+                if (!res.ok) {
+                    logger?.invoke("(subnet) single-core selectOutbound failed for '${group.tag}' -> '$target': ${res.detail}")
+                    continue
+                }
+                synchronized(lock) {
+                    lastAppliedSelection[group.tag] = target
+                }
+                logger?.invoke(
+                    "(subnet) '${group.tag}' -> '$target' ($reason, single-core, net=${snapshot.type.raw}, sim=${snapshot.activeDataSimSlot ?: "-"}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",
+                )
+                continue
+            }
+
             val client = Libbox.newStandaloneCommandClient()
             if (client == null) {
                 logger?.invoke("(subnet) command client unavailable for '${group.tag}'")
@@ -110,14 +135,8 @@ class SubnetPolicyCoordinator(
             try {
                 client.selectOutbound(group.tag, target)
                 runCatching { client.closeConnections() }
-                VpnController.syncHotspotSelectOutbound(group.tag, target)
                 synchronized(lock) {
                     lastAppliedSelection[group.tag] = target
-                }
-                val reason = if (result.matchedRuleIndex != null && result.matchedRule != null) {
-                    "rule #${result.matchedRuleIndex + 1} [${result.matchedRule.type.raw}=${result.matchedRule.pattern}]"
-                } else {
-                    "default"
                 }
                 logger?.invoke(
                     "(subnet) '${group.tag}' -> '$target' ($reason, net=${snapshot.type.raw}, sim=${snapshot.activeDataSimSlot ?: "-"}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",

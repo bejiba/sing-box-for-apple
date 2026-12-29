@@ -3,36 +3,21 @@ package com.zsheep.box.hotspot
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
-import io.nekohasekai.libbox.CommandClientHandler
-import io.nekohasekai.libbox.CommandClientOptions
-import io.nekohasekai.libbox.Connections
-import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.OutboundGroupIterator
-import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.StringIterator
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.zsheep.box.subnet.PhysicalNetworkSelector
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.Socket
-import java.net.URLEncoder
 import java.util.UUID
 
 class RootHotspotManager(context: Context) {
@@ -67,6 +52,8 @@ class RootHotspotManager(context: Context) {
     private var lastTetherOffloadBackup: String? = null
     private var lastHelperPid: Int? = null
     @Volatile
+    private var singleCoreActive: Boolean = false
+    @Volatile
     private var lastApiPort: Int = 0
     @Volatile
     private var lastApiSecret: String = ""
@@ -75,21 +62,26 @@ class RootHotspotManager(context: Context) {
     @Volatile
     private var lastLogger: ((String) -> Unit)? = null
 
-    private data class ClashApiResult(
-        val ok: Boolean,
-        val statusCode: Int,
-        val detail: String = "",
-    )
-
     fun cleanupScriptFile(): File = File(appContext.filesDir, "hotspot_cleanup.sh")
     private fun applyScriptFile(): File = File(appContext.filesDir, "hotspot_apply.sh")
     private fun helperDir(): File = File(appContext.filesDir, "hotspot_helper").apply { mkdirs() }
     private fun libboxWorkingDir(): File = File(appContext.filesDir, "working").apply { mkdirs() }
     private fun helperConfigFile(): File = File(helperDir(), "hotspot_root_config.json")
     private fun helperPidFile(): File = File(appContext.filesDir, "hotspot_root.pid")
-    private fun helperLogFile(): File = File(appContext.filesDir, "hotspot_root.log")
+    fun helperLogFile(): File = File(appContext.filesDir, "hotspot_root.log")
     private fun helperCacheDbFile(): File = File(helperDir(), "hotspot_cache.db")
     fun helperBinaryFile(): File = File(appContext.applicationInfo.nativeLibraryDir, "libsingbox_root.so")
+
+    fun isSingleCoreActive(): Boolean = singleCoreActive
+
+    fun lastStartError(): String? = lastHelperStartError?.takeIf { it.isNotBlank() }
+
+    fun truncateHelperLog() {
+        runCatching {
+            val f = helperLogFile()
+            if (f.exists()) f.writeText("", Charsets.UTF_8)
+        }
+    }
 
     fun currentConfig(): HotspotShareConfig = prefs.getHotspotShareConfig()
 
@@ -136,44 +128,29 @@ class RootHotspotManager(context: Context) {
         )
     }
 
-    fun findUpstreamInterface(): String? = runCatching {
-        connectivityManager.allNetworks.firstNotNullOfOrNull { network ->
-            val caps = connectivityManager.getNetworkCapabilities(network) ?: return@firstNotNullOfOrNull null
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@firstNotNullOfOrNull null
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@firstNotNullOfOrNull null
-            connectivityManager.getLinkProperties(network)?.interfaceName
-        }
+    fun findUpstreamInterface(bestUnderlyingNetwork: Network? = null): String? = runCatching {
+        PhysicalNetworkSelector.findAuthoritativeInterfaceName(
+            cm = connectivityManager,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+        )
     }.getOrNull()
 
-    fun findUpstreamDnsServer(preferredIface: String? = null): String {
-        val candidates = ArrayList<Pair<String?, Inet4Address>>()
-        runCatching {
-            @Suppress("DEPRECATION")
-            val networks = connectivityManager.allNetworks
-            for (network in networks) {
-                val caps = connectivityManager.getNetworkCapabilities(network) ?: continue
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-                val props = connectivityManager.getLinkProperties(network) ?: continue
-                val iface = props.interfaceName
-                for (addr in props.dnsServers) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isAnyLocalAddress) {
-                        candidates.add(iface to addr)
-                    }
-                }
-            }
-        }
-        val preferred = preferredIface?.takeIf { it.isNotEmpty() }
-            ?.let { target -> candidates.firstOrNull { it.first == target }?.second?.hostAddress }
-        return preferred
-            ?: candidates.firstOrNull()?.second?.hostAddress
-            ?: "223.5.5.5"
-    }
+    fun findUpstreamDnsServer(
+        preferredIface: String? = null,
+        bestUnderlyingNetwork: Network? = null,
+    ): String = runCatching {
+        PhysicalNetworkSelector.findAuthoritativeDnsServer(
+            cm = connectivityManager,
+            preferredIface = preferredIface,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+            fallback = "223.5.5.5",
+        )
+    }.getOrDefault("223.5.5.5")
 
     fun discoverVpnTunInterface(): String? = runCatching {
         val fromCm = connectivityManager.allNetworks.firstNotNullOfOrNull { network ->
             val caps = connectivityManager.getNetworkCapabilities(network) ?: return@firstNotNullOfOrNull null
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@firstNotNullOfOrNull null
+            if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return@firstNotNullOfOrNull null
             val name = connectivityManager.getLinkProperties(network)?.interfaceName
             name?.takeIf { it.startsWith("tun") && HotspotInterfaceMatcher.isValidIfaceName(it) }
         }
@@ -501,78 +478,38 @@ class RootHotspotManager(context: Context) {
         )
         writeScriptFile(cleanupScriptFile(), cleanupScript)
 
-        // Tier 1: Launch standalone Root sing-box ELF helper FIRST and confirm readiness
-        var helperPid: Int? = null
+        // Single-core ROOT_DIRECT_TPROXY is started via startSingleCore() instead of applyAfterTunnelStarted().
         if (effectiveMode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
-            val startedPid = startHelperProcessLocked(
-                baseKernelJSON = baseKernelJSON,
-                config = config,
-                upstreamInterface = upstream,
-                logger = logger,
+            releaseLocks()
+            val msg = "ROOT_DIRECT_TPROXY must run in single-core mode."
+            logger("(hotspot) $msg")
+            val s = HotspotRuntimeState(
+                enabled = true,
+                configuredMode = config.mode,
+                effectiveMode = HotspotShareMode.OFF,
+                isActive = false,
+                rootAvailable = adm.hasRootUid0,
+                helperBinaryAvailable = adm.hasHelperBinary,
+                hasXtRedirect = adm.hasXtRedirect,
+                hasXtTProxy = adm.hasXtTProxy,
+                hasXtMark = adm.hasXtMark,
+                hasPolicyRouting = adm.hasPolicyRouting,
+                hasIp6Tables = adm.hasIp6Tables,
+                iptablesBinary = adm.iptablesBinary,
+                activeInterface = chosen.name,
+                activeInterfaceIp = chosen.ipv4.orEmpty(),
+                upstreamInterface = upstream.orEmpty(),
+                vpnTunInterface = tunName,
+                helperApiPort = config.helperApiPort,
+                detectedInterfaces = detected,
+                admission = adm,
+                fallbackChain = fallbackChain,
+                fallbackReason = fallbackReason,
+                lastError = msg,
+                cleanupScriptReady = cleanupScriptFile().exists(),
             )
-            if (startedPid != null) {
-                helperPid = startedPid
-                lastHelperPid = startedPid
-            } else {
-                // Helper failed to launch at runtime -> clean up and fall back to Tier 2 (no main VPN reload needed)
-                // or Tier 1.5 if pre-resolved decision already prepared libbox ports.
-                logger("(hotspot) Root helper failed to start; cleaning up and falling back.")
-                runCleanupFileLocked(logger)
-                val helperErr = lastHelperStartError?.takeIf { it.isNotBlank() } ?: readHelperLogTail()
-                val errSuffix = if (helperErr.isNotBlank()) " ($helperErr)" else ""
-                val libboxHasHybridPorts = preResolvedDecision?.effectiveMode == HotspotShareMode.ROOT_HYBRID_DIRECT
-                if (libboxHasHybridPorts && adm.hasNatTable && adm.hasXtRedirect) {
-                    effectiveMode = HotspotShareMode.ROOT_HYBRID_DIRECT
-                    fallbackChain = fallbackChain + listOf(HotspotShareMode.ROOT_DIRECT_TPROXY.name, HotspotShareMode.ROOT_HYBRID_DIRECT.name)
-                    fallbackReason = "Root helper failed to start$errSuffix; fell back to ROOT_HYBRID_DIRECT."
-                } else if (adm.hasNatTable && tunName.isNotEmpty()) {
-                    effectiveMode = HotspotShareMode.ROOT_TUN_FORWARD
-                    fallbackChain = fallbackChain + listOf(HotspotShareMode.ROOT_DIRECT_TPROXY.name, HotspotShareMode.ROOT_TUN_FORWARD.name)
-                    fallbackReason = "Root helper failed to start$errSuffix; fell back to ROOT_TUN_FORWARD."
-                } else {
-                    releaseLocks()
-                    val errState = HotspotRuntimeState(
-                        enabled = true,
-                        configuredMode = config.mode,
-                        effectiveMode = HotspotShareMode.OFF,
-                        isActive = false,
-                        rootAvailable = adm.hasRootUid0,
-                        helperBinaryAvailable = adm.hasHelperBinary,
-                        hasXtRedirect = adm.hasXtRedirect,
-                        hasXtTProxy = adm.hasXtTProxy,
-                        hasXtMark = adm.hasXtMark,
-                        hasPolicyRouting = adm.hasPolicyRouting,
-                        hasIp6Tables = adm.hasIp6Tables,
-                        iptablesBinary = adm.iptablesBinary,
-                        activeInterface = chosen.name,
-                        activeInterfaceIp = chosen.ipv4.orEmpty(),
-                        upstreamInterface = upstream.orEmpty(),
-                        vpnTunInterface = tunName,
-                        helperApiPort = config.helperApiPort,
-                        detectedInterfaces = detected,
-                        admission = adm,
-                        fallbackChain = fallbackChain + "HELPER_START_FAILED",
-                        fallbackReason = "Root helper failed to start. Check hotspot_root.log.",
-                        lastError = helperErr,
-                        cleanupScriptReady = cleanupScriptFile().exists(),
-                    )
-                    _state.value = errState
-                    return@withLock errState
-                }
-                // Re-write cleanup script for fallback mode
-                writeScriptFile(
-                    cleanupScriptFile(),
-                    HotspotFirewallBuilder.buildCleanupScript(
-                        iptablesBin = adm.iptablesBinary,
-                        ip6tablesBin = adm.ip6tablesBinary,
-                        hotspotIface = chosen.name,
-                        tunIface = tunName,
-                        sysctlSnapshot = snapshot,
-                        previousTetherOffload = prevOffload,
-                        pidFilePath = helperPidFile().absolutePath,
-                    ),
-                )
-            }
+            _state.value = s
+            return@withLock s
         }
 
         val hotspotSubnet = chosen.ipv4
@@ -640,7 +577,7 @@ class RootHotspotManager(context: Context) {
         val clients = countConnectedClients(chosen.name, useRoot = true)
         logger(
             "(hotspot) active mode=$effectiveMode iface=${chosen.name} upstream=${upstream.orEmpty().ifEmpty { "-" }} " +
-                "tun=${tunName.ifEmpty { "-" }} helperPid=${helperPid ?: "-"} clients=$clients",
+                "tun=${tunName.ifEmpty { "-" }} clients=$clients",
         )
 
         val s = HotspotRuntimeState(
@@ -660,8 +597,6 @@ class RootHotspotManager(context: Context) {
             activeInterfaceIp = chosen.ipv4.orEmpty(),
             upstreamInterface = upstream.orEmpty(),
             vpnTunInterface = tunName,
-            helperPid = helperPid,
-            helperRunning = helperPid != null,
             helperApiPort = config.helperApiPort,
             detectedInterfaces = detected,
             connectedClients = clients,
@@ -669,7 +604,6 @@ class RootHotspotManager(context: Context) {
             admission = adm,
             fallbackChain = fallbackChain,
             fallbackReason = fallbackReason,
-            lastError = if (helperPid == null && config.mode == HotspotShareMode.ROOT_DIRECT_TPROXY) lastHelperStartError else null,
             cleanupScriptReady = cleanupScriptFile().exists(),
         )
         _state.value = s
@@ -677,51 +611,301 @@ class RootHotspotManager(context: Context) {
     }
 
     /**
-     * When the phone switches physical upstream (e.g. Wi-Fi <-> Cellular) while Tier 1
-     * ROOT_DIRECT_TPROXY is running, gracefully restart the Root helper with the new
-     * `route.default_interface` so outbound packets never loop into VpnService tun*.
+     * Starts ROOT_DIRECT_TPROXY in strict single-core mode: one libsingbox_root.so process
+     * handles both device `tun` traffic and hotspot TPROXY/REDIRECT/DNS traffic.
+     * No libbox service or Android VpnService tunnel is started.
+     * Throws IllegalStateException with details if prerequisites or startup fail.
+     */
+    suspend fun startSingleCore(
+        baseKernelJSON: String,
+        bestUnderlyingNetwork: Network? = null,
+        logger: (String) -> Unit = {},
+    ): HotspotRuntimeState = opMutex.withLock {
+        lastLogger = logger
+        val config = currentConfig()
+        val upstream = findUpstreamInterface(bestUnderlyingNetwork)
+        val detected = discoverDownstreamInterfaces(upstream)
+        val chosen = HotspotInterfaceMatcher.selectBestInterface(detected, config.manualInterface, upstream)
+
+        if (cleanupScriptFile().exists() || helperPidFile().exists()) {
+            runCleanupFileLocked(logger)
+        }
+
+        val caps = shell.probeCapabilities(
+            forceRefresh = true,
+            helperBinaryPath = helperBinaryFile().absolutePath,
+            hotspotIface = chosen?.name.orEmpty(),
+            tproxyPort = config.tproxyPort,
+            redirPort = config.redirPort,
+        )
+        val adm = caps.admission
+        val hasTunDev = shell.exec("test -c /dev/net/tun && echo OK || echo MISSING", 3_000L)
+            .stdout.contains("OK")
+        val missing = adm.missingTProxyItems(
+            tproxyTcpEnabled = config.tproxyTcpEnabled,
+            hijackDns = config.hijackDns,
+            hasHotspotIface = chosen != null && HotspotInterfaceMatcher.isValidIfaceName(chosen.name),
+            hasUpstreamIface = !upstream.isNullOrEmpty() && HotspotInterfaceMatcher.isValidIfaceName(upstream),
+            vpnActive = true,
+        ).toMutableList()
+        if (!hasTunDev) missing.add("/dev/net/tun")
+
+        if (missing.isNotEmpty() || chosen == null) {
+            releaseLocks()
+            val errMsg = "ROOT_DIRECT_TPROXY single-core missing: ${missing.joinToString(", ")}"
+            logger("(single-core) $errMsg")
+            lastHelperStartError = errMsg
+            _state.value = HotspotRuntimeState(
+                enabled = true,
+                configuredMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+                effectiveMode = HotspotShareMode.OFF,
+                isActive = false,
+                rootAvailable = adm.hasRootUid0,
+                helperBinaryAvailable = adm.hasHelperBinary,
+                hasXtRedirect = adm.hasXtRedirect,
+                hasXtTProxy = adm.hasXtTProxy,
+                hasXtMark = adm.hasXtMark,
+                hasPolicyRouting = adm.hasPolicyRouting,
+                hasIp6Tables = adm.hasIp6Tables,
+                iptablesBinary = adm.iptablesBinary,
+                activeInterface = chosen?.name.orEmpty(),
+                activeInterfaceIp = chosen?.ipv4.orEmpty(),
+                upstreamInterface = upstream.orEmpty(),
+                helperApiPort = config.helperApiPort,
+                detectedInterfaces = detected,
+                admission = adm,
+                fallbackChain = listOf("ROOT_DIRECT_TPROXY", "SINGLE_CORE_MISSING_PREREQ"),
+                lastError = errMsg,
+                cleanupScriptReady = cleanupScriptFile().exists(),
+            )
+            throw IllegalStateException(errMsg)
+        }
+
+        val hotspotSubnet = chosen.ipv4
+            ?.let { HotspotInterfaceMatcher.toNetworkCidr(it, chosen.prefixLength) }
+            .orEmpty()
+        val snapshot = captureSysctlSnapshot(chosen.name, "", config.enableSysctlTuning)
+        val prevOffload = if (config.disableTetherOffload) {
+            captureAndDisableTetherOffload(logger)
+        } else {
+            null
+        }
+
+        lastAppliedIface = chosen.name
+        lastAppliedTun = "sb-tun0"
+        lastAppliedUpstream = upstream.orEmpty()
+        lastAppliedIptBin = adm.iptablesBinary
+        lastAppliedIp6tBin = adm.ip6tablesBinary
+        lastSysctlSnapshot = snapshot
+        lastTetherOffloadBackup = prevOffload
+
+        val cleanupScript = HotspotFirewallBuilder.buildCleanupScript(
+            iptablesBin = adm.iptablesBinary,
+            ip6tablesBin = adm.ip6tablesBinary,
+            hotspotIface = chosen.name,
+            tunIface = "",
+            sysctlSnapshot = snapshot,
+            previousTetherOffload = prevOffload,
+            pidFilePath = helperPidFile().absolutePath,
+        )
+        writeScriptFile(cleanupScriptFile(), cleanupScript)
+
+        val startedPid = startSingleCoreProcessLocked(
+            baseKernelJSON = baseKernelJSON,
+            config = config,
+            upstreamInterface = upstream,
+            hotspotSubnet = hotspotSubnet,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+            logger = logger,
+        )
+        if (startedPid == null) {
+            val helperErr = lastHelperStartError?.takeIf { it.isNotBlank() } ?: readHelperLogTail()
+            runCleanupFileLocked(logger)
+            releaseLocks()
+            _state.value = HotspotRuntimeState(
+                enabled = true,
+                configuredMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+                effectiveMode = HotspotShareMode.OFF,
+                isActive = false,
+                rootAvailable = adm.hasRootUid0,
+                helperBinaryAvailable = adm.hasHelperBinary,
+                hasXtRedirect = adm.hasXtRedirect,
+                hasXtTProxy = adm.hasXtTProxy,
+                hasXtMark = adm.hasXtMark,
+                hasPolicyRouting = adm.hasPolicyRouting,
+                hasIp6Tables = adm.hasIp6Tables,
+                iptablesBinary = adm.iptablesBinary,
+                activeInterface = chosen.name,
+                activeInterfaceIp = chosen.ipv4.orEmpty(),
+                upstreamInterface = upstream.orEmpty(),
+                helperApiPort = config.helperApiPort,
+                detectedInterfaces = detected,
+                admission = adm,
+                fallbackChain = listOf("ROOT_DIRECT_TPROXY", "SINGLE_CORE_START_FAILED"),
+                lastError = helperErr,
+                cleanupScriptReady = cleanupScriptFile().exists(),
+            )
+            throw IllegalStateException("Root single-core failed to start: $helperErr")
+        }
+
+        val applyScript = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = adm.iptablesBinary,
+            ip6tablesBin = adm.ip6tablesBinary,
+            hotspotIface = chosen.name,
+            tunIface = "",
+            hotspotSubnet = hotspotSubnet,
+            redirPort = config.redirPort,
+            tproxyPort = config.tproxyPort,
+            dnsPort = config.dnsPort,
+            tproxyTcpEnabled = config.tproxyTcpEnabled,
+            hijackDns = config.hijackDns,
+            blockIpv6 = config.blockIpv6 && adm.hasIp6Tables,
+            enableSysctlTuning = config.enableSysctlTuning,
+        )
+        val applyFile = applyScriptFile()
+        writeScriptFile(applyFile, applyScript)
+
+        val res = shell.exec("sh '${applyFile.absolutePath}'", 12_000L)
+        if (!res.isSuccess || !res.stdout.contains("SB_HS_OK")) {
+            val err = res.stderr.ifBlank { res.stdout.ifBlank { "apply script failed (exit=${res.exitCode})" } }
+            logger("(single-core) apply failed: $err")
+            runCleanupFileLocked(logger)
+            releaseLocks()
+            _state.value = HotspotRuntimeState(
+                enabled = true,
+                configuredMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+                effectiveMode = HotspotShareMode.OFF,
+                isActive = false,
+                rootAvailable = adm.hasRootUid0,
+                helperBinaryAvailable = adm.hasHelperBinary,
+                hasXtRedirect = adm.hasXtRedirect,
+                hasXtTProxy = adm.hasXtTProxy,
+                hasXtMark = adm.hasXtMark,
+                hasPolicyRouting = adm.hasPolicyRouting,
+                hasIp6Tables = adm.hasIp6Tables,
+                iptablesBinary = adm.iptablesBinary,
+                detectedInterfaces = detected,
+                activeInterface = chosen.name,
+                activeInterfaceIp = chosen.ipv4.orEmpty(),
+                upstreamInterface = upstream.orEmpty(),
+                helperApiPort = config.helperApiPort,
+                admission = adm,
+                lastError = err,
+                cleanupScriptReady = cleanupScriptFile().exists(),
+            )
+            throw IllegalStateException(err)
+        }
+
+        lastHelperPid = startedPid
+        singleCoreActive = true
+        if (config.keepAwake) acquireLocks() else releaseLocks()
+        val band = if (HotspotInterfaceMatcher.isUsbTetherInterface(chosen.name)) {
+            HotspotBandHint.ETHERNET_USB
+        } else {
+            detectBandHintViaRoot(chosen.name)
+        }
+        val clients = countConnectedClients(chosen.name, useRoot = true)
+        logger(
+            "(single-core) active mode=ROOT_DIRECT_TPROXY iface=${chosen.name} " +
+                "upstream=${upstream.orEmpty().ifEmpty { "-" }} pid=$startedPid api=127.0.0.1:$lastApiPort clients=$clients",
+        )
+
+        val s = HotspotRuntimeState(
+            enabled = true,
+            configuredMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            effectiveMode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            isActive = true,
+            rootAvailable = adm.hasRootUid0,
+            helperBinaryAvailable = adm.hasHelperBinary,
+            hasXtRedirect = adm.hasXtRedirect,
+            hasXtTProxy = adm.hasXtTProxy,
+            hasXtMark = adm.hasXtMark,
+            hasPolicyRouting = adm.hasPolicyRouting,
+            hasIp6Tables = adm.hasIp6Tables,
+            iptablesBinary = adm.iptablesBinary,
+            activeInterface = chosen.name,
+            activeInterfaceIp = chosen.ipv4.orEmpty(),
+            upstreamInterface = upstream.orEmpty(),
+            vpnTunInterface = "sb-tun0",
+            helperPid = startedPid,
+            helperRunning = true,
+            helperApiPort = lastApiPort,
+            detectedInterfaces = detected,
+            connectedClients = clients,
+            bandHint = band,
+            admission = adm,
+            cleanupScriptReady = cleanupScriptFile().exists(),
+        )
+        _state.value = s
+        s
+    }
+
+    /**
+     * When the phone switches physical upstream (Wi-Fi <-> Cellular or SIM1 <-> SIM2) while
+     * single-core ROOT_DIRECT_TPROXY is running, restart libsingbox_root.so with the new
+     * `route.default_interface` and DNS while preserving `hotspot_cache.db`, then close stale connections.
      */
     suspend fun onUpstreamNetworkChanged(
         newUpstreamIface: String?,
         baseKernelJSON: String,
+        bestUnderlyingNetwork: Network? = null,
         logger: (String) -> Unit = {},
     ) = opMutex.withLock {
         lastLogger = logger
         val current = _state.value
-        if (!current.isActive || current.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY) return@withLock
+        if (!current.isActive || current.effectiveMode != HotspotShareMode.ROOT_DIRECT_TPROXY || !singleCoreActive) {
+            return@withLock
+        }
         val validNew = newUpstreamIface?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) } ?: return@withLock
         if (validNew == lastAppliedUpstream) return@withLock
 
-        logger("(hotspot) upstream changed: ${lastAppliedUpstream.ifEmpty { "-" }} -> $validNew; restarting root helper")
         val config = currentConfig()
+        val chosen = selectActiveHotspotInterface(config)
+        val hotspotSubnet = chosen?.ipv4
+            ?.let { HotspotInterfaceMatcher.toNetworkCidr(it, chosen.prefixLength) }
+            .orEmpty()
+        val newDns = findUpstreamDnsServer(preferredIface = validNew, bestUnderlyingNetwork = bestUnderlyingNetwork)
+        logger("(single-core) upstream changed: ${lastAppliedUpstream.ifEmpty { "-" }} -> $validNew (dns=$newDns); reloading")
+
+        // Close stale sockets before tearing down so peers disconnect cleanly.
+        runCatching { ClashApiClient.closeAllConnections() }
         stopHelperProcessLocked()
-        val newPid = startHelperProcessLocked(
+        val newPid = startSingleCoreProcessLocked(
             baseKernelJSON = baseKernelJSON,
             config = config,
             upstreamInterface = validNew,
+            hotspotSubnet = hotspotSubnet,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
             logger = logger,
         )
         if (newPid != null) {
             lastAppliedUpstream = validNew
             lastHelperPid = newPid
+            singleCoreActive = true
+            runCatching { ClashApiClient.closeAllConnections() }
             _state.value = current.copy(
                 upstreamInterface = validNew,
                 helperPid = newPid,
                 helperRunning = true,
+                helperApiPort = lastApiPort,
                 lastError = null,
             )
         } else {
+            singleCoreActive = false
             _state.value = current.copy(
                 upstreamInterface = validNew,
                 helperPid = null,
                 helperRunning = false,
-                lastError = "Failed to restart root helper for upstream $validNew.",
+                lastError = lastHelperStartError ?: "Failed to restart single-core for upstream $validNew.",
             )
         }
     }
 
     suspend fun stopAndCleanup(logger: (String) -> Unit = {}) = opMutex.withLock {
         lastLogger = null
+        singleCoreActive = false
+        ClashApiClient.clearActiveEndpoint()
         stopHelperProcessLocked()
         runCleanupFileLocked(logger)
         releaseLocks()
@@ -739,9 +923,11 @@ class RootHotspotManager(context: Context) {
     }
 
     /**
-     * Synchronous best-effort cleanup for Service.onDestroy() so helper/iptables/ip rule never linger.
+     * Synchronous best-effort cleanup for Service.onDestroy() so process/iptables/ip rule never linger.
      */
     fun cleanupSynchronously() {
+        singleCoreActive = false
+        ClashApiClient.clearActiveEndpoint()
         releaseLocks()
         val file = cleanupScriptFile()
         if (file.exists()) {
@@ -814,18 +1000,20 @@ class RootHotspotManager(context: Context) {
         msg
     }
 
-    private suspend fun startHelperProcessLocked(
+    private suspend fun startSingleCoreProcessLocked(
         baseKernelJSON: String,
         config: HotspotShareConfig,
         upstreamInterface: String?,
+        hotspotSubnet: String,
+        bestUnderlyingNetwork: Network?,
         logger: (String) -> Unit,
     ): Int? {
         lastHelperStartError = null
         val bin = helperBinaryFile()
         if (!HotspotInterfaceMatcher.isSafeAbsolutePath(bin.absolutePath) || !bin.exists()) {
-            val msg = "helper binary missing at ${bin.absolutePath}"
+            val msg = "single-core binary missing at ${bin.absolutePath}"
             lastHelperStartError = msg
-            logger("(hotspot) $msg")
+            logger("(single-core) $msg")
             return null
         }
 
@@ -838,8 +1026,49 @@ class RootHotspotManager(context: Context) {
 
         rotateHelperLogIfNeeded(logFile)
 
-        val (initialClashMode, selectedOutbounds) = snapshotLibboxRoutingState()
-        val upstreamDns = findUpstreamDnsServer(upstreamInterface)
+        val excludeCidrs = ArrayList<String>()
+        if (hotspotSubnet.isNotEmpty() && HotspotInterfaceMatcher.isValidIpv4Cidr(hotspotSubnet)) {
+            excludeCidrs.add(hotspotSubnet)
+        }
+        if (prefs.isBypassLan()) {
+            excludeCidrs.addAll(
+                listOf(
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "169.254.0.0/16",
+                    "100.64.0.0/10",
+                    "fc00::/7",
+                    "fe80::/10",
+                ),
+            )
+        }
+        val includePackages = ArrayList<String>()
+        val excludePackages = ArrayList<String>()
+        when (prefs.getPerAppProxyMode()) {
+            PerAppProxyMode.ALLOW_LIST -> {
+                val allowed = prefs.getPerAppPackages().filter { it != appContext.packageName }
+                if (allowed.isNotEmpty()) {
+                    includePackages.addAll(allowed)
+                } else {
+                    excludePackages.add(appContext.packageName)
+                }
+            }
+            PerAppProxyMode.DISALLOW_LIST -> {
+                excludePackages.add(appContext.packageName)
+                prefs.getPerAppPackages().forEach { pkg ->
+                    if (pkg != appContext.packageName) excludePackages.add(pkg)
+                }
+            }
+            PerAppProxyMode.DISABLED -> {
+                excludePackages.add(appContext.packageName)
+            }
+        }
+
+        val upstreamDns = findUpstreamDnsServer(
+            preferredIface = upstreamInterface,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+        )
         val apiSecret = UUID.randomUUID().toString().replace("-", "")
         val prep = HotspotConfigPreprocessor.prepareConfigForRootHelper(
             rawJSON = baseKernelJSON,
@@ -850,10 +1079,12 @@ class RootHotspotManager(context: Context) {
             apiSecret = apiSecret,
             workingDirPath = workDir.absolutePath,
             localDnsFallback = upstreamDns,
-            initialClashMode = initialClashMode,
-            selectedOutbounds = selectedOutbounds,
+            includeDeviceTun = true,
+            deviceTunExcludeCidrs = excludeCidrs,
+            deviceTunExcludePackages = excludePackages,
+            deviceTunIncludePackages = includePackages,
         )
-        for (w in prep.warnings) logger("(hotspot-helper) $w")
+        for (w in prep.warnings) logger("(single-core) $w")
         cfgFile.writeText(prep.kernelJSON, Charsets.UTF_8)
         cfgFile.setReadable(true, true)
 
@@ -864,17 +1095,19 @@ class RootHotspotManager(context: Context) {
         val safeLog = logFile.absolutePath
         val safePid = pidFile.absolutePath
         if (listOf(safeBin, safeCfg, safeWork, safeCache, safeLog, safePid).any { !HotspotInterfaceMatcher.isSafeAbsolutePath(it) }) {
-            val msg = "unsafe helper path detected"
+            val msg = "unsafe single-core path detected"
             lastHelperStartError = msg
-            logger("(hotspot) $msg")
+            logger("(single-core) $msg")
             return null
         }
 
-        // Terminate any orphaned helper process, and remove root-owned stale hotspot_cache.db
-        // so the helper always starts cleanly with the inherited selector & clash_mode state.
+        // Preserve hotspot_cache.db across restarts/dual-SIM reloads so selected outbounds & clash_mode persist.
+        // Only remove stale PID/lock files and zero-byte corrupt cache DBs.
         val launchCmd = buildString {
             append("if command -v pkill >/dev/null 2>&1; then pkill -KILL -f '/[l]ibsingbox_root\\.so' 2>/dev/null || true; fi; ")
-            append("rm -f '$safePid' '$safeCache' '${safeCache}-journal' '${safeCache}.lock'; : > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
+            append("rm -f '$safePid' '${safeCache}.lock'; ")
+            append("if [ -f '$safeCache' ] && [ ! -s '$safeCache' ]; then rm -f '$safeCache' '${safeCache}-journal'; fi; ")
+            append(": > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
             append("if command -v nohup >/dev/null 2>&1; then ")
             append("nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
             append("else ")
@@ -887,11 +1120,10 @@ class RootHotspotManager(context: Context) {
         if (pid == null || pid <= 1) {
             val detail = res.stderr.ifBlank { res.stdout }.ifBlank { "exit=${res.exitCode}" }.take(240)
             lastHelperStartError = "launch failed: $detail"
-            logger("(hotspot) failed to launch root helper: $detail")
+            logger("(single-core) failed to launch: $detail")
             return null
         }
 
-        // Poll up to 5 seconds using authenticated GET /version so we never mistake an orphaned helper for our fresh instance.
         val apiPort = if (HotspotInterfaceMatcher.isValidPort(config.helperApiPort)) {
             config.helperApiPort
         } else {
@@ -903,10 +1135,10 @@ class RootHotspotManager(context: Context) {
             if (!isPidAlive(pid)) {
                 val tail = readHelperLogTailViaRoot()
                 lastHelperStartError = "exited: $tail"
-                logger("(hotspot) root helper (pid=$pid) exited prematurely: $tail")
+                logger("(single-core) pid=$pid exited prematurely: $tail")
                 return null
             }
-            if (sendClashApiRequest(apiPort, apiSecret, "GET", "/version").ok) {
+            if (ClashApiClient.request(apiPort, apiSecret, "GET", "/version", readBody = false, timeoutMs = 1000).ok) {
                 ready = true
                 break
             }
@@ -914,275 +1146,19 @@ class RootHotspotManager(context: Context) {
         if (!ready) {
             val tail = readHelperLogTailViaRoot()
             lastHelperStartError = "timeout waiting 127.0.0.1:$apiPort: $tail"
-            logger("(hotspot) root helper (pid=$pid) did not respond on 127.0.0.1:$apiPort within 5s: $tail")
+            logger("(single-core) pid=$pid did not respond on 127.0.0.1:$apiPort within 5s: $tail")
             stopHelperProcessLocked()
             return null
         }
         lastApiPort = apiPort
         lastApiSecret = apiSecret
-        val (latestMode, latestSelections) = snapshotLibboxRoutingState()
-        val effectiveMode = latestMode ?: initialClashMode
-        val effectiveSelections = LinkedHashMap<String, String>(selectedOutbounds).apply {
-            putAll(latestSelections)
-        }
-        syncRuntimeStateToHelper(apiPort, apiSecret, effectiveMode, effectiveSelections, logger)
-        logger("(hotspot) root helper started pid=$pid api=127.0.0.1:$apiPort")
+        ClashApiClient.setActiveEndpoint(apiPort, apiSecret)
+        logger("(single-core) started pid=$pid api=127.0.0.1:$apiPort upstream=${upstreamInterface ?: "-"} dns=$upstreamDns")
         return pid
     }
 
-    suspend fun syncClashMode(mode: String) {
-        val port = lastApiPort
-        if (port <= 0) return
-        val trimmed = mode.trim()
-        if (trimmed.isEmpty()) return
-        val secret = lastApiSecret
-        withContext(Dispatchers.IO) {
-            val res = sendClashApiRequest(
-                port = port,
-                secret = secret,
-                method = "PATCH",
-                path = "/configs",
-                jsonBody = JSONObject().put("mode", trimmed).toString(),
-            )
-            if (res.ok) {
-                val closeRes = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
-                lastLogger?.invoke(
-                    "(hotspot) helper mode -> '$trimmed' (HTTP ${res.statusCode}, close=${closeRes.statusCode})",
-                )
-            } else {
-                lastLogger?.invoke(
-                    "(hotspot) helper mode -> '$trimmed' failed: HTTP ${res.statusCode} ${res.detail}".trim(),
-                )
-            }
-        }
-    }
-
-    suspend fun syncSelectOutbound(groupTag: String, outboundTag: String) {
-        val port = lastApiPort
-        if (port <= 0) return
-        if (groupTag.isBlank() || outboundTag.isBlank()) return
-        val secret = lastApiSecret
-        withContext(Dispatchers.IO) {
-            val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
-            val res = sendClashApiRequest(
-                port = port,
-                secret = secret,
-                method = "PUT",
-                path = "/proxies/$encodedGroup",
-                jsonBody = JSONObject().put("name", outboundTag).toString(),
-            )
-            if (res.ok) {
-                // Close active keep-alive TCP & UDP sockets in helper so switched node applies immediately.
-                val closeRes = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
-                lastLogger?.invoke(
-                    "(hotspot) helper selector '$groupTag' -> '$outboundTag' (HTTP ${res.statusCode}, close=${closeRes.statusCode})",
-                )
-            } else {
-                lastLogger?.invoke(
-                    "(hotspot) helper selector '$groupTag' -> '$outboundTag' failed: HTTP ${res.statusCode} ${res.detail}".trim(),
-                )
-            }
-        }
-    }
-
-    suspend fun closeHelperConnections() {
-        val port = lastApiPort
-        if (port <= 0) return
-        val secret = lastApiSecret
-        withContext(Dispatchers.IO) {
-            val res = sendClashApiRequest(port = port, secret = secret, method = "DELETE", path = "/connections")
-            if (res.ok) {
-                lastLogger?.invoke("(hotspot) helper connections closed (HTTP ${res.statusCode})")
-            } else {
-                lastLogger?.invoke("(hotspot) helper close connections failed: HTTP ${res.statusCode} ${res.detail}".trim())
-            }
-        }
-    }
-
-    private suspend fun syncRuntimeStateToHelper(
-        port: Int,
-        secret: String,
-        clashMode: String?,
-        selections: Map<String, String>,
-        logger: (String) -> Unit = {},
-    ) = withContext(Dispatchers.IO) {
-        if (!clashMode.isNullOrBlank()) {
-            val res = sendClashApiRequest(
-                port = port,
-                secret = secret,
-                method = "PATCH",
-                path = "/configs",
-                jsonBody = JSONObject().put("mode", clashMode).toString(),
-            )
-            if (!res.ok) {
-                logger("(hotspot) helper initial mode '$clashMode' sync failed: HTTP ${res.statusCode} ${res.detail}".trim())
-            }
-        }
-        var syncedCount = 0
-        for ((groupTag, outboundTag) in selections) {
-            if (groupTag.isBlank() || outboundTag.isBlank()) continue
-            val encodedGroup = URLEncoder.encode(groupTag, "UTF-8").replace("+", "%20")
-            val res = sendClashApiRequest(
-                port = port,
-                secret = secret,
-                method = "PUT",
-                path = "/proxies/$encodedGroup",
-                jsonBody = JSONObject().put("name", outboundTag).toString(),
-            )
-            if (res.ok) {
-                syncedCount++
-            } else {
-                logger("(hotspot) helper initial selector '$groupTag' -> '$outboundTag' failed: HTTP ${res.statusCode} ${res.detail}".trim())
-            }
-        }
-        if (syncedCount > 0 || !clashMode.isNullOrBlank()) {
-            logger("(hotspot) helper inherited mode=${clashMode ?: "-"} selectors=$syncedCount")
-        }
-    }
-
-    private fun sendClashApiRequest(
-        port: Int,
-        secret: String,
-        method: String,
-        path: String,
-        jsonBody: String? = null,
-    ): ClashApiResult = runCatching {
-        if (!HotspotInterfaceMatcher.isValidPort(port)) {
-            return@runCatching ClashApiResult(false, -1, "invalid port $port")
-        }
-        val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
-        Socket().use { sock ->
-            sock.soTimeout = 1500
-            sock.connect(InetSocketAddress("127.0.0.1", port), 800)
-            val header = buildString {
-                append("$method $path HTTP/1.1\r\n")
-                append("Host: 127.0.0.1:$port\r\n")
-                if (secret.isNotEmpty()) {
-                    append("Authorization: Bearer $secret\r\n")
-                }
-                if (bodyBytes != null) {
-                    append("Content-Type: application/json\r\n")
-                    append("Content-Length: ${bodyBytes.size}\r\n")
-                }
-                append("Connection: close\r\n\r\n")
-            }.toByteArray(Charsets.UTF_8)
-            val out = sock.getOutputStream()
-            out.write(header)
-            if (bodyBytes != null) {
-                out.write(bodyBytes)
-            }
-            out.flush()
-            val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
-            val statusLine = reader.readLine() ?: return@runCatching ClashApiResult(false, -1, "empty HTTP response")
-            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
-            if (code in 200..299) {
-                return@runCatching ClashApiResult(true, code)
-            }
-            while (true) {
-                val h = reader.readLine() ?: break
-                if (h.isEmpty()) break
-            }
-            val snippet = buildString {
-                var lines = 0
-                while (lines < 3 && length < 200) {
-                    val line = reader.readLine() ?: break
-                    if (isNotEmpty()) append(' ')
-                    append(line.trim())
-                    lines++
-                }
-            }.take(200)
-            ClashApiResult(false, code, snippet)
-        }
-    }.getOrElse { err ->
-        ClashApiResult(false, -1, err.message ?: err.javaClass.simpleName)
-    }
-
-    private suspend fun snapshotLibboxRoutingState(): Pair<String?, Map<String, String>> = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val modeDeferred = async {
-                withTimeoutOrNull(1500L) { fetchLibboxClashMode() }
-            }
-            val groupsDeferred = async {
-                withTimeoutOrNull(1500L) { fetchLibboxSelectedOutbounds() } ?: emptyMap()
-            }
-            modeDeferred.await() to groupsDeferred.await()
-        }
-    }
-
-    private suspend fun fetchLibboxClashMode(): String? {
-        val result = CompletableDeferred<String?>()
-        val handler = object : CommandClientHandler {
-            override fun connected() = Unit
-            override fun disconnected(message: String?) { result.complete(null) }
-            override fun clearLogs() = Unit
-            override fun writeLogs(messageList: StringIterator?) = Unit
-            override fun writeStatus(message: StatusMessage?) = Unit
-            override fun writeGroups(groups: OutboundGroupIterator?) = Unit
-            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {
-                result.complete(currentMode?.takeIf { it.isNotBlank() })
-            }
-            override fun updateClashMode(newMode: String?) = Unit
-            override fun writeConnections(message: Connections?) = Unit
-        }
-        val options = CommandClientOptions().apply {
-            command = Libbox.CommandClashMode
-            statusInterval = 1_000_000_000L
-        }
-        val client = Libbox.newCommandClient(handler, options) ?: return null
-        return try {
-            client.connect()
-            result.await()
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { client.disconnect() }
-        }
-    }
-
-    private suspend fun fetchLibboxSelectedOutbounds(): Map<String, String> {
-        val result = CompletableDeferred<Map<String, String>>()
-        val handler = object : CommandClientHandler {
-            override fun connected() = Unit
-            override fun disconnected(message: String?) { result.complete(emptyMap()) }
-            override fun clearLogs() = Unit
-            override fun writeLogs(messageList: StringIterator?) = Unit
-            override fun writeStatus(message: StatusMessage?) = Unit
-            override fun writeGroups(groups: OutboundGroupIterator?) {
-                if (groups == null) {
-                    result.complete(emptyMap())
-                    return
-                }
-                val map = LinkedHashMap<String, String>()
-                while (groups.hasNext()) {
-                    val g = groups.next() ?: continue
-                    val tag = g.tag ?: continue
-                    val selected = g.selected ?: continue
-                    if (g.selectable && tag.isNotEmpty() && selected.isNotEmpty()) {
-                        map[tag] = selected
-                    }
-                }
-                result.complete(map)
-            }
-            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
-            override fun updateClashMode(newMode: String?) = Unit
-            override fun writeConnections(message: Connections?) = Unit
-        }
-        val options = CommandClientOptions().apply {
-            command = Libbox.CommandGroup
-            statusInterval = 1_000_000_000L
-        }
-        val client = Libbox.newCommandClient(handler, options) ?: return emptyMap()
-        return try {
-            client.connect()
-            result.await()
-        } catch (_: Throwable) {
-            emptyMap()
-        } finally {
-            runCatching { client.disconnect() }
-        }
-    }
-
     private suspend fun stopHelperProcessLocked() {
+        ClashApiClient.clearActiveEndpoint()
         val pidFile = helperPidFile()
         val safePid = pidFile.absolutePath
         if (HotspotInterfaceMatcher.isSafeAbsolutePath(safePid) && pidFile.exists()) {

@@ -666,18 +666,24 @@ object HotspotFirewallBuilder {
                 restore.appendLine("-F $CHAIN_MANGLE_TPROXY")
                 // 1. Anti-loop: never re-intercept packets carrying Root sing-box outbound bypass mark
                 restore.appendLine("-A $CHAIN_MANGLE_TPROXY -m mark --mark $MARK_BYPASS_HEX/$MARK_MASK_FULL -j RETURN")
-                // 2. Always bypass DHCP
+                // 2. Fast-path: when TCP is handled by nat REDIRECT, skip all CIDR/TPROXY checks for TCP
+                if (!tproxyTcpEnabled) {
+                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp -j RETURN")
+                }
+                // 3. Always bypass DHCP
                 restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp --dport 67:68 -j RETURN")
-                // 3. When DNS is hijacked via nat REDIRECT, skip TPROXY for port 53
+                // 4. When DNS is hijacked via nat REDIRECT, skip TPROXY for port 53
                 if (hijackDns) {
                     restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp --dport 53 -j RETURN")
-                    restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp --dport 53 -j RETURN")
+                    if (tproxyTcpEnabled) {
+                        restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp --dport 53 -j RETURN")
+                    }
                 }
-                // 4. Bypass private/local/multicast/broadcast (198.18.0.0/15 Fake-IP is NOT returned)
+                // 5. Bypass private/local/multicast/broadcast (198.18.0.0/15 Fake-IP is NOT returned)
                 for (cidr in PRIVATE_RETURN_CIDRS) {
                     restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -d $cidr -j RETURN")
                 }
-                // 5. Divert UDP (and TCP if tproxyTcpEnabled) to local Root sing-box TPROXY socket
+                // 6. Divert UDP (and TCP if tproxyTcpEnabled) to local Root sing-box TPROXY socket
                 restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p udp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
                 if (tproxyTcpEnabled) {
                     restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
@@ -1154,6 +1160,10 @@ object HotspotConfigPreprocessor {
         localDnsFallback: String? = null,
         initialClashMode: String? = null,
         selectedOutbounds: Map<String, String> = emptyMap(),
+        includeDeviceTun: Boolean = false,
+        deviceTunExcludeCidrs: List<String> = emptyList(),
+        deviceTunExcludePackages: List<String> = emptyList(),
+        deviceTunIncludePackages: List<String> = emptyList(),
     ): InjectionResult {
         val root = runCatching { JSONObject(rawJSON) }.getOrNull()
             ?: return InjectionResult(rawJSON, emptyList(), listOf("Failed to parse JSON config."))
@@ -1165,12 +1175,104 @@ object HotspotConfigPreprocessor {
         val dnsPort = sanitizePort(config.dnsPort, HotspotShareConfig.DEFAULT_DNS_PORT, "DNS", warnings)
         val safeApiPort = sanitizePort(apiPort, HotspotShareConfig.DEFAULT_HELPER_API_PORT, "helper API", warnings)
 
-        // Standalone Root helper must NEVER inherit any profile inbounds (e.g. redirect-in:7891,
-        // tproxy-in, dns-in, tun-in, mixed-in) because in-process libbox already binds them.
         val newInbounds = JSONArray()
-
         val sniffTags = ArrayList<String>()
         val prependedRules = ArrayList<JSONObject>()
+
+        // In single-core ROOT_DIRECT_TPROXY mode, preserve or inject the device `tun` inbound
+        // so one libsingbox_root.so process handles both phone and hotspot traffic.
+        var deviceTunTag: String? = null
+        if (includeDeviceTun) {
+            val existingInbounds = root.optJSONArray("inbounds")
+            var existingTun: JSONObject? = null
+            if (existingInbounds != null) {
+                for (i in 0 until existingInbounds.length()) {
+                    val ib = existingInbounds.optJSONObject(i) ?: continue
+                    if (ib.optString("type", "").equals("tun", ignoreCase = true)) {
+                        existingTun = JSONObject(ib.toString())
+                        break
+                    }
+                }
+            }
+            val tunObj = existingTun ?: JSONObject().apply {
+                put("type", "tun")
+                put("tag", "tun-in")
+                put("address", JSONArray().put("172.19.0.1/30"))
+                put("auto_route", true)
+                put("strict_route", false)
+                put("stack", "system")
+                put("mtu", 9000)
+            }
+            val tunTag = tunObj.optString("tag", "").trim().ifEmpty { "tun-in" }
+            tunObj.put("tag", tunTag)
+            tunObj.put("type", "tun")
+            if (!tunObj.has("interface_name") || tunObj.optString("interface_name", "").isBlank()) {
+                tunObj.put("interface_name", "sb-tun0")
+            }
+            if (!tunObj.has("auto_route")) {
+                tunObj.put("auto_route", true)
+            }
+            if (!tunObj.has("strict_route")) {
+                tunObj.put("strict_route", false)
+            }
+            if (!tunObj.has("stack") || tunObj.optString("stack", "").isBlank()) {
+                tunObj.put("stack", "system")
+            }
+            if (!tunObj.has("address") && !tunObj.has("inet4_address")) {
+                tunObj.put("address", JSONArray().put("172.19.0.1/30"))
+            }
+            if (deviceTunExcludeCidrs.isNotEmpty()) {
+                val mergedExcl = ArrayList<String>()
+                tunObj.optJSONArray("route_exclude_address")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i, "").trim()
+                        if (v.isNotEmpty() && v !in mergedExcl) mergedExcl.add(v)
+                    }
+                }
+                for (cidr in deviceTunExcludeCidrs) {
+                    val v = cidr.trim()
+                    if (v.isNotEmpty() && v !in mergedExcl) mergedExcl.add(v)
+                }
+                if (mergedExcl.isNotEmpty()) {
+                    tunObj.put("route_exclude_address", JSONArray(mergedExcl))
+                }
+            }
+            if (deviceTunIncludePackages.isNotEmpty()) {
+                val mergedInc = ArrayList<String>()
+                tunObj.optJSONArray("include_package")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i, "").trim()
+                        if (p.isNotEmpty() && p !in mergedInc) mergedInc.add(p)
+                    }
+                }
+                for (pkg in deviceTunIncludePackages) {
+                    val p = pkg.trim()
+                    if (p.isNotEmpty() && p !in mergedInc) mergedInc.add(p)
+                }
+                if (mergedInc.isNotEmpty()) {
+                    tunObj.put("include_package", JSONArray(mergedInc))
+                }
+            }
+            if (deviceTunExcludePackages.isNotEmpty()) {
+                val mergedExc = ArrayList<String>()
+                tunObj.optJSONArray("exclude_package")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i, "").trim()
+                        if (p.isNotEmpty() && p !in mergedExc) mergedExc.add(p)
+                    }
+                }
+                for (pkg in deviceTunExcludePackages) {
+                    val p = pkg.trim()
+                    if (p.isNotEmpty() && p !in mergedExc) mergedExc.add(p)
+                }
+                if (mergedExc.isNotEmpty()) {
+                    tunObj.put("exclude_package", JSONArray(mergedExc))
+                }
+            }
+            newInbounds.put(tunObj)
+            deviceTunTag = tunTag
+            sniffTags.add(tunTag)
+        }
 
         val tproxyNetworks = JSONArray().apply {
             if (config.tproxyTcpEnabled) put("tcp")
@@ -1228,6 +1330,33 @@ object HotspotConfigPreprocessor {
                 put("action", "sniff")
             },
         )
+        if (deviceTunTag != null) {
+            val existingRulesArr = root.optJSONObject("route")?.optJSONArray("rules")
+            var hasTunDnsHijack = false
+            if (existingRulesArr != null) {
+                for (i in 0 until existingRulesArr.length()) {
+                    val r = existingRulesArr.optJSONObject(i) ?: continue
+                    if (r.optString("action", "") != "hijack-dns") continue
+                    val proto = r.opt("protocol")
+                    val isDnsProto = proto == "dns" || (proto is JSONArray && (0 until proto.length()).any { proto.optString(it) == "dns" })
+                    val inb = r.opt("inbound")
+                    val matchesTun = inb == deviceTunTag || (inb is JSONArray && (0 until inb.length()).any { inb.optString(it) == deviceTunTag })
+                    if (isDnsProto && matchesTun) {
+                        hasTunDnsHijack = true
+                        break
+                    }
+                }
+            }
+            if (!hasTunDnsHijack) {
+                prependedRules.add(
+                    JSONObject().apply {
+                        put("inbound", JSONArray().put(deviceTunTag))
+                        put("protocol", "dns")
+                        put("action", "hijack-dns")
+                    },
+                )
+            }
+        }
 
         root.put("inbounds", newInbounds)
 
@@ -1338,6 +1467,17 @@ object HotspotConfigPreprocessor {
         val cacheFile = expObj.optJSONObject("cache_file")
         if (cacheFile != null) {
             cacheFile.put("path", cacheDbPath)
+            if (includeDeviceTun && !cacheFile.has("enabled")) {
+                cacheFile.put("enabled", true)
+            }
+        } else if (includeDeviceTun) {
+            expObj.put(
+                "cache_file",
+                JSONObject().apply {
+                    put("enabled", true)
+                    put("path", cacheDbPath)
+                },
+            )
         }
         val clashApi = expObj.optJSONObject("clash_api") ?: JSONObject().also { expObj.put("clash_api", it) }
         clashApi.remove("cache_file")

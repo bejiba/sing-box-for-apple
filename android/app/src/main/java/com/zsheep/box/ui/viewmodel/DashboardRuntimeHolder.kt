@@ -4,6 +4,7 @@ import android.content.Context
 import com.zsheep.box.data.db.ProfileEntity
 import com.zsheep.box.data.db.ProfileRepository
 import com.zsheep.box.data.prefs.SharedPreferencesStore
+import com.zsheep.box.hotspot.ClashApiClient
 import com.zsheep.box.model.ConfigJSONHelper
 import com.zsheep.box.model.MitMSettings
 import com.zsheep.box.model.SurgeStyleStore
@@ -153,11 +154,17 @@ class DashboardRuntimeHolder(context: Context) {
 
     fun setClashMode(mode: String) {
         scope.launch {
+            if (ClashApiClient.isActive()) {
+                val res = ClashApiClient.setClashMode(mode)
+                if (res.ok) {
+                    clashModeClient.updateLocalClashMode(mode)
+                }
+                return@launch
+            }
             runCatching { Libbox.newStandaloneCommandClient()?.setClashMode(mode) }
                 .onSuccess { result ->
                     if (result != null) {
                         runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
-                        VpnController.syncHotspotClashMode(mode)
                     }
                 }
         }
@@ -165,6 +172,13 @@ class DashboardRuntimeHolder(context: Context) {
 
     fun selectOutbound(groupTag: String, outboundTag: String) {
         scope.launch {
+            if (ClashApiClient.isActive()) {
+                val res = ClashApiClient.selectOutbound(groupTag, outboundTag)
+                if (res.ok) {
+                    groupsClient.markGroupSelected(groupTag, outboundTag)
+                }
+                return@launch
+            }
             runCatching {
                 Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
             }.onSuccess { result ->
@@ -173,7 +187,6 @@ class DashboardRuntimeHolder(context: Context) {
                     // interruptGroup; close active sockets explicitly so switched node applies immediately.
                     runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
                     groupsClient.markGroupSelected(groupTag, outboundTag)
-                    VpnController.syncHotspotSelectOutbound(groupTag, outboundTag)
                 }
             }
         }
@@ -181,20 +194,31 @@ class DashboardRuntimeHolder(context: Context) {
 
     fun urlTest(groupTag: String) {
         scope.launch {
+            if (ClashApiClient.isActive()) {
+                ClashApiClient.urlTestGroup(groupTag)
+                return@launch
+            }
             runCatching { Libbox.newStandaloneCommandClient()?.urlTest(groupTag) }
         }
     }
 
     fun closeConnection(connectionId: String) {
         scope.launch {
+            if (ClashApiClient.isActive()) {
+                ClashApiClient.closeConnection(connectionId)
+                return@launch
+            }
             runCatching { Libbox.newStandaloneCommandClient()?.closeConnection(connectionId) }
         }
     }
 
     fun closeAllConnections() {
         scope.launch {
+            if (ClashApiClient.isActive()) {
+                ClashApiClient.closeAllConnections()
+                return@launch
+            }
             runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
-            VpnController.closeHotspotConnections()
         }
     }
 

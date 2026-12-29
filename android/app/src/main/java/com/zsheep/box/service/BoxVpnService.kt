@@ -2,33 +2,47 @@ package com.zsheep.box.service
 
 import android.app.Notification
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.provider.Settings
 import android.service.quicksettings.TileService
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.zsheep.box.BoxApplication
 import com.zsheep.box.MainActivity
 import com.zsheep.box.R
 import com.zsheep.box.data.db.ProfileRepository
 import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
+import com.zsheep.box.hotspot.ClashApiClient
 import com.zsheep.box.hotspot.HotspotConfigPreprocessor
 import com.zsheep.box.hotspot.HotspotInterfaceMatcher
 import com.zsheep.box.hotspot.HotspotRuntimeState
 import com.zsheep.box.hotspot.HotspotShareMode
 import com.zsheep.box.hotspot.RootHotspotManager
+import com.zsheep.box.subnet.PhysicalNetworkSelector
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyCoordinator
 import com.zsheep.box.subnet.SubnetPolicyStore
@@ -37,7 +51,6 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.PlatformInterface
@@ -47,8 +60,10 @@ import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,19 +71,23 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
-import java.security.KeyStore
-import java.security.cert.X509Certificate
-import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val simCallbackExecutor = Executors.newSingleThreadExecutor()
+    private val monitorGeneration = AtomicLong(0L)
 
     private lateinit var prefs: SharedPreferencesStore
     private lateinit var profileRepo: ProfileRepository
     private lateinit var subnetStore: SubnetPolicyStore
     private lateinit var connectivityManager: ConnectivityManager
+    private var subscriptionManager: SubscriptionManager? = null
+    private var telephonyManager: TelephonyManager? = null
 
     private var commandServer: CommandServer? = null
     private var boxService: BoxService? = null
@@ -77,12 +96,26 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private lateinit var hotspotManager: RootHotspotManager
 
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var subscriptionsChangedListener: SubscriptionManager.OnSubscriptionsChangedListener? = null
+    private var telephonyCallback: Any? = null
+    private var dataSubReceiver: BroadcastReceiver? = null
+    private var defaultDataObserver: ContentObserver? = null
+    private var upstreamDebounceJob: Job? = null
+    @Volatile
+    private var bestUnderlyingNetwork: Network? = null
+    @Volatile
+    private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+
     private var interfaceListener: InterfaceUpdateListener? = null
     private var currentActiveProfileId: Long = -1L
     @Volatile
     private var currentBaseKernelJSON: String? = null
     @Volatile
     private var lastUpstreamIface: String? = null
+    @Volatile
+    private var singleCoreModeActive: Boolean = false
+    @Volatile
+    private var singleCoreErrorMessage: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -92,6 +125,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         subnetStore = SubnetPolicyStore.getInstance(this)
         hotspotManager = RootHotspotManager(this)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
+        subscriptionManager = getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+        telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         VpnController.activeService = this
     }
 
@@ -126,6 +161,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     override fun onDestroy() {
         VpnController.activeService = null
         cleanupSynchronously()
+        runCatching { simCallbackExecutor.shutdownNow() }
         serviceScope.cancel()
         VpnController.updateStatus(VpnConnectionState.STOPPED)
         requestTileUpdate()
@@ -166,11 +202,25 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
+    fun isSingleCoreActive(): Boolean = singleCoreModeActive
+
+    fun singleCoreLogFile(): File = hotspotManager.helperLogFile()
+
+    fun readSingleCoreError(): String? = singleCoreErrorMessage ?: hotspotManager.lastStartError()
+
     fun resetLog() {
-        runCatching { commandServer?.resetLog() }
+        if (singleCoreModeActive) {
+            hotspotManager.truncateHelperLog()
+        } else {
+            runCatching { commandServer?.resetLog() }
+        }
     }
 
     fun flushDnsCache() {
+        if (singleCoreModeActive) {
+            serviceScope.launch { ClashApiClient.flushDnsCache() }
+            return
+        }
         if (boxService == null) return
         runCatching { commandServer?.writeMessage("(dns) flushing DNS cache (reloading service)") }
         serviceScope.launch { reloadService() }
@@ -183,7 +233,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     suspend fun refreshHotspotState(probeRoot: Boolean = true): HotspotRuntimeState {
         val state = hotspotManager.refreshState(
-            vpnActive = boxService != null,
+            vpnActive = boxService != null || singleCoreModeActive,
             probeRoot = probeRoot,
         )
         VpnController.updateHotspotState(state)
@@ -198,30 +248,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return msg
     }
 
-    fun syncHotspotClashMode(mode: String) {
-        if (!::hotspotManager.isInitialized) return
-        serviceScope.launch {
-            hotspotManager.syncClashMode(mode)
-        }
-    }
-
-    fun syncHotspotSelectOutbound(groupTag: String, outboundTag: String) {
-        if (!::hotspotManager.isInitialized) return
-        serviceScope.launch {
-            hotspotManager.syncSelectOutbound(groupTag, outboundTag)
-        }
-    }
-
-    fun closeHotspotConnections() {
-        if (!::hotspotManager.isInitialized) return
-        serviceScope.launch {
-            hotspotManager.closeHelperConnections()
-        }
-    }
-
     private suspend fun startTunnelInternal() {
         lifecycleMutex.withLock {
-            if (boxService != null) {
+            if (boxService != null || singleCoreModeActive) {
                 VpnController.updateStatus(VpnConnectionState.STARTED)
                 requestTileUpdate()
                 return
@@ -248,12 +277,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private suspend fun startCoreLocked() {
         stopCoreLocked()
-
-        Libbox.clearServiceError()
-        rotateStderrLogIfNeeded()
-        val stderrFile = VpnController.serviceLogFile(this)
-        Libbox.redirectStderr(stderrFile.absolutePath)
-        Libbox.setMemoryLimit(!prefs.isIgnoreMemoryLimit())
+        singleCoreErrorMessage = null
 
         val selectedId = prefs.getSelectedProfileId()
         val allProfiles = profileRepo.list()
@@ -269,6 +293,46 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             store = subnetStore,
         )
 
+        currentBaseKernelJSON = prepResult.kernelJSON
+        val hotspotConfig = prefs.getHotspotShareConfig()
+
+        // ROOT_DIRECT_TPROXY runs strictly as a single root sing-box process (device tun + hotspot TPROXY/REDIRECT/DNS).
+        // Do NOT initialize libbox CommandServer or Android VpnService in this mode.
+        if (hotspotConfig.enabled && hotspotConfig.mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+            singleCoreModeActive = true
+            lastUpstreamIface = hotspotManager.findUpstreamInterface(bestUnderlyingNetwork)
+            try {
+                val hsState = hotspotManager.startSingleCore(
+                    baseKernelJSON = prepResult.kernelJSON,
+                    bestUnderlyingNetwork = bestUnderlyingNetwork,
+                    logger = { msg -> android.util.Log.i("BoxVpnService", msg) },
+                )
+                lastUpstreamIface = hsState.upstreamInterface.takeIf { it.isNotEmpty() }
+                VpnController.updateHotspotState(hsState)
+
+                startPhysicalNetworkMonitor()
+
+                subnetCoordinator = SubnetPolicyCoordinator(
+                    context = applicationContext,
+                    profileId = profile.id,
+                    debounceMs = 400L,
+                    logger = { msg -> android.util.Log.i("BoxVpnService", msg) },
+                ).also { it.start() }
+            } catch (t: Throwable) {
+                singleCoreModeActive = false
+                singleCoreErrorMessage = t.message ?: t.javaClass.simpleName
+                throw t
+            }
+            return
+        }
+
+        // Standard libbox path for OFF, ROOT_HYBRID_DIRECT, ROOT_TUN_FORWARD, LAN_PROXY, SYSTEM_COMPAT
+        Libbox.clearServiceError()
+        rotateStderrLogIfNeeded()
+        val stderrFile = VpnController.serviceLogFile(this)
+        Libbox.redirectStderr(stderrFile.absolutePath)
+        Libbox.setMemoryLimit(!prefs.isIgnoreMemoryLimit())
+
         val server = Libbox.newCommandServer(this, prefs.getMaxLogLines())
             ?: throw IllegalStateException("Failed to initialize libbox command server.")
         commandServer = server
@@ -281,10 +345,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             server.writeMessage("(subnet) active group(s): ${prepResult.injectedTags.joinToString(", ")}")
         }
 
-        currentBaseKernelJSON = prepResult.kernelJSON
-        lastUpstreamIface = hotspotManager.findUpstreamInterface()
+        lastUpstreamIface = hotspotManager.findUpstreamInterface(bestUnderlyingNetwork)
 
-        val hotspotConfig = prefs.getHotspotShareConfig()
         val hsDecision = hotspotManager.resolveEffectiveModeForStart(
             config = hotspotConfig,
             vpnActive = true,
@@ -334,12 +396,15 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private suspend fun stopCoreLocked() {
         currentBaseKernelJSON = null
         lastUpstreamIface = null
+        singleCoreModeActive = false
+        unregisterDefaultInterfaceCallback()
         if (::hotspotManager.isInitialized) {
             hotspotManager.stopAndCleanup { msg ->
                 runCatching { commandServer?.writeMessage(msg) }
             }
             VpnController.updateHotspotState(hotspotManager.state.value)
         }
+        ClashApiClient.clearActiveEndpoint()
         subnetCoordinator?.stop()
         subnetCoordinator = null
         runCatching { commandServer?.setService(null) }
@@ -349,12 +414,14 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         tunPfd = null
         runCatching { commandServer?.close() }
         commandServer = null
-        unregisterDefaultInterfaceCallback()
     }
 
     private fun cleanupSynchronously() {
         currentBaseKernelJSON = null
         lastUpstreamIface = null
+        singleCoreModeActive = false
+        unregisterDefaultInterfaceCallback()
+        ClashApiClient.clearActiveEndpoint()
         runCatching {
             if (::hotspotManager.isInitialized) {
                 hotspotManager.cleanupSynchronously()
@@ -370,7 +437,6 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         tunPfd = null
         runCatching { commandServer?.close() }
         commandServer = null
-        unregisterDefaultInterfaceCallback()
     }
 
     private fun rotateStderrLogIfNeeded() {
@@ -725,41 +791,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         interfaceListener = listener
-        unregisterDefaultInterfaceCallback()
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                notifyInterfaceUpdate(network)
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                notifyInterfaceUpdate(network, linkProperties)
-            }
-
-            override fun onLost(network: Network) {
-                val fallback = findUnderlyingDefaultNetwork(excluding = network)
-                if (fallback != null) {
-                    notifyInterfaceUpdate(fallback)
-                } else {
-                    listener.updateDefaultInterface("", -1, false, false)
-                }
-            }
-        }
-        defaultNetworkCallback = cb
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                connectivityManager.registerBestMatchingNetworkCallback(
-                    android.net.NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                        .build(),
-                    cb,
-                    android.os.Handler(mainLooper),
-                )
-            } else {
-                connectivityManager.registerDefaultNetworkCallback(cb)
-            }
-        }
-        findUnderlyingDefaultNetwork()?.let { notifyInterfaceUpdate(it) }
+        startPhysicalNetworkMonitor()
+        scheduleUpstreamReconcile(immediate = true)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
@@ -767,47 +800,156 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         interfaceListener = null
     }
 
+    private fun startPhysicalNetworkMonitor() {
+        unregisterDefaultInterfaceCallback()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                bestUnderlyingNetwork = network
+                scheduleUpstreamReconcile()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                bestUnderlyingNetwork = network
+                scheduleUpstreamReconcile()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                bestUnderlyingNetwork = network
+                scheduleUpstreamReconcile()
+            }
+
+            override fun onLost(network: Network) {
+                if (bestUnderlyingNetwork == network) {
+                    bestUnderlyingNetwork = null
+                }
+                scheduleUpstreamReconcile(excluding = network)
+            }
+        }
+        defaultNetworkCallback = cb
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                connectivityManager.registerBestMatchingNetworkCallback(req, cb, mainHandler)
+            } else {
+                connectivityManager.registerDefaultNetworkCallback(cb)
+            }
+        }
+
+        val gen = monitorGeneration.incrementAndGet()
+        mainHandler.post {
+            if (monitorGeneration.get() != gen) return@post
+            subscriptionsChangedListener?.let { old ->
+                runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(old) }
+                subscriptionsChangedListener = null
+            }
+            runCatching {
+                val subListener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+                    override fun onSubscriptionsChanged() {
+                        scheduleUpstreamReconcile()
+                    }
+                }
+                subscriptionsChangedListener = subListener
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    subscriptionManager?.addOnSubscriptionsChangedListener(simCallbackExecutor, subListener)
+                } else {
+                    @Suppress("DEPRECATION")
+                    subscriptionManager?.addOnSubscriptionsChangedListener(subListener)
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val tCb = object : TelephonyCallback(), TelephonyCallback.ActiveDataSubscriptionIdListener {
+                override fun onActiveDataSubscriptionIdChanged(subId: Int) {
+                    latestActiveDataSubId = subId
+                    scheduleUpstreamReconcile()
+                }
+            }
+            telephonyCallback = tCb
+            runCatching {
+                telephonyManager?.registerTelephonyCallback(simCallbackExecutor, tCb)
+            }
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                scheduleUpstreamReconcile()
+            }
+        }
+        dataSubReceiver = receiver
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction("android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED")
+                addAction(SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                addAction("android.telephony.action.DEFAULT_DATA_SUBSCRIPTION_CHANGED")
+            }
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }
+
+        val obs = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleUpstreamReconcile()
+            }
+        }
+        defaultDataObserver = obs
+        runCatching {
+            Settings.Global.getUriFor("multi_sim_data_call")?.let { contentResolver.registerContentObserver(it, false, obs) }
+            Settings.Global.getUriFor("multi_sim_data_call_subscription")?.let { contentResolver.registerContentObserver(it, false, obs) }
+        }
+    }
+
+    private fun scheduleUpstreamReconcile(excluding: Network? = null, immediate: Boolean = false) {
+        upstreamDebounceJob?.cancel()
+        upstreamDebounceJob = serviceScope.launch {
+            if (!immediate) delay(350L)
+            val selection = PhysicalNetworkSelector.selectAuthoritativeNetwork(
+                cm = connectivityManager,
+                bestUnderlyingNetwork = bestUnderlyingNetwork,
+                excluding = excluding,
+                preferredSubIdOverride = latestActiveDataSubId,
+            )
+            val network = selection.network
+            if (network != null) {
+                notifyInterfaceUpdate(network)
+            } else {
+                interfaceListener?.updateDefaultInterface("", -1, false, false)
+            }
+        }
+    }
+
     private fun unregisterDefaultInterfaceCallback() {
+        monitorGeneration.incrementAndGet()
+        upstreamDebounceJob?.cancel()
+        upstreamDebounceJob = null
         defaultNetworkCallback?.let { cb ->
             runCatching { connectivityManager.unregisterNetworkCallback(cb) }
         }
         defaultNetworkCallback = null
-    }
-
-    private fun findUnderlyingDefaultNetwork(excluding: Network? = null): Network? {
-        val active = connectivityManager.activeNetwork
-        if (active != null && active != excluding) {
-            val activeCaps = connectivityManager.getNetworkCapabilities(active)
-            if (activeCaps != null &&
-                !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-                activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            ) {
-                return active
+        bestUnderlyingNetwork = null
+        latestActiveDataSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        mainHandler.post {
+            subscriptionsChangedListener?.let { subListener ->
+                runCatching { subscriptionManager?.removeOnSubscriptionsChangedListener(subListener) }
+                subscriptionsChangedListener = null
             }
         }
-        @Suppress("DEPRECATION")
-        val networks = connectivityManager.allNetworks
-        var best: Network? = null
-        var bestPriority = Int.MAX_VALUE
-        for (net in networks) {
-            if (net == excluding) continue
-            val caps = connectivityManager.getNetworkCapabilities(net) ?: continue
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            val priority = when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 0
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
-                else -> 3
-            }
-            if (priority < bestPriority) {
-                bestPriority = priority
-                best = net
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (telephonyCallback as? TelephonyCallback)?.let { cb ->
+                runCatching { telephonyManager?.unregisterTelephonyCallback(cb) }
             }
         }
-        return best
+        telephonyCallback = null
+        dataSubReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        dataSubReceiver = null
+        defaultDataObserver?.let { obs ->
+            runCatching { contentResolver.unregisterContentObserver(obs) }
+        }
+        defaultDataObserver = null
     }
 
     private fun resolveInterfaceIndex(ifaceName: String, sysIf: java.net.NetworkInterface?): Int {
@@ -831,30 +973,52 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun notifyInterfaceUpdate(network: Network, knownProps: LinkProperties? = null) {
-        val listener = interfaceListener ?: return
         val caps = connectivityManager.getNetworkCapabilities(network) ?: return
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         ) return
         val props = knownProps ?: connectivityManager.getLinkProperties(network) ?: return
         val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: return
-        val sysIf = runCatching { java.net.NetworkInterface.getByName(ifaceName) }.getOrNull()
-        val index = resolveInterfaceIndex(ifaceName, sysIf)
-        val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        val isConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-        } else false
-        listener.updateDefaultInterface(ifaceName, index, isExpensive, isConstrained)
+        val prevUpstream = lastUpstreamIface
+        val upstreamChanged = !prevUpstream.isNullOrEmpty() && prevUpstream != ifaceName
+
+        val listener = interfaceListener
+        if (listener != null && !singleCoreModeActive) {
+            // Bind the VPN tunnel explicitly to the authoritative physical network (fixes dual-SIM egress stickiness).
+            runCatching { setUnderlyingNetworks(arrayOf(network)) }
+            val sysIf = runCatching { java.net.NetworkInterface.getByName(ifaceName) }.getOrNull()
+            val index = resolveInterfaceIndex(ifaceName, sysIf)
+            val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val isConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            } else false
+            listener.updateDefaultInterface(ifaceName, index, isExpensive, isConstrained)
+            if (upstreamChanged) {
+                lastUpstreamIface = ifaceName
+                runCatching {
+                    commandServer?.writeMessage("(network) upstream changed: $prevUpstream -> $ifaceName; closing stale connections")
+                }
+                runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+            } else if (prevUpstream.isNullOrEmpty()) {
+                lastUpstreamIface = ifaceName
+            }
+            return
+        }
+
+        // Single-core ROOT_DIRECT_TPROXY upstream switch handling
         val baseJson = currentBaseKernelJSON
-        if (baseJson != null && ifaceName != lastUpstreamIface && ::hotspotManager.isInitialized) {
+        if (singleCoreModeActive && baseJson != null && ifaceName != lastUpstreamIface && ::hotspotManager.isInitialized) {
             lastUpstreamIface = ifaceName
             serviceScope.launch {
                 hotspotManager.onUpstreamNetworkChanged(
                     newUpstreamIface = ifaceName,
                     baseKernelJSON = baseJson,
-                    logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
+                    bestUnderlyingNetwork = network,
+                    logger = { msg -> android.util.Log.i("BoxVpnService", msg) },
                 )
             }
+        } else if (prevUpstream.isNullOrEmpty()) {
+            lastUpstreamIface = ifaceName
         }
     }
 

@@ -93,6 +93,12 @@ import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
 import kotlinx.coroutines.launch
 
+private enum class HotspotUiAction {
+    REFRESH,
+    APPLY,
+    CLEANUP,
+}
+
 @Composable
 fun HotspotShareScreen(
     onBack: () -> Unit,
@@ -129,7 +135,8 @@ fun HotspotShareScreen(
     var sysCompatZeroRoute: Boolean by remember { mutableStateOf(prefs.isHotspotSystemCompatZeroRoute()) }
     var ignoreMemoryLimit: Boolean by remember { mutableStateOf(prefs.isIgnoreMemoryLimit()) }
 
-    var isWorking: Boolean by remember { mutableStateOf(false) }
+    var activeAction: HotspotUiAction? by remember { mutableStateOf(null) }
+    val isBusy = activeAction != null
     var statusMessage: String? by remember { mutableStateOf<String?>(null) }
 
     fun buildConfig(): HotspotShareConfig {
@@ -190,13 +197,17 @@ fun HotspotShareScreen(
                 onBack = onBack,
                 actions = {
                     IconButton(
-                        enabled = !isWorking,
+                        enabled = !isBusy,
                         onClick = {
+                            if (activeAction != null) return@IconButton
                             scope.launch {
-                                isWorking = true
-                                VpnController.refreshHotspotState(context, probeRoot = true)
-                                isWorking = false
-                                statusMessage = l10n("Status refreshed.", "状态已刷新。")
+                                activeAction = HotspotUiAction.REFRESH
+                                try {
+                                    VpnController.refreshHotspotState(context, probeRoot = true)
+                                    statusMessage = l10n("Status refreshed.", "状态已刷新。")
+                                } finally {
+                                    activeAction = null
+                                }
                             }
                         },
                     ) {
@@ -545,10 +556,10 @@ fun HotspotShareScreen(
                     )
                     CardDivider()
                     SettingCheckRow(
-                        title = l10n("Root Direct TPROXY (Tier 1, Recommended)", "Root 极速 TPROXY（档位 1，推荐）"),
+                        title = l10n("Root Direct TPROXY (Single Core, Recommended)", "Root 极速 TPROXY（单核模式，推荐）"),
                         subtitle = l10n(
-                            "Standalone root sing-box ELF: TCP REDIRECT + UDP TPROXY, inherits profile options and syncs live node/mode switches.",
-                            "独立 Root sing-box 进程：TCP REDIRECT + UDP TPROXY，零 tun* 拷贝，继承配置选项并实时同步节点/模式切换。",
+                            "Single root sing-box ELF handles both device tun and hotspot REDIRECT/TPROXY/DNS. No libbox dual-core or sync overhead.",
+                            "单进程 Root sing-box 内核同时接管本机 tun 与热点 REDIRECT/TPROXY/DNS，彻底移除 libbox 双核同步开销。",
                         ),
                         checked = mode == HotspotShareMode.ROOT_DIRECT_TPROXY,
                         onClick = {
@@ -997,25 +1008,43 @@ fun HotspotShareScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Button(
-                        enabled = !isWorking,
+                        enabled = !isBusy,
                         onClick = {
+                            if (activeAction != null) return@Button
                             persistConfig()
                             scope.launch {
-                                isWorking = true
-                                if (vpnStatus == VpnConnectionState.STARTED) {
-                                    VpnController.reloadService()
-                                    statusMessage = l10n(
-                                        "Configuration saved and VPN reloaded.",
-                                        "已保存配置并重载 VPN 服务。",
-                                    )
-                                } else {
-                                    VpnController.refreshHotspotState(context, probeRoot = true)
-                                    statusMessage = l10n(
-                                        "Saved. Start VPN to activate hotspot sharing.",
-                                        "已保存，启动 VPN 后将自动应用热点共享。",
-                                    )
+                                activeAction = HotspotUiAction.APPLY
+                                try {
+                                    if (vpnStatus == VpnConnectionState.STARTED) {
+                                        VpnController.reloadService()
+                                        statusMessage = if (enabled && mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                                            l10n(
+                                                "Configuration saved and Root single-core reloaded.",
+                                                "已保存配置并重启 Root 单核服务。",
+                                            )
+                                        } else {
+                                            l10n(
+                                                "Configuration saved and VPN reloaded.",
+                                                "已保存配置并重载 VPN 服务。",
+                                            )
+                                        }
+                                    } else {
+                                        VpnController.refreshHotspotState(context, probeRoot = true)
+                                        statusMessage = if (enabled && mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                                            l10n(
+                                                "Saved. Start the service to launch Root single-core mode.",
+                                                "已保存，点击主开关启动 Root 单核模式（无需 VPN 授权）。",
+                                            )
+                                        } else {
+                                            l10n(
+                                                "Saved. Start VPN to activate hotspot sharing.",
+                                                "已保存，启动 VPN 后将自动应用热点共享。",
+                                            )
+                                        }
+                                    }
+                                } finally {
+                                    activeAction = null
                                 }
-                                isWorking = false
                             }
                         },
                         modifier = Modifier
@@ -1024,7 +1053,7 @@ fun HotspotShareScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
                     ) {
-                        if (isWorking) {
+                        if (activeAction == HotspotUiAction.APPLY) {
                             CircularProgressIndicator(
                                 color = Color.White,
                                 modifier = Modifier.size(18.dp),
@@ -1034,7 +1063,11 @@ fun HotspotShareScreen(
                         }
                         Text(
                             text = if (vpnStatus == VpnConnectionState.STARTED) {
-                                l10n("Apply & Reload VPN", "应用并重载 VPN")
+                                if (enabled && mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                                    l10n("Apply & Restart Single Core", "应用并重启单核")
+                                } else {
+                                    l10n("Apply & Reload VPN", "应用并重载 VPN")
+                                }
                             } else {
                                 l10n("Save Settings", "保存设置")
                             },
@@ -1043,13 +1076,17 @@ fun HotspotShareScreen(
                     }
 
                     OutlinedButton(
-                        enabled = !isWorking,
+                        enabled = !isBusy,
                         onClick = {
+                            if (activeAction != null) return@OutlinedButton
                             scope.launch {
-                                isWorking = true
-                                val res = VpnController.cleanupHotspotRules(context)
-                                statusMessage = res
-                                isWorking = false
+                                activeAction = HotspotUiAction.CLEANUP
+                                try {
+                                    val res = VpnController.cleanupHotspotRules(context)
+                                    statusMessage = res
+                                } finally {
+                                    activeAction = null
+                                }
                             }
                         },
                         modifier = Modifier
@@ -1057,12 +1094,20 @@ fun HotspotShareScreen(
                             .height(46.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = null,
-                            tint = colors.red,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (activeAction == HotspotUiAction.CLEANUP) {
+                            CircularProgressIndicator(
+                                color = colors.red,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = colors.red,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = l10n("Clean Residual Rules Now", "立即清理残留规则"),

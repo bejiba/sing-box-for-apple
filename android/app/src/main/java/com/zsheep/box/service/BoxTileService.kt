@@ -19,7 +19,11 @@ class BoxTileService : TileService() {
         if (current.isConnectedOrBusy) {
             VpnController.stop(this)
         } else {
-            val consentIntent = VpnService.prepare(this)
+            val consentIntent = if (VpnController.isRootSingleCoreMode(this)) {
+                null
+            } else {
+                VpnService.prepare(this)
+            }
             if (consentIntent != null) {
                 val mainIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

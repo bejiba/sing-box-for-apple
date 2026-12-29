@@ -4,6 +4,7 @@ import android.content.Context
 import com.zsheep.box.data.prefs.ConnectionSort
 import com.zsheep.box.data.prefs.ConnectionStateFilter
 import com.zsheep.box.data.prefs.SharedPreferencesStore
+import com.zsheep.box.hotspot.ClashApiClient
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
@@ -16,11 +17,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 
 data class StatusSnapshot(
@@ -110,6 +114,13 @@ class BoxCommandClient(
     private var commandClient: CommandClient? = null
     private var connectJob: Job? = null
     private var rawConnections: Connections? = null
+    private var rawClashConnections: List<ConnectionItemModel>? = null
+    private var prevStatusTsMs: Long = 0L
+    private var prevStatusUpTotal: Long = 0L
+    private var prevStatusDownTotal: Long = 0L
+    private var prevClashConnTsMs: Long = 0L
+    private val prevClashConnTotals = HashMap<String, Pair<Long, Long>>()
+    private var lastLogSignature: Pair<Long, Long> = -1L to -1L
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -167,6 +178,10 @@ class BoxCommandClient(
                 if (initialStateFilter == null) connectionStateFilter = prefs.getConnectionStateFilter()
                 connectionSort = prefs.getConnectionSort()
             }
+            if (ClashApiClient.isActive() || VpnController.isRootSingleCoreActive()) {
+                runSingleCorePollingLoop()
+                return@launch
+            }
             val options = CommandClientOptions().apply {
                 command = when (type) {
                     BoxCommandType.STATUS -> Libbox.CommandStatus
@@ -198,18 +213,28 @@ class BoxCommandClient(
         commandClient = null
         _isConnected.value = false
         if (type == BoxCommandType.STATUS) {
-            if (clearState) _status.value = null
+            if (clearState) {
+                _status.value = null
+                prevStatusTsMs = 0L
+                prevStatusUpTotal = 0L
+                prevStatusDownTotal = 0L
+            }
         } else if (type == BoxCommandType.CONNECTIONS) {
             if (clearState) {
                 _activeConnectionCount.value = 0
                 _connections.value = null
                 rawConnections = null
+                rawClashConnections = null
+                prevClashConnTsMs = 0L
+                prevClashConnTotals.clear()
             }
             speedTracker.reset(clearSpeed = clearState)
             if (clearState) {
                 _proxyUplinkSpeed.value = 0L
                 _proxyDownlinkSpeed.value = 0L
             }
+        } else if (type == BoxCommandType.LOG && clearState) {
+            lastLogSignature = -1L to -1L
         }
     }
 
@@ -230,9 +255,217 @@ class BoxCommandClient(
         }
     }
 
+    fun updateLocalClashMode(mode: String) {
+        _clashMode.value = mode
+    }
+
     fun filterConnectionsNow() {
+        val clashList = rawClashConnections
+        if (clashList != null) {
+            _connections.value = filterClashConnections(clashList)
+            return
+        }
         val msg = rawConnections ?: return
         _connections.value = convertFilteredConnections(msg)
+    }
+
+    private suspend fun runSingleCorePollingLoop() {
+        if (type == BoxCommandType.CONNECTIONS) {
+            speedTracker.reset(clearSpeed = false)
+        } else if (type == BoxCommandType.LOG) {
+            lastLogSignature = -1L to -1L
+        }
+        _isConnected.value = true
+        val pollIntervalMs = when (type) {
+            BoxCommandType.STATUS, BoxCommandType.CONNECTIONS, BoxCommandType.LOG -> 1_500L
+            BoxCommandType.GROUPS, BoxCommandType.CLASH_MODE -> 2_000L
+        }
+        while (currentCoroutineContext().isActive && (ClashApiClient.isActive() || VpnController.isRootSingleCoreActive())) {
+            when (type) {
+                BoxCommandType.STATUS -> pollClashStatus()
+                BoxCommandType.GROUPS -> pollClashGroups()
+                BoxCommandType.CLASH_MODE -> pollClashMode()
+                BoxCommandType.CONNECTIONS -> pollClashConnections()
+                BoxCommandType.LOG -> pollSingleCoreLogs()
+            }
+            delay(pollIntervalMs)
+        }
+        _isConnected.value = false
+    }
+
+    private suspend fun pollClashStatus() {
+        val snap = ClashApiClient.getConnections() ?: return
+        val now = System.currentTimeMillis()
+        val upRate: Long
+        val downRate: Long
+        if (prevStatusTsMs > 0L && now > prevStatusTsMs) {
+            val dtSec = (now - prevStatusTsMs) / 1000.0
+            upRate = ((snap.uploadTotal - prevStatusUpTotal).coerceAtLeast(0L) / dtSec).toLong()
+            downRate = ((snap.downloadTotal - prevStatusDownTotal).coerceAtLeast(0L) / dtSec).toLong()
+        } else {
+            upRate = 0L
+            downRate = 0L
+        }
+        prevStatusTsMs = now
+        prevStatusUpTotal = snap.uploadTotal
+        prevStatusDownTotal = snap.downloadTotal
+        val count = snap.connections.count { !it.outboundType.equals("dns", ignoreCase = true) }
+        _status.value = StatusSnapshot(
+            memoryBytes = snap.memoryBytes,
+            goroutines = 0,
+            connectionsIn = count,
+            connectionsOut = count,
+            trafficAvailable = true,
+            uplink = upRate,
+            downlink = downRate,
+            uplinkTotal = snap.uploadTotal,
+            downlinkTotal = snap.downloadTotal,
+        )
+    }
+
+    private suspend fun pollClashGroups() {
+        val fetched = ClashApiClient.getGroups() ?: return
+        val now = System.currentTimeMillis()
+        val merged = fetched.map { group ->
+            val pending = recentSelections[group.tag]
+            val effectiveSelected = if (pending != null) {
+                val (pendingTag, expireAt) = pending
+                if (group.selected == pendingTag || now >= expireAt) {
+                    recentSelections.remove(group.tag)
+                    group.selected
+                } else {
+                    pendingTag
+                }
+            } else {
+                group.selected
+            }
+            if (effectiveSelected != group.selected) group.copy(selected = effectiveSelected) else group
+        }
+        _groups.value = merged
+    }
+
+    private suspend fun pollClashMode() {
+        val snap = ClashApiClient.getConfigSnapshot() ?: return
+        if (snap.modes.isNotEmpty()) {
+            _clashModeList.value = snap.modes
+        }
+        if (snap.currentMode.isNotEmpty()) {
+            _clashMode.value = snap.currentMode
+        }
+    }
+
+    private suspend fun pollClashConnections() {
+        val snap = ClashApiClient.getConnections() ?: return
+        val now = System.currentTimeMillis()
+        val dtSec = if (prevClashConnTsMs > 0L && now > prevClashConnTsMs) {
+            (now - prevClashConnTsMs) / 1000.0
+        } else {
+            0.0
+        }
+        val nextTotals = HashMap<String, Pair<Long, Long>>(snap.connections.size)
+        val enriched = ArrayList<ConnectionItemModel>(snap.connections.size)
+        val samples = ArrayList<ProxyConnectionSample>()
+        val dnsItems = ArrayList<ObservedDnsInput>()
+        var activeNonDns = 0
+
+        for (conn in snap.connections) {
+            val prev = prevClashConnTotals[conn.id]
+            val upSpeed = if (dtSec > 0.0 && prev != null) {
+                ((conn.uploadTotal - prev.first).coerceAtLeast(0L) / dtSec).toLong()
+            } else {
+                0L
+            }
+            val downSpeed = if (dtSec > 0.0 && prev != null) {
+                ((conn.downloadTotal - prev.second).coerceAtLeast(0L) / dtSec).toLong()
+            } else {
+                0L
+            }
+            nextTotals[conn.id] = conn.uploadTotal to conn.downloadTotal
+            val updated = conn.copy(uploadSpeed = upSpeed, downloadSpeed = downSpeed)
+            enriched.add(updated)
+
+            val outType = updated.outboundType.trim().lowercase()
+            val outName = updated.outbound.trim().lowercase()
+            if (outType != "dns") activeNonDns++
+            if (ProxySpeedTracker.isProxyOutbound(outType, outName)) {
+                samples.add(
+                    ProxyConnectionSample(
+                        id = updated.id,
+                        uplinkTotal = maxOf(0L, updated.uploadTotal),
+                        downlinkTotal = maxOf(0L, updated.downloadTotal),
+                        createdAtMs = updated.createdAtMs,
+                    ),
+                )
+            }
+            val domain = updated.domain.trim()
+            if (domain.isNotEmpty()) {
+                dnsItems.add(
+                    ObservedDnsInput(
+                        domain = domain,
+                        target = ProxySpeedTracker.extractTargetAddress(updated.destination),
+                        outbound = updated.outbound.ifEmpty { updated.outboundType },
+                        rule = updated.rule,
+                        timestampMs = if (updated.createdAtMs > 0L) updated.createdAtMs else now,
+                    ),
+                )
+            }
+        }
+
+        prevClashConnTsMs = now
+        prevClashConnTotals.clear()
+        prevClashConnTotals.putAll(nextTotals)
+
+        val speeds = speedTracker.update(samples)
+        _activeConnectionCount.value = activeNonDns
+        _proxyUplinkSpeed.value = speeds.uplinkSpeed
+        _proxyDownlinkSpeed.value = speeds.downlinkSpeed
+        if (dnsItems.isNotEmpty()) {
+            _dnsCacheRecords.value = dnsAggregator.merge(dnsItems)
+        }
+        rawClashConnections = enriched
+        _connections.value = filterClashConnections(enriched)
+    }
+
+    private fun filterClashConnections(list: List<ConnectionItemModel>): List<ConnectionItemModel> {
+        if (connectionStateFilter == ConnectionStateFilter.CLOSED) {
+            return emptyList()
+        }
+        val base = list.filter { !it.outboundType.equals("dns", ignoreCase = true) }
+        return when (connectionSort) {
+            ConnectionSort.BY_DATE -> base.sortedByDescending { it.createdAtMs }
+            ConnectionSort.BY_TRAFFIC -> base.sortedByDescending { it.uploadSpeed + it.downloadSpeed }
+            ConnectionSort.BY_TRAFFIC_TOTAL -> base.sortedByDescending { it.uploadTotal + it.downloadTotal }
+        }
+    }
+
+    private fun pollSingleCoreLogs() {
+        val file = VpnController.serviceLogFile(context)
+        if (!file.exists() || !file.isFile) return
+        val len = file.length()
+        val mtime = file.lastModified()
+        val sig = len to mtime
+        if (sig == lastLogSignature) return
+        lastLogSignature = sig
+        val tail = runCatching {
+            val maxBytes = 128L * 1024L
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray((len - start).toInt())
+                raf.readFully(buf)
+                String(buf, Charsets.UTF_8)
+            }
+        }.getOrNull() ?: return
+        val lines = tail
+            .replace(ANSI_ESCAPE_REGEX, "")
+            .lineSequence()
+            .filter { it.isNotEmpty() }
+            .toList()
+        _logList.value = if (lines.size > logMaxLines) lines.takeLast(logMaxLines) else lines
+    }
+
+    companion object {
+        private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[;\\d]*[A-Za-z]")
     }
 
     private fun convertFilteredConnections(message: Connections): List<ConnectionItemModel> {

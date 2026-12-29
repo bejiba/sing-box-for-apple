@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.hotspot.HotspotRuntimeState
+import com.zsheep.box.hotspot.HotspotShareMode
 import com.zsheep.box.hotspot.RootHotspotManager
 import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,15 +58,24 @@ object VpnController {
         _lastError.value = null
     }
 
+    fun isRootSingleCoreMode(context: Context): Boolean {
+        val prefs = SharedPreferencesStore.getInstance(context.applicationContext)
+        return prefs.isHotspotShareEnabled() && prefs.getHotspotShareMode() == HotspotShareMode.ROOT_DIRECT_TPROXY
+    }
+
+    fun isRootSingleCoreActive(): Boolean = activeService?.isSingleCoreActive() == true
+
     /**
-     * Checks VPN consent via VpnService.prepare(). If consent is required, returns the system
-     * Intent to launch via ActivityResultLauncher; otherwise starts BoxVpnService directly and returns null.
+     * Checks VPN consent via VpnService.prepare() for standard libbox / non-single-core modes.
+     * Single-core ROOT_DIRECT_TPROXY bypasses Android VpnService entirely.
      */
     fun start(context: Context): Intent? {
         val app = context.applicationContext
-        val prepareIntent = VpnService.prepare(app)
-        if (prepareIntent != null) {
-            return prepareIntent
+        if (!isRootSingleCoreMode(app)) {
+            val prepareIntent = VpnService.prepare(app)
+            if (prepareIntent != null) {
+                return prepareIntent
+            }
         }
         startPrepared(app)
         return null
@@ -144,21 +155,21 @@ object VpnController {
         return msg
     }
 
-    fun syncHotspotClashMode(mode: String) {
-        activeService?.syncHotspotClashMode(mode)
+    fun serviceLogFile(context: Context): File {
+        val app = context.applicationContext
+        val svc = activeService
+        if (svc?.isSingleCoreActive() == true) {
+            return svc.singleCoreLogFile()
+        }
+        return File(File(app.filesDir, "libbox").apply { mkdirs() }, "stderr.log")
     }
 
-    fun syncHotspotSelectOutbound(groupTag: String, outboundTag: String) {
-        activeService?.syncHotspotSelectOutbound(groupTag, outboundTag)
+    fun readServiceError(): String? {
+        val svc = activeService
+        if (svc?.isSingleCoreActive() == true) {
+            return svc.readSingleCoreError()
+        }
+        return _lastError.value?.takeIf { it.isNotEmpty() }
+            ?: runCatching { Libbox.readServiceError()?.value?.takeIf { it.isNotEmpty() } }.getOrNull()
     }
-
-    fun closeHotspotConnections() {
-        activeService?.closeHotspotConnections()
-    }
-
-    fun serviceLogFile(context: Context): File =
-        File(File(context.applicationContext.filesDir, "libbox").apply { mkdirs() }, "stderr.log")
-
-    fun readServiceError(): String? =
-        runCatching { Libbox.readServiceError()?.value?.takeIf { it.isNotEmpty() } }.getOrNull()
 }
