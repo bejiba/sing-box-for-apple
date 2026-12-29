@@ -154,14 +154,20 @@
             }
             .sheet(isPresented: $isCreating) {
                 NavigationStackCompat {
-                    VisualProxyEditorSheet(initial: nil) { updatedDict, originalTag in
+                    VisualProxyEditorSheet(
+                        initial: nil,
+                        availableDetourTags: detourCandidates(excluding: nil)
+                    ) { updatedDict, originalTag in
                         try await saveProxy(updatedDict, originalTag: originalTag)
                     }
                 }
             }
             .sheet(item: $editingProxy) { proxy in
                 NavigationStackCompat {
-                    VisualProxyEditorSheet(initial: proxy) { updatedDict, originalTag in
+                    VisualProxyEditorSheet(
+                        initial: proxy,
+                        availableDetourTags: detourCandidates(excluding: proxy.tag)
+                    ) { updatedDict, originalTag in
                         try await saveProxy(updatedDict, originalTag: originalTag)
                     }
                 }
@@ -199,7 +205,7 @@
                     Text(proxy.tag)
                         .font(.headline)
                         .foregroundColor(.primary)
-                    Text("\(proxy.type) · \(proxyEndpointSummary(proxy))")
+                    Text(proxySubtitle(proxy))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -246,6 +252,29 @@
                     }
                 }
             }
+        }
+
+        private func detourCandidates(excluding currentTag: String?) -> [String] {
+            let trimmedExcluded = currentTag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var seen = Set<String>()
+            var result: [String] = []
+            for rawTag in store.allOutboundTags {
+                let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed != trimmedExcluded, seen.insert(trimmed).inserted else {
+                    continue
+                }
+                result.append(trimmed)
+            }
+            return result
+        }
+
+        private func proxySubtitle(_ proxy: VisualOutboundItem) -> String {
+            let base = "\(proxy.type) · \(proxyEndpointSummary(proxy))"
+            let detour = ((proxy.rawObject["detour"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if detour.isEmpty {
+                return base
+            }
+            return "\(base) · via \(detour)"
         }
 
         private func proxyEndpointSummary(_ proxy: VisualOutboundItem) -> String {
@@ -555,12 +584,14 @@
 
         @Environment(\.dismiss) private var dismiss
         let initial: VisualOutboundItem?
+        let availableDetourTags: [String]
         let onSave: ([String: Any], String?) async throws -> Void
 
         @State private var rawObject: [String: Any] = [:]
         @State private var hasLoaded = false
         @State private var tag = ""
         @State private var type = "shadowsocks"
+        @State private var detour = ""
         @State private var server = ""
         @State private var serverPortText = "443"
 
@@ -652,6 +683,21 @@
                             Text("Type")
                             Spacer()
                             Text(type)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    NavigationLink {
+                        VisualOutboundDetourPickerView(
+                            selectedDetour: $detour,
+                            candidateTags: availableDetourTags,
+                            currentTag: tag
+                        )
+                    } label: {
+                        HStack {
+                            Text(String(localized: "Detour"))
+                            Spacer()
+                            Text(detour.isEmpty ? String(localized: "None") : detour)
                                 .foregroundColor(.secondary)
                         }
                     }
@@ -1117,6 +1163,7 @@
             tag = (dict["tag"] as? String) ?? ""
             let parsedType = (dict["type"] as? String) ?? "shadowsocks"
             type = parsedType
+            detour = ((dict["detour"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             server = (dict["server"] as? String) ?? ""
             let parsedHy2Ports = Self.parseStoredServerPorts(dict["server_ports"])
             hy2ServerPorts = parsedHy2Ports.joined(separator: ", ")
@@ -1331,6 +1378,7 @@
             } else {
                 obj.removeValue(forKey: "server_port")
             }
+            setOptionalString(&obj, key: "detour", value: detour)
 
             switch lowerType {
             case "shadowsocks":
@@ -1759,6 +1807,17 @@
                 }
                 var sanitized = parsed
                 sanitized["tag"] = parsedTag
+                if let rawDetour = sanitized["detour"] as? String {
+                    let trimmedDetour = rawDetour.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedDetour.isEmpty {
+                        sanitized.removeValue(forKey: "detour")
+                    } else if trimmedDetour == parsedTag {
+                        alert = Alert(errorMessage: String(localized: "Detour cannot reference itself."))
+                        return
+                    } else {
+                        sanitized["detour"] = trimmedDetour
+                    }
+                }
                 rawJSONError = nil
                 commitSave(sanitized)
             } catch {
@@ -1771,6 +1830,11 @@
             let trimmedTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedTag.isEmpty else {
                 alert = Alert(errorMessage: String(localized: "Tag cannot be empty."))
+                return
+            }
+            let trimmedDetour = detour.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedDetour.isEmpty && trimmedDetour == trimmedTag {
+                alert = Alert(errorMessage: String(localized: "Detour cannot reference itself."))
                 return
             }
             let lowerType = type.lowercased()
@@ -1941,6 +2005,99 @@
                 }
             }
             .navigationTitle(title)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+        }
+    }
+
+    private struct VisualOutboundDetourPickerView: View {
+        @Environment(\.dismiss) private var dismiss
+        @Binding var selectedDetour: String
+        let candidateTags: [String]
+        let currentTag: String
+
+        private var filteredTags: [String] {
+            let excluded = currentTag.trimmingCharacters(in: .whitespacesAndNewlines)
+            var seen = Set<String>()
+            var result: [String] = []
+            for rawTag in candidateTags {
+                let trimmed = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed != excluded, seen.insert(trimmed).inserted else {
+                    continue
+                }
+                result.append(trimmed)
+            }
+            return result
+        }
+
+        private var trimmedSelected: String {
+            selectedDetour.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        var body: some View {
+            List {
+                Button {
+                    selectedDetour = ""
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(String(localized: "None"))
+                            .foregroundColor(.primary)
+                        Spacer()
+                        if trimmedSelected.isEmpty {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                ForEach(filteredTags, id: \.self) { tag in
+                    Button {
+                        selectedDetour = tag
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(tag)
+                                .foregroundColor(.primary)
+                            Spacer()
+                            if trimmedSelected == tag {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !trimmedSelected.isEmpty && !filteredTags.contains(trimmedSelected) {
+                    Section(String(localized: "Unavailable")) {
+                        HStack {
+                            Text(trimmedSelected)
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.accentColor)
+                        }
+
+                        Button {
+                            selectedDetour = ""
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(String(format: NSLocalizedString("Clear Missing: %@", comment: ""), trimmedSelected))
+                                    .foregroundColor(.orange)
+                                Spacer()
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.orange)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle(String(localized: "Detour"))
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif

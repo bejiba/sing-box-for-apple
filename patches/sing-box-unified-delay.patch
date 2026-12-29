@@ -1,0 +1,134 @@
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index 9efd040..9028f86 100644
+--- a/common/urltest/urltest.go
++++ b/common/urltest/urltest.go
+@@ -2,10 +2,15 @@ package urltest
+ 
+ import (
+ 	"context"
++	"errors"
++	"io"
++	"math"
+ 	"net"
+ 	"net/http"
++	"net/http/httptrace"
+ 	"net/url"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	C "github.com/sagernet/sing-box/constant"
+@@ -14,6 +19,19 @@ import (
+ 	N "github.com/sagernet/sing/common/network"
+ )
+ 
++var errNoConnReuse = errors.New("urltest: connection was not reused")
++
++func clampDelay(d time.Duration) uint16 {
++	ms := d / time.Millisecond
++	if ms <= 0 {
++		return 1
++	}
++	if ms > math.MaxUint16 {
++		return math.MaxUint16
++	}
++	return uint16(ms)
++}
++
+ type History struct {
+ 	Time  time.Time `json:"time"`
+ 	Delay uint16    `json:"delay"`
+@@ -101,27 +119,81 @@ func URLTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
+ 	if earlyConn, isEarlyConn := common.Cast[N.EarlyConn](instance); isEarlyConn && earlyConn.NeedHandshake() {
+ 		start = time.Now()
+ 	}
+-	req, err := http.NewRequest(http.MethodHead, link, nil)
+-	if err != nil {
+-		return
++	var dialed atomic.Bool
++	transport := &http.Transport{
++		DisableKeepAlives:   false,
++		MaxIdleConns:        1,
++		MaxIdleConnsPerHost: 1,
++		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
++			if !dialed.CompareAndSwap(false, true) {
++				return nil, errNoConnReuse
++			}
++			return instance, nil
++		},
+ 	}
++	defer transport.CloseIdleConnections()
+ 	client := http.Client{
+-		Transport: &http.Transport{
+-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+-				return instance, nil
+-			},
+-		},
++		Transport: transport,
+ 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+ 			return http.ErrUseLastResponse
+ 		},
+ 		Timeout: C.TCPTimeout,
+ 	}
+-	defer client.CloseIdleConnections()
+-	resp, err := client.Do(req.WithContext(ctx))
++
++	// Round 1: warm up connection (TCP/TLS/proxy handshake).
++	req1, err := http.NewRequestWithContext(ctx, http.MethodHead, link, nil)
++	if err != nil {
++		return
++	}
++	resp1, err := client.Do(req1)
+ 	if err != nil {
+ 		return
+ 	}
+-	resp.Body.Close()
+-	t = uint16(time.Since(start) / time.Millisecond)
++	_, _ = io.Copy(io.Discard, resp1.Body)
++	resp1.Body.Close()
++	round1Duration := time.Since(start)
++	if resp1.Close || ctx.Err() != nil {
++		t = clampDelay(round1Duration)
++		return
++	}
++
++	// Round 2: measure unified RTT on the reused keep-alive connection.
++	var (
++		reused    bool
++		gotByte   bool
++		firstByte time.Time
++	)
++	trace := &httptrace.ClientTrace{
++		GotConn: func(info httptrace.GotConnInfo) {
++			reused = info.Reused
++		},
++		GotFirstResponseByte: func() {
++			if !gotByte {
++				gotByte = true
++				firstByte = time.Now()
++			}
++		},
++	}
++	req2, err2 := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodHead, link, nil)
++	if err2 != nil {
++		t = clampDelay(round1Duration)
++		return
++	}
++	start2 := time.Now()
++	resp2, err2 := client.Do(req2)
++	if err2 != nil || !reused {
++		if resp2 != nil && resp2.Body != nil {
++			resp2.Body.Close()
++		}
++		t = clampDelay(round1Duration)
++		return
++	}
++	_, _ = io.Copy(io.Discard, resp2.Body)
++	resp2.Body.Close()
++	rtt := time.Since(start2)
++	if gotByte {
++		rtt = firstByte.Sub(start2)
++	}
++	t = clampDelay(rtt)
+ 	return
+ }

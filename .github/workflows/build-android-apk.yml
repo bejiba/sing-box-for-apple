@@ -154,6 +154,15 @@ jobs:
                 echo "::warning::Skipping patches/sing-box-selector-interrupt.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
               fi
             fi
+            if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
+              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+                echo "Applying unified-delay RTT measurement patch to sing-box (${SING_BOX_REF})..."
+                git apply --check "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+                git apply "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+              else
+                echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+              fi
+            fi
             make lib_install
             go run ./cmd/internal/build_libbox -target android
             popd
@@ -203,6 +212,15 @@ jobs:
                 git apply "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch"
               else
                 echo "::warning::Skipping patches/sing-box-selector-interrupt.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+              fi
+            fi
+            if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
+              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+                echo "Applying unified-delay RTT measurement patch to sing-box (${SING_BOX_REF})..."
+                git apply --check "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+                git apply "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+              else
+                echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
               fi
             fi
             popd

@@ -125,6 +125,15 @@ jobs:
               git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
               go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
             fi
+            if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
+              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+                echo "Applying unified-delay RTT measurement patch to sing-box (${SING_BOX_REF})..."
+                git apply --check "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+                git apply "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
+              else
+                echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+              fi
+            fi
             make lib_install
             if [ "${BUILD_CONFIGURATION}" = "Release" ]; then
               go run ./cmd/internal/build_libbox -target apple -platform ios
