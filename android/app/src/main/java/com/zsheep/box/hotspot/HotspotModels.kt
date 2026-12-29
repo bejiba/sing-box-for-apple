@@ -781,11 +781,16 @@ object HotspotFirewallBuilder {
             if (hijackDns) {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $dnsPort -j ACCEPT")
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
-                // Guard 0.0.0.0-bound DNS/redirect ports against direct access from upstream Wi-Fi/cellular
-                restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p udp --dport $dnsPort -j DROP")
-                restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p tcp --dport $dnsPort -j DROP")
             }
-            restore.appendLine("-A $CHAIN_FILTER_INPUT ! -i $hotspotIface ! -i lo -p tcp --dport $redirPort -j DROP")
+            // Guard 0.0.0.0-bound DNS/redirect ports against direct access from upstream Wi-Fi/cellular.
+            // iptables forbids multiple -i flags in a single rule, so return early for lo and hotspotIface first.
+            restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -j RETURN")
+            restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -j RETURN")
+            if (hijackDns) {
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -p udp --dport $dnsPort -j DROP")
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -p tcp --dport $dnsPort -j DROP")
+            }
+            restore.appendLine("-A $CHAIN_FILTER_INPUT -p tcp --dport $redirPort -j DROP")
         }
 
         if (hasTunForForward) {
