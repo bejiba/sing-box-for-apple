@@ -7,6 +7,7 @@ import com.zsheep.box.hotspot.HotspotInterfaceMatcher
 import com.zsheep.box.hotspot.HotspotModeResolver
 import com.zsheep.box.hotspot.HotspotShareConfig
 import com.zsheep.box.hotspot.HotspotShareMode
+import com.zsheep.box.hotspot.LocalPerAppMode
 import com.zsheep.box.hotspot.TProxyAdmissionReport
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -698,5 +699,233 @@ class HotspotSharingTest {
         assertFalse(clashApi.has("cache_file"))
         assertEquals("127.0.0.1:19090", clashApi.getString("external_controller"))
         assertEquals("sec", clashApi.getString("secret"))
+    }
+
+    @Test
+    fun firewallDirectTProxyLocalOutputChainsOrderingAndNoOutputTproxy() {
+        val script = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            hotspotSubnet = "192.168.43.0/24",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            tproxyTcpEnabled = false,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasXtOwner = true,
+            hasIp6XtOwner = true,
+            hasIp6Reject = true,
+            selfUid = 10424,
+        )
+
+        // Chains & hooks exist
+        assertTrue(script.contains("-A SB_HS_OUT_NAT -m mark --mark 0x2026/0xffffffff -j RETURN"))
+        assertTrue(script.contains("-A SB_HS_OUT_NAT -o lo -j RETURN"))
+        assertTrue(script.contains("-A SB_HS_OUT_NAT -m owner --uid-owner 10424 -j RETURN"))
+        assertTrue(script.contains("-I OUTPUT 1 -j SB_HS_OUT_NAT"))
+        assertTrue(script.contains("-I OUTPUT 1 -j SB_HS_OUT_MANGLE"))
+        assertTrue(script.contains("-I PREROUTING 1 -i lo -m mark --mark 0x1000/0xffffffff -j SB_HS_LO_TPROXY"))
+        assertTrue(script.contains("-I INPUT 1 -i lo -j SB_HS_INPUT"))
+        assertTrue(script.contains("sysctl -w net.ipv4.conf.lo.rp_filter=0"))
+
+        // Strict ordering in SB_HS_OUT_NAT: 0x2026 & -o lo & selfUid -> DNS 53 -> PRIVATE_RETURN_CIDRS -> REDIRECT TCP
+        val idxBypass = script.indexOf("-A SB_HS_OUT_NAT -m mark --mark 0x2026/0xffffffff -j RETURN")
+        val idxLo = script.indexOf("-A SB_HS_OUT_NAT -o lo -j RETURN")
+        val idxSelf = script.indexOf("-A SB_HS_OUT_NAT -m owner --uid-owner 10424 -j RETURN")
+        val idxDns = script.indexOf("-A SB_HS_OUT_NAT -p udp --dport 53 -j REDIRECT --to-ports 15353")
+        val idxPriv = script.indexOf("-A SB_HS_OUT_NAT -d 10.0.0.0/8 -j RETURN")
+        val idxTcp = script.indexOf("-A SB_HS_OUT_NAT -p tcp -j REDIRECT --to-ports 17892")
+        assertTrue(idxBypass in 0 until idxLo)
+        assertTrue(idxLo < idxSelf)
+        assertTrue(idxSelf < idxDns)
+        assertTrue(idxDns < idxPriv)
+        assertTrue(idxPriv < idxTcp)
+        assertFalse(script.contains("198.18.0.0/15"))
+
+        // No -j TPROXY inside SB_HS_OUT_MANGLE; only MARK there and TPROXY inside SB_HS_LO_TPROXY
+        assertFalse(script.contains("-A SB_HS_OUT_MANGLE -p udp -j TPROXY"))
+        assertTrue(script.contains("-A SB_HS_OUT_MANGLE -p udp -j MARK --set-mark 0x1000/0xffffffff"))
+        assertFalse(script.contains("-A SB_HS_OUT_MANGLE -p tcp -j MARK"))
+        assertTrue(script.contains("-A SB_HS_LO_TPROXY -p udp -j TPROXY --on-port 17893 --on-ip 0.0.0.0 --tproxy-mark 0x1000/0xffffffff"))
+        assertFalse(script.contains("-A SB_HS_LO_TPROXY -p tcp -j TPROXY"))
+
+        // Full TPROXY mode marks TCP in OUTPUT mangle and TPROXYs TCP in SB_HS_LO_TPROXY
+        val fullTproxy = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            tproxyTcpEnabled = true,
+            hijackDns = false,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+        )
+        assertFalse(fullTproxy.contains("SB_HS_OUT_NAT"))
+        assertTrue(fullTproxy.contains("-A SB_HS_OUT_MANGLE -p tcp -j MARK --set-mark 0x1000/0xffffffff"))
+        assertTrue(fullTproxy.contains("-A SB_HS_LO_TPROXY -p tcp -j TPROXY --on-port 17893 --on-ip 0.0.0.0 --tproxy-mark 0x1000/0xffffffff"))
+    }
+
+    @Test
+    fun firewallDirectTProxyLocalOutputIpv6RejectAndDropFallback() {
+        val withReject = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasIp6XtOwner = true,
+            hasIp6Reject = true,
+            selfUid = 10424,
+        )
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -o lo -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -m mark --mark 0x2026/0xffffffff -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -m owner --uid-owner 10424 -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -d fe80::/10 -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -d ff00::/8 -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -d fc00::/7 -j RETURN"))
+        assertTrue(withReject.contains("-A SB_HS_OUT6_FILTER -j REJECT"))
+        assertTrue(withReject.contains("-I OUTPUT 1 -j SB_HS_OUT6_FILTER"))
+
+        val withDropFallback = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasIp6XtOwner = false,
+            hasIp6Reject = false,
+            selfUid = 10424,
+        )
+        assertFalse(withDropFallback.contains("-A SB_HS_OUT6_FILTER -m owner"))
+        assertFalse(withDropFallback.contains("-A SB_HS_OUT6_FILTER -j REJECT"))
+        assertTrue(withDropFallback.contains("-A SB_HS_OUT6_FILTER -j DROP"))
+    }
+
+    @Test
+    fun firewallDirectTProxyLocalOutputPerAppAndCleanupRemoveAllNewChains() {
+        val allowScript = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasXtOwner = true,
+            hasIp6XtOwner = true,
+            hasIp6Reject = true,
+            selfUid = 10424,
+            perAppMode = LocalPerAppMode.ALLOW_LIST,
+            perAppUids = listOf(10200, -1, 10201, 10424),
+        )
+        assertTrue(allowScript.contains("-A SB_HS_OUT_NAT -m owner --uid-owner 10200 -j SB_HS_OUT_NAT_APP"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT_NAT -m owner --uid-owner 10201 -j SB_HS_OUT_NAT_APP"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT_MANGLE -m owner --uid-owner 10200 -j SB_HS_OUT_MANGLE_APP"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT6_FILTER -m owner --uid-owner 10200 -j SB_HS_OUT6_APP"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT_NAT_APP -p udp --dport 53 -j REDIRECT --to-ports 15353"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT_MANGLE_APP -p udp -j MARK --set-mark 0x1000/0xffffffff"))
+        assertTrue(allowScript.contains("-A SB_HS_OUT6_APP -j REJECT"))
+        assertFalse(allowScript.contains("--uid-owner -1"))
+
+        val disallowScript = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasXtOwner = true,
+            hasIp6XtOwner = true,
+            hasIp6Reject = true,
+            selfUid = 10424,
+            perAppMode = LocalPerAppMode.DISALLOW_LIST,
+            perAppUids = listOf(10300),
+        )
+        assertTrue(disallowScript.contains("-A SB_HS_OUT_NAT -m owner --uid-owner 10300 -j RETURN"))
+        assertTrue(disallowScript.contains("-A SB_HS_OUT_MANGLE -m owner --uid-owner 10300 -j RETURN"))
+        assertTrue(disallowScript.contains("-A SB_HS_OUT6_FILTER -m owner --uid-owner 10300 -j RETURN"))
+        assertFalse(disallowScript.contains("SB_HS_OUT_NAT_APP"))
+
+        val noOwnerScript = HotspotFirewallBuilder.buildApplyScript(
+            mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+            redirPort = 17892,
+            tproxyPort = 17893,
+            dnsPort = 15353,
+            hijackDns = true,
+            blockIpv6 = true,
+            enableSysctlTuning = false,
+            enableLocalOutputProxy = true,
+            hasXtOwner = false,
+            hasIp6XtOwner = false,
+            selfUid = 10424,
+            perAppMode = LocalPerAppMode.ALLOW_LIST,
+            perAppUids = listOf(10200),
+        )
+        assertFalse(noOwnerScript.contains("-m owner"))
+        assertFalse(noOwnerScript.contains("SB_HS_OUT_NAT_APP"))
+
+        val cleanup = HotspotFirewallBuilder.buildCleanupScript(
+            iptablesBin = "iptables-nft",
+            ip6tablesBin = "ip6tables-nft",
+            hotspotIface = "wlan2",
+            tunIface = "",
+        )
+        for (chain in listOf(
+            "SB_HS_OUT_NAT",
+            "SB_HS_OUT_NAT_APP",
+            "SB_HS_OUT_MANGLE",
+            "SB_HS_OUT_MANGLE_APP",
+            "SB_HS_LO_TPROXY",
+            "SB_HS_OUT6_FILTER",
+            "SB_HS_OUT6_APP",
+        )) {
+            assertTrue("Missing flush for $chain", cleanup.contains("-F $chain"))
+            assertTrue("Missing delete for $chain", cleanup.contains("-X $chain"))
+        }
+        assertTrue(cleanup.contains("-D OUTPUT -j SB_HS_OUT_NAT"))
+        assertTrue(cleanup.contains("-D OUTPUT -j SB_HS_OUT_MANGLE"))
+        assertTrue(cleanup.contains("-D PREROUTING -i lo -m mark --mark 0x1000/0xffffffff -j SB_HS_LO_TPROXY"))
+        assertTrue(cleanup.contains("-D INPUT -i lo -j SB_HS_INPUT"))
+        assertTrue(cleanup.contains("-D OUTPUT -j SB_HS_OUT6_FILTER"))
     }
 }

@@ -158,6 +158,7 @@ class RootShellExecutor {
                 HAS_TPROXY=0
                 HAS_MARK=0
                 BEST_SCORE=-1
+                BEST_WOPT=""
                 IPT_DIAG=""
                 MANGLE_ERR=""
                 TPROXY_ERR=""
@@ -259,6 +260,7 @@ class RootShellExecutor {
 
                   if [ "${'$'}SCORE" -gt "${'$'}BEST_SCORE" ]; then
                     BEST_SCORE="${'$'}SCORE"
+                    BEST_WOPT="${'$'}WOPT"
                     IPT="${'$'}CAND"
                     HAS_NAT="${'$'}C_NAT"
                     HAS_MANGLE="${'$'}C_MANGLE"
@@ -270,6 +272,52 @@ class RootShellExecutor {
                     MARK_ERR="${'$'}C_MKERR"
                   fi
                 done
+
+                # Non-blocking Scheme 2 probes: xt_owner (for per-app UID filtering & selfUid bypass) and ip6tables REJECT
+                HAS_XT_OWNER=0
+                if [ -n "${'$'}IPT" ]; then
+                  TC="SB_PR_O_${'$'}${'$'}"
+                  if [ "${'$'}HAS_MANGLE" = "1" ]; then
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t mangle -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if "${'$'}IPT" ${'$'}BEST_WOPT -t mangle -A "${'$'}TC" -m owner --uid-owner 0 -j RETURN >/dev/null 2>&1; then
+                      HAS_XT_OWNER=1
+                    fi
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t mangle -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t mangle -X "${'$'}TC" >/dev/null 2>&1 || true
+                  fi
+                  if [ "${'$'}HAS_XT_OWNER" = "0" ] && [ "${'$'}HAS_NAT" = "1" ]; then
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t nat -N "${'$'}TC" >/dev/null 2>&1 || true
+                    if "${'$'}IPT" ${'$'}BEST_WOPT -t nat -A "${'$'}TC" -m owner --uid-owner 0 -j RETURN >/dev/null 2>&1; then
+                      HAS_XT_OWNER=1
+                    fi
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t nat -F "${'$'}TC" >/dev/null 2>&1 || true
+                    "${'$'}IPT" ${'$'}BEST_WOPT -t nat -X "${'$'}TC" >/dev/null 2>&1 || true
+                  fi
+                fi
+
+                HAS_IP6_OWNER=0
+                HAS_IP6_REJECT=0
+                if [ -n "${'$'}IP6T" ]; then
+                  W6OPT=""
+                  if "${'$'}IP6T" -w 2 -t filter -S >/dev/null 2>&1; then
+                    W6OPT="-w 2"
+                  fi
+                  TC6="SB_PR_O6_${'$'}${'$'}"
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -N "${'$'}TC6" >/dev/null 2>&1 || true
+                  if "${'$'}IP6T" ${'$'}W6OPT -t filter -A "${'$'}TC6" -m owner --uid-owner 0 -j RETURN >/dev/null 2>&1; then
+                    HAS_IP6_OWNER=1
+                  fi
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -F "${'$'}TC6" >/dev/null 2>&1 || true
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -X "${'$'}TC6" >/dev/null 2>&1 || true
+
+                  TC6="SB_PR_R6_${'$'}${'$'}"
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -N "${'$'}TC6" >/dev/null 2>&1 || true
+                  if "${'$'}IP6T" ${'$'}W6OPT -t filter -A "${'$'}TC6" -j REJECT >/dev/null 2>&1; then
+                    HAS_IP6_REJECT=1
+                  fi
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -F "${'$'}TC6" >/dev/null 2>&1 || true
+                  "${'$'}IP6T" ${'$'}W6OPT -t filter -X "${'$'}TC6" >/dev/null 2>&1 || true
+                fi
 
                 PROC_TABLES=""
                 if [ -r /proc/net/ip_tables_names ]; then
@@ -329,6 +377,9 @@ class RootShellExecutor {
                 echo "HAS_REDIR=${'$'}HAS_REDIR"
                 echo "HAS_TPROXY=${'$'}HAS_TPROXY"
                 echo "HAS_MARK=${'$'}HAS_MARK"
+                echo "HAS_XT_OWNER=${'$'}HAS_XT_OWNER"
+                echo "HAS_IP6_OWNER=${'$'}HAS_IP6_OWNER"
+                echo "HAS_IP6_REJECT=${'$'}HAS_IP6_REJECT"
                 echo "HAS_POLICY_ROUTE=${'$'}HAS_POLICY_ROUTE"
                 echo "CAN_IP_FWD=${'$'}CAN_IP_FWD"
                 echo "CAN_RP_FILTER=${'$'}CAN_RP_FILTER"
@@ -374,8 +425,11 @@ class RootShellExecutor {
                 canDisableRpFilter = map["CAN_RP_FILTER"] == "1",
                 tetherOffloadStatus = map["OFFLOAD_STATUS"].orEmpty().ifBlank { "unknown" },
                 hasIp6Tables = ip6tBin.isNotEmpty(),
+                hasXtOwner = map["HAS_XT_OWNER"] == "1",
+                hasIp6XtOwner = map["HAS_IP6_OWNER"] == "1",
+                hasIp6Reject = map["HAS_IP6_REJECT"] == "1",
                 detail = buildString {
-                    append("ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} iprule=${map["HAS_POLICY_ROUTE"]}")
+                    append("ipt=$iptBin nat=${map["HAS_NAT"]} mangle=${map["HAS_MANGLE"]} redir=${map["HAS_REDIR"]} tproxy=${map["HAS_TPROXY"]} mark=${map["HAS_MARK"]} owner=${map["HAS_XT_OWNER"]} ip6owner=${map["HAS_IP6_OWNER"]} ip6rej=${map["HAS_IP6_REJECT"]} iprule=${map["HAS_POLICY_ROUTE"]}")
                     map["IPT_DIAG"]?.takeIf { it.isNotBlank() }?.let { append(" | cands: $it") }
                     map["PROC_TABLES"]?.takeIf { it.isNotBlank() }?.let { append(" | tables: $it") }
                     if (map["PROC_HAS_TPROXY"] == "1" || map["PROC_HAS_MARK"] == "1") {

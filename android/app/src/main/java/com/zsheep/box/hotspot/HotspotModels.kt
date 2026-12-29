@@ -69,14 +69,14 @@ data class HotspotInterfaceInfo(
 )
 
 /**
- * 4-group admission probe for Tier 1 ROOT_DIRECT_TPROXY + bonus IPv6 probe.
+ * 4-group admission probe for Tier 1 ROOT_DIRECT_TPROXY + bonus non-blocking probes.
  *
  * Group 1 (Root & Helper ELF): hasRootUid0, hasHelperBinary
  * Group 2 (Firewall & Policy Routing): iptablesBinary, hasNatTable, hasMangleTable,
  *                                      hasXtRedirect, hasXtTProxy, hasXtMark, hasPolicyRouting
  * Group 3 (Kernel & Platform): canIpForward, canDisableRpFilter, tetherOffloadStatus
  * Group 4 (Network Topology): evaluated dynamically against active hotspot & upstream interfaces
- * Bonus (non-blocking): hasIp6Tables
+ * Bonus (non-blocking): hasIp6Tables, hasXtOwner, hasIp6XtOwner, hasIp6Reject
  */
 data class TProxyAdmissionReport(
     val hasRootUid0: Boolean = false,
@@ -94,6 +94,9 @@ data class TProxyAdmissionReport(
     val canDisableRpFilter: Boolean = false,
     val tetherOffloadStatus: String = "unknown",
     val hasIp6Tables: Boolean = false,
+    val hasXtOwner: Boolean = false,
+    val hasIp6XtOwner: Boolean = false,
+    val hasIp6Reject: Boolean = false,
     val detail: String = "",
 ) {
     fun needsRedirect(tproxyTcpEnabled: Boolean, hijackDns: Boolean): Boolean =
@@ -451,6 +454,12 @@ object HotspotInterfaceMatcher {
     }
 }
 
+enum class LocalPerAppMode {
+    DISABLED,
+    ALLOW_LIST,
+    DISALLOW_LIST,
+}
+
 object HotspotFirewallBuilder {
     const val ROUTE_TABLE_ID = 2025
     const val IP_RULE_PRIORITY = 9000
@@ -459,7 +468,7 @@ object HotspotFirewallBuilder {
 
     /**
      * Strictly disjoint dual-mark scheme (bitwise AND == 0, full 32-bit exact match):
-     * - MARK_TPROXY (0x1000 / 4096): marks diverted hotspot packets to route into local lo table 2025.
+     * - MARK_TPROXY (0x1000 / 4096): marks diverted hotspot/local packets to route into local lo table 2025.
      * - MARK_BYPASS (0x2026 / 8230): marks Root sing-box outbound packets to prevent loops and bypass VPN tun.
      *
      * NEVER set both marks to the same value or use bit-overlapping masks (e.g. 0x1/0x1 with 0x2025).
@@ -477,6 +486,15 @@ object HotspotFirewallBuilder {
     const val CHAIN_FILTER_INPUT = "SB_HS_INPUT"
     const val CHAIN_FILTER_FWD = "SB_HS_FWD"
     const val CHAIN_FILTER6_FWD = "SB_HS_FWD6"
+
+    // Scheme 2: local device transparent proxy chains (used only in ROOT_DIRECT_TPROXY single-core)
+    const val CHAIN_OUT_NAT = "SB_HS_OUT_NAT"
+    const val CHAIN_OUT_NAT_APP = "SB_HS_OUT_NAT_APP"
+    const val CHAIN_OUT_MANGLE = "SB_HS_OUT_MANGLE"
+    const val CHAIN_OUT_MANGLE_APP = "SB_HS_OUT_MANGLE_APP"
+    const val CHAIN_MANGLE_LO = "SB_HS_LO_TPROXY"
+    const val CHAIN_OUT6_FILTER = "SB_HS_OUT6_FILTER"
+    const val CHAIN_OUT6_APP = "SB_HS_OUT6_APP"
 
     /**
      * Private/link-local/multicast/broadcast CIDRs returned before REDIRECT / TPROXY.
@@ -539,6 +557,13 @@ object HotspotFirewallBuilder {
         hijackDns: Boolean,
         blockIpv6: Boolean,
         enableSysctlTuning: Boolean,
+        enableLocalOutputProxy: Boolean = false,
+        hasXtOwner: Boolean = false,
+        hasIp6XtOwner: Boolean = false,
+        hasIp6Reject: Boolean = false,
+        selfUid: Int = -1,
+        perAppMode: LocalPerAppMode = LocalPerAppMode.DISABLED,
+        perAppUids: List<Int> = emptyList(),
     ): String {
         require(mode.requiresRoot) { "Firewall script only applies to root modes." }
         require(HotspotInterfaceMatcher.isValidIfaceName(hotspotIface)) { "Invalid hotspot interface: $hotspotIface" }
@@ -561,6 +586,15 @@ object HotspotFirewallBuilder {
             else -> true
         }
         val hasTunForForward = !isTier1 && tunIface.isNotEmpty()
+        val useLocalProxy = isTier1 && enableLocalOutputProxy
+        val useLocalNat = useLocalProxy && useNatTable
+        val useLocalMangle = useLocalProxy
+        val validSelfUid = selfUid.takeIf { it >= 0 }
+        val validAppUids = perAppUids.filter { it >= 0 && it != validSelfUid }.distinct()
+        val useLocalNatAllowChain = useLocalNat && hasXtOwner && perAppMode == LocalPerAppMode.ALLOW_LIST
+        val useLocalMangleAllowChain = useLocalMangle && hasXtOwner && perAppMode == LocalPerAppMode.ALLOW_LIST
+        val useLocalOut6 = useLocalProxy && blockIpv6 && ip6tablesBin.isNotEmpty()
+        val useLocalOut6AllowChain = useLocalOut6 && hasIp6XtOwner && perAppMode == LocalPerAppMode.ALLOW_LIST
 
         val sb = StringBuilder()
         sb.appendLine("#!/system/bin/sh")
@@ -575,6 +609,12 @@ object HotspotFirewallBuilder {
         // Ensure custom chains exist before atomic iptables-restore --noflush
         if (useNatTable) {
             sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_PRE 2>/dev/null || true")
+            if (useLocalNat) {
+                sb.appendLine("\$IPT -t nat -N $CHAIN_OUT_NAT 2>/dev/null || true")
+                if (useLocalNatAllowChain) {
+                    sb.appendLine("\$IPT -t nat -N $CHAIN_OUT_NAT_APP 2>/dev/null || true")
+                }
+            }
             if (hasTunForForward) {
                 sb.appendLine("\$IPT -t nat -N $CHAIN_NAT_POST 2>/dev/null || true")
             }
@@ -585,6 +625,13 @@ object HotspotFirewallBuilder {
         }
         if (isTier1) {
             sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+            if (useLocalMangle) {
+                sb.appendLine("\$IPT -t mangle -N $CHAIN_OUT_MANGLE 2>/dev/null || true")
+                if (useLocalMangleAllowChain) {
+                    sb.appendLine("\$IPT -t mangle -N $CHAIN_OUT_MANGLE_APP 2>/dev/null || true")
+                }
+                sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_LO 2>/dev/null || true")
+            }
         }
         if (hasTunForForward) {
             sb.appendLine("\$IPT -t mangle -N $CHAIN_MANGLE_FWD 2>/dev/null || true")
@@ -597,6 +644,14 @@ object HotspotFirewallBuilder {
             restore.appendLine("*nat")
             restore.appendLine(":$CHAIN_NAT_PRE - [0:0]")
             restore.appendLine("-F $CHAIN_NAT_PRE")
+            if (useLocalNat) {
+                restore.appendLine(":$CHAIN_OUT_NAT - [0:0]")
+                restore.appendLine("-F $CHAIN_OUT_NAT")
+                if (useLocalNatAllowChain) {
+                    restore.appendLine(":$CHAIN_OUT_NAT_APP - [0:0]")
+                    restore.appendLine("-F $CHAIN_OUT_NAT_APP")
+                }
+            }
             if (hasTunForForward) {
                 restore.appendLine(":$CHAIN_NAT_POST - [0:0]")
                 restore.appendLine("-F $CHAIN_NAT_POST")
@@ -616,6 +671,43 @@ object HotspotFirewallBuilder {
                 }
                 if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT || (isTier1 && !tproxyTcpEnabled)) {
                     restore.appendLine("-A $CHAIN_NAT_PRE -i $hotspotIface -p tcp -j REDIRECT --to-ports $redirPort")
+                }
+            }
+
+            if (useLocalNat) {
+                // 1. Anti-loop: never redirect Root sing-box outbound sockets
+                restore.appendLine("-A $CHAIN_OUT_NAT -m mark --mark $MARK_BYPASS_HEX/$MARK_MASK_FULL -j RETURN")
+                // 2. Always bypass loopback (Clash API 127.0.0.1:19090, local IPC)
+                restore.appendLine("-A $CHAIN_OUT_NAT -o lo -j RETURN")
+                // 3. Always bypass DHCP
+                restore.appendLine("-A $CHAIN_OUT_NAT -p udp --dport 67:68 -j RETURN")
+                // 4. Bypass self app UID before DNS hijack so app never gets Fake-IP
+                if (hasXtOwner && validSelfUid != null) {
+                    restore.appendLine("-A $CHAIN_OUT_NAT -m owner --uid-owner $validSelfUid -j RETURN")
+                }
+                val natTargetChain = if (useLocalNatAllowChain) {
+                    for (uid in validAppUids) {
+                        restore.appendLine("-A $CHAIN_OUT_NAT -m owner --uid-owner $uid -j $CHAIN_OUT_NAT_APP")
+                    }
+                    CHAIN_OUT_NAT_APP
+                } else {
+                    if (hasXtOwner && perAppMode == LocalPerAppMode.DISALLOW_LIST) {
+                        for (uid in validAppUids) {
+                            restore.appendLine("-A $CHAIN_OUT_NAT -m owner --uid-owner $uid -j RETURN")
+                        }
+                    }
+                    CHAIN_OUT_NAT
+                }
+                // DNS hijack must run BEFORE private CIDR returns (198.18.0.0/15 is NOT returned)
+                if (hijackDns) {
+                    restore.appendLine("-A $natTargetChain -p udp --dport 53 -j REDIRECT --to-ports $dnsPort")
+                    restore.appendLine("-A $natTargetChain -p tcp --dport 53 -j REDIRECT --to-ports $dnsPort")
+                }
+                for (cidr in PRIVATE_RETURN_CIDRS) {
+                    restore.appendLine("-A $natTargetChain -d $cidr -j RETURN")
+                }
+                if (!tproxyTcpEnabled) {
+                    restore.appendLine("-A $natTargetChain -p tcp -j REDIRECT --to-ports $redirPort")
                 }
             }
 
@@ -644,6 +736,18 @@ object HotspotFirewallBuilder {
             if (hijackDns) {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $dnsPort -j ACCEPT")
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
+            }
+            if (useLocalProxy) {
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p udp --dport $tproxyPort -j ACCEPT")
+                if (tproxyTcpEnabled) {
+                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p tcp --dport $tproxyPort -j ACCEPT")
+                } else {
+                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -p tcp --dport $redirPort -j ACCEPT")
+                }
+                if (hijackDns) {
+                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -p udp --dport $dnsPort -j ACCEPT")
+                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -p tcp --dport $dnsPort -j ACCEPT")
+                }
             }
         } else if (mode == HotspotShareMode.ROOT_HYBRID_DIRECT) {
             restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $redirPort -j ACCEPT")
@@ -688,6 +792,59 @@ object HotspotFirewallBuilder {
                 if (tproxyTcpEnabled) {
                     restore.appendLine("-A $CHAIN_MANGLE_TPROXY -i $hotspotIface -p tcp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
                 }
+
+                if (useLocalMangle) {
+                    // Netfilter forbids -j TPROXY in OUTPUT: mark packets here to trigger reroute into
+                    // table 2025 (local 0.0.0.0/0 dev lo), then TPROXY on PREROUTING -i lo.
+                    restore.appendLine(":$CHAIN_OUT_MANGLE - [0:0]")
+                    restore.appendLine("-F $CHAIN_OUT_MANGLE")
+                    if (useLocalMangleAllowChain) {
+                        restore.appendLine(":$CHAIN_OUT_MANGLE_APP - [0:0]")
+                        restore.appendLine("-F $CHAIN_OUT_MANGLE_APP")
+                    }
+                    restore.appendLine("-A $CHAIN_OUT_MANGLE -m mark --mark $MARK_BYPASS_HEX/$MARK_MASK_FULL -j RETURN")
+                    restore.appendLine("-A $CHAIN_OUT_MANGLE -o lo -j RETURN")
+                    if (!tproxyTcpEnabled) {
+                        restore.appendLine("-A $CHAIN_OUT_MANGLE -p tcp -j RETURN")
+                    }
+                    restore.appendLine("-A $CHAIN_OUT_MANGLE -p udp --dport 67:68 -j RETURN")
+                    if (hijackDns) {
+                        restore.appendLine("-A $CHAIN_OUT_MANGLE -p udp --dport 53 -j RETURN")
+                        if (tproxyTcpEnabled) {
+                            restore.appendLine("-A $CHAIN_OUT_MANGLE -p tcp --dport 53 -j RETURN")
+                        }
+                    }
+                    if (hasXtOwner && validSelfUid != null) {
+                        restore.appendLine("-A $CHAIN_OUT_MANGLE -m owner --uid-owner $validSelfUid -j RETURN")
+                    }
+                    val mangleTargetChain = if (useLocalMangleAllowChain) {
+                        for (uid in validAppUids) {
+                            restore.appendLine("-A $CHAIN_OUT_MANGLE -m owner --uid-owner $uid -j $CHAIN_OUT_MANGLE_APP")
+                        }
+                        CHAIN_OUT_MANGLE_APP
+                    } else {
+                        if (hasXtOwner && perAppMode == LocalPerAppMode.DISALLOW_LIST) {
+                            for (uid in validAppUids) {
+                                restore.appendLine("-A $CHAIN_OUT_MANGLE -m owner --uid-owner $uid -j RETURN")
+                            }
+                        }
+                        CHAIN_OUT_MANGLE
+                    }
+                    for (cidr in PRIVATE_RETURN_CIDRS) {
+                        restore.appendLine("-A $mangleTargetChain -d $cidr -j RETURN")
+                    }
+                    restore.appendLine("-A $mangleTargetChain -p udp -j MARK --set-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                    if (tproxyTcpEnabled) {
+                        restore.appendLine("-A $mangleTargetChain -p tcp -j MARK --set-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                    }
+
+                    restore.appendLine(":$CHAIN_MANGLE_LO - [0:0]")
+                    restore.appendLine("-F $CHAIN_MANGLE_LO")
+                    restore.appendLine("-A $CHAIN_MANGLE_LO -p udp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                    if (tproxyTcpEnabled) {
+                        restore.appendLine("-A $CHAIN_MANGLE_LO -p tcp -j TPROXY --on-port $tproxyPort --on-ip 0.0.0.0 --tproxy-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                    }
+                }
             }
             if (hasTunForForward) {
                 restore.appendLine(":$CHAIN_MANGLE_FWD - [0:0]")
@@ -711,6 +868,10 @@ object HotspotFirewallBuilder {
         if (useNatTable) {
             sb.appendLine("\$IPT -t nat -D PREROUTING -i \$IFACE -j $CHAIN_NAT_PRE 2>/dev/null || true")
             sb.appendLine("\$IPT -t nat -I PREROUTING 1 -i \$IFACE -j $CHAIN_NAT_PRE")
+            if (useLocalNat) {
+                sb.appendLine("\$IPT -t nat -D OUTPUT -j $CHAIN_OUT_NAT 2>/dev/null || true")
+                sb.appendLine("\$IPT -t nat -I OUTPUT 1 -j $CHAIN_OUT_NAT")
+            }
             if (hasTunForForward) {
                 sb.appendLine("\$IPT -t nat -D POSTROUTING -o \$TUN -j $CHAIN_NAT_POST 2>/dev/null || true")
                 sb.appendLine("\$IPT -t nat -I POSTROUTING 1 -o \$TUN -j $CHAIN_NAT_POST")
@@ -718,9 +879,19 @@ object HotspotFirewallBuilder {
         }
         sb.appendLine("\$IPT -t filter -D INPUT -i \$IFACE -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -I INPUT 1 -i \$IFACE -j $CHAIN_FILTER_INPUT")
+        if (useLocalProxy) {
+            sb.appendLine("\$IPT -t filter -D INPUT -i lo -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
+            sb.appendLine("\$IPT -t filter -I INPUT 1 -i lo -j $CHAIN_FILTER_INPUT")
+        }
         if (isTier1) {
             sb.appendLine("\$IPT -t mangle -D PREROUTING -i \$IFACE -j $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
             sb.appendLine("\$IPT -t mangle -I PREROUTING 1 -i \$IFACE -j $CHAIN_MANGLE_TPROXY")
+            if (useLocalMangle) {
+                sb.appendLine("\$IPT -t mangle -D OUTPUT -j $CHAIN_OUT_MANGLE 2>/dev/null || true")
+                sb.appendLine("\$IPT -t mangle -I OUTPUT 1 -j $CHAIN_OUT_MANGLE")
+                sb.appendLine("\$IPT -t mangle -D PREROUTING -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -j $CHAIN_MANGLE_LO 2>/dev/null || true")
+                sb.appendLine("\$IPT -t mangle -I PREROUTING 1 -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -j $CHAIN_MANGLE_LO")
+            }
         }
         if (hasTunForForward) {
             sb.appendLine("\$IPT -t filter -D FORWARD -j $CHAIN_FILTER_FWD 2>/dev/null || true")
@@ -767,20 +938,61 @@ object HotspotFirewallBuilder {
             sb.appendLine()
         }
 
-        // Optional IPv6 forward leak protection
+        // Optional IPv6 forward (+ local OUTPUT in Scheme 2) leak protection
         if (blockIpv6 && ip6tablesBin.isNotEmpty()) {
             sb.appendLine("IP6T='$ip6t'")
             sb.appendLine("IP6T_RESTORE='$ip6tRestore'")
             sb.appendLine("\$IP6T -t filter -N $CHAIN_FILTER6_FWD 2>/dev/null || true")
+            if (useLocalOut6) {
+                sb.appendLine("\$IP6T -t filter -N $CHAIN_OUT6_FILTER 2>/dev/null || true")
+                if (useLocalOut6AllowChain) {
+                    sb.appendLine("\$IP6T -t filter -N $CHAIN_OUT6_APP 2>/dev/null || true")
+                }
+            }
             sb.appendLine("\$IP6T_RESTORE --noflush << 'SB_HS6_EOF'")
             sb.appendLine("*filter")
             sb.appendLine(":$CHAIN_FILTER6_FWD - [0:0]")
             sb.appendLine("-F $CHAIN_FILTER6_FWD")
             sb.appendLine("-A $CHAIN_FILTER6_FWD -i $hotspotIface -j DROP")
+            if (useLocalOut6) {
+                val rejectTarget = if (hasIp6Reject) "REJECT" else "DROP"
+                sb.appendLine(":$CHAIN_OUT6_FILTER - [0:0]")
+                sb.appendLine("-F $CHAIN_OUT6_FILTER")
+                if (useLocalOut6AllowChain) {
+                    sb.appendLine(":$CHAIN_OUT6_APP - [0:0]")
+                    sb.appendLine("-F $CHAIN_OUT6_APP")
+                }
+                sb.appendLine("-A $CHAIN_OUT6_FILTER -o lo -j RETURN")
+                sb.appendLine("-A $CHAIN_OUT6_FILTER -m mark --mark $MARK_BYPASS_HEX/$MARK_MASK_FULL -j RETURN")
+                if (hasIp6XtOwner && validSelfUid != null) {
+                    sb.appendLine("-A $CHAIN_OUT6_FILTER -m owner --uid-owner $validSelfUid -j RETURN")
+                }
+                val out6TargetChain = if (useLocalOut6AllowChain) {
+                    for (uid in validAppUids) {
+                        sb.appendLine("-A $CHAIN_OUT6_FILTER -m owner --uid-owner $uid -j $CHAIN_OUT6_APP")
+                    }
+                    CHAIN_OUT6_APP
+                } else {
+                    if (hasIp6XtOwner && perAppMode == LocalPerAppMode.DISALLOW_LIST) {
+                        for (uid in validAppUids) {
+                            sb.appendLine("-A $CHAIN_OUT6_FILTER -m owner --uid-owner $uid -j RETURN")
+                        }
+                    }
+                    CHAIN_OUT6_FILTER
+                }
+                sb.appendLine("-A $out6TargetChain -d fe80::/10 -j RETURN")
+                sb.appendLine("-A $out6TargetChain -d ff00::/8 -j RETURN")
+                sb.appendLine("-A $out6TargetChain -d fc00::/7 -j RETURN")
+                sb.appendLine("-A $out6TargetChain -j $rejectTarget")
+            }
             sb.appendLine("COMMIT")
             sb.appendLine("SB_HS6_EOF")
             sb.appendLine("\$IP6T -t filter -D FORWARD -i \$IFACE -j $CHAIN_FILTER6_FWD 2>/dev/null || true")
             sb.appendLine("\$IP6T -t filter -I FORWARD 1 -i \$IFACE -j $CHAIN_FILTER6_FWD")
+            if (useLocalOut6) {
+                sb.appendLine("\$IP6T -t filter -D OUTPUT -j $CHAIN_OUT6_FILTER 2>/dev/null || true")
+                sb.appendLine("\$IP6T -t filter -I OUTPUT 1 -j $CHAIN_OUT6_FILTER")
+            }
             sb.appendLine()
         }
 
@@ -788,6 +1000,9 @@ object HotspotFirewallBuilder {
         sb.appendLine("sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true")
         sb.appendLine("sysctl -w net.ipv4.conf.\$IFACE.rp_filter=0 >/dev/null 2>&1 || true")
+        if (useLocalProxy) {
+            sb.appendLine("sysctl -w net.ipv4.conf.lo.rp_filter=0 >/dev/null 2>&1 || true")
+        }
         if (hasTunForForward) {
             sb.appendLine("sysctl -w net.ipv4.conf.\$TUN.rp_filter=0 >/dev/null 2>&1 || true")
         }
@@ -866,20 +1081,37 @@ object HotspotFirewallBuilder {
             sb.appendLine("\$IPT -t nat -D POSTROUTING -o '$safeTun' -j $CHAIN_NAT_POST 2>/dev/null || true")
         }
 
-        // Sweep any stale jump references targeting our custom chains
+        // Sweep any stale jump references targeting our custom chains (including Scheme 2 local OUTPUT chains)
+        sb.appendLine("\$IPT -t nat -D OUTPUT -j $CHAIN_OUT_NAT 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -D OUTPUT -j $CHAIN_OUT_MANGLE 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -D PREROUTING -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -j $CHAIN_MANGLE_LO 2>/dev/null || true")
+        sb.appendLine("\$IPT -t filter -D INPUT -i lo -j $CHAIN_FILTER_INPUT 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -D FORWARD -j $CHAIN_FILTER_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -D FORWARD -j $CHAIN_MANGLE_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_NAT_PRE' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t nat \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t nat -S OUTPUT 2>/dev/null | grep ' -j $CHAIN_OUT_NAT' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t nat \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t nat -S POSTROUTING 2>/dev/null | grep ' -j $CHAIN_NAT_POST' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t nat \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t mangle -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_MANGLE_TPROXY' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t mangle -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_MANGLE_LO' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
+        sb.appendLine("\$IPT -t mangle -S OUTPUT 2>/dev/null | grep ' -j $CHAIN_OUT_MANGLE' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t mangle \$rule 2>/dev/null || true; done")
         sb.appendLine("\$IPT -t filter -S INPUT 2>/dev/null | grep ' -j $CHAIN_FILTER_INPUT' | sed 's/^-A /-D /' | while read -r rule; do \$IPT -t filter \$rule 2>/dev/null || true; done")
 
         sb.appendLine("\$IPT -t nat -F $CHAIN_NAT_PRE 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -X $CHAIN_NAT_PRE 2>/dev/null || true")
+        sb.appendLine("\$IPT -t nat -F $CHAIN_OUT_NAT 2>/dev/null || true")
+        sb.appendLine("\$IPT -t nat -X $CHAIN_OUT_NAT 2>/dev/null || true")
+        sb.appendLine("\$IPT -t nat -F $CHAIN_OUT_NAT_APP 2>/dev/null || true")
+        sb.appendLine("\$IPT -t nat -X $CHAIN_OUT_NAT_APP 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -F $CHAIN_NAT_POST 2>/dev/null || true")
         sb.appendLine("\$IPT -t nat -X $CHAIN_NAT_POST 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_TPROXY 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -F $CHAIN_OUT_MANGLE 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -X $CHAIN_OUT_MANGLE 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -F $CHAIN_OUT_MANGLE_APP 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -X $CHAIN_OUT_MANGLE_APP 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_LO 2>/dev/null || true")
+        sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_LO 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -F $CHAIN_MANGLE_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t mangle -X $CHAIN_MANGLE_FWD 2>/dev/null || true")
         sb.appendLine("\$IPT -t filter -F $CHAIN_FILTER_INPUT 2>/dev/null || true")
@@ -892,9 +1124,15 @@ object HotspotFirewallBuilder {
             if (safeIface.isNotEmpty()) {
                 sb.appendLine("\$IP6T -t filter -D FORWARD -i '$safeIface' -j $CHAIN_FILTER6_FWD 2>/dev/null || true")
             }
+            sb.appendLine("\$IP6T -t filter -D OUTPUT -j $CHAIN_OUT6_FILTER 2>/dev/null || true")
             sb.appendLine("\$IP6T -t filter -S FORWARD 2>/dev/null | grep ' -j $CHAIN_FILTER6_FWD' | sed 's/^-A /-D /' | while read -r rule; do \$IP6T -t filter \$rule 2>/dev/null || true; done")
+            sb.appendLine("\$IP6T -t filter -S OUTPUT 2>/dev/null | grep ' -j $CHAIN_OUT6_FILTER' | sed 's/^-A /-D /' | while read -r rule; do \$IP6T -t filter \$rule 2>/dev/null || true; done")
             sb.appendLine("\$IP6T -t filter -F $CHAIN_FILTER6_FWD 2>/dev/null || true")
             sb.appendLine("\$IP6T -t filter -X $CHAIN_FILTER6_FWD 2>/dev/null || true")
+            sb.appendLine("\$IP6T -t filter -F $CHAIN_OUT6_FILTER 2>/dev/null || true")
+            sb.appendLine("\$IP6T -t filter -X $CHAIN_OUT6_FILTER 2>/dev/null || true")
+            sb.appendLine("\$IP6T -t filter -F $CHAIN_OUT6_APP 2>/dev/null || true")
+            sb.appendLine("\$IP6T -t filter -X $CHAIN_OUT6_APP 2>/dev/null || true")
         }
 
         if (sysctlSnapshot != null) {
@@ -1164,6 +1402,7 @@ object HotspotConfigPreprocessor {
         deviceTunExcludeCidrs: List<String> = emptyList(),
         deviceTunExcludePackages: List<String> = emptyList(),
         deviceTunIncludePackages: List<String> = emptyList(),
+        enableCacheFile: Boolean = includeDeviceTun,
     ): InjectionResult {
         val root = runCatching { JSONObject(rawJSON) }.getOrNull()
             ?: return InjectionResult(rawJSON, emptyList(), listOf("Failed to parse JSON config."))
@@ -1467,10 +1706,10 @@ object HotspotConfigPreprocessor {
         val cacheFile = expObj.optJSONObject("cache_file")
         if (cacheFile != null) {
             cacheFile.put("path", cacheDbPath)
-            if (includeDeviceTun && !cacheFile.has("enabled")) {
+            if (enableCacheFile && !cacheFile.has("enabled")) {
                 cacheFile.put("enabled", true)
             }
-        } else if (includeDeviceTun) {
+        } else if (enableCacheFile) {
             expObj.put(
                 "cache_file",
                 JSONObject().apply {

@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import android.os.Process
 import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.subnet.PhysicalNetworkSelector
@@ -611,8 +612,9 @@ class RootHotspotManager(context: Context) {
     }
 
     /**
-     * Starts ROOT_DIRECT_TPROXY in strict single-core mode: one libsingbox_root.so process
-     * handles both device `tun` traffic and hotspot TPROXY/REDIRECT/DNS traffic.
+     * Starts ROOT_DIRECT_TPROXY in strict single-core mode (Scheme 2): one libsingbox_root.so
+     * process handles both local device traffic (via iptables OUTPUT REDIRECT/MARK -> lo TPROXY)
+     * and hotspot traffic (via PREROUTING REDIRECT/TPROXY/DNS), with no `tun` interface.
      * No libbox service or Android VpnService tunnel is started.
      * Throws IllegalStateException with details if prerequisites or startup fail.
      */
@@ -639,16 +641,13 @@ class RootHotspotManager(context: Context) {
             redirPort = config.redirPort,
         )
         val adm = caps.admission
-        val hasTunDev = shell.exec("test -c /dev/net/tun && echo OK || echo MISSING", 3_000L)
-            .stdout.contains("OK")
         val missing = adm.missingTProxyItems(
             tproxyTcpEnabled = config.tproxyTcpEnabled,
             hijackDns = config.hijackDns,
             hasHotspotIface = chosen != null && HotspotInterfaceMatcher.isValidIfaceName(chosen.name),
             hasUpstreamIface = !upstream.isNullOrEmpty() && HotspotInterfaceMatcher.isValidIfaceName(upstream),
             vpnActive = true,
-        ).toMutableList()
-        if (!hasTunDev) missing.add("/dev/net/tun")
+        )
 
         if (missing.isNotEmpty() || chosen == null) {
             releaseLocks()
@@ -692,7 +691,7 @@ class RootHotspotManager(context: Context) {
         }
 
         lastAppliedIface = chosen.name
-        lastAppliedTun = "sb-tun0"
+        lastAppliedTun = ""
         lastAppliedUpstream = upstream.orEmpty()
         lastAppliedIptBin = adm.iptablesBinary
         lastAppliedIp6tBin = adm.ip6tablesBinary
@@ -714,7 +713,6 @@ class RootHotspotManager(context: Context) {
             baseKernelJSON = baseKernelJSON,
             config = config,
             upstreamInterface = upstream,
-            hotspotSubnet = hotspotSubnet,
             bestUnderlyingNetwork = bestUnderlyingNetwork,
             logger = logger,
         )
@@ -748,6 +746,15 @@ class RootHotspotManager(context: Context) {
             throw IllegalStateException("Root single-core failed to start: $helperErr")
         }
 
+        val selfUid = Process.myUid()
+        val (perAppMode, perAppUids) = resolveLocalPerAppFilter(selfUid)
+        if (perAppMode != LocalPerAppMode.DISABLED && !adm.hasXtOwner) {
+            logger("(single-core) warning: xt_owner unavailable; per-app proxy filter ($perAppMode) will be skipped")
+        }
+        if (config.blockIpv6 && adm.hasIp6Tables && !adm.hasIp6Reject) {
+            logger("(single-core) info: ip6tables REJECT unavailable; falling back to DROP for local IPv6 block")
+        }
+
         val applyScript = HotspotFirewallBuilder.buildApplyScript(
             mode = HotspotShareMode.ROOT_DIRECT_TPROXY,
             iptablesBin = adm.iptablesBinary,
@@ -762,6 +769,13 @@ class RootHotspotManager(context: Context) {
             hijackDns = config.hijackDns,
             blockIpv6 = config.blockIpv6 && adm.hasIp6Tables,
             enableSysctlTuning = config.enableSysctlTuning,
+            enableLocalOutputProxy = true,
+            hasXtOwner = adm.hasXtOwner,
+            hasIp6XtOwner = adm.hasIp6XtOwner,
+            hasIp6Reject = adm.hasIp6Reject,
+            selfUid = selfUid,
+            perAppMode = perAppMode,
+            perAppUids = perAppUids,
         )
         val applyFile = applyScriptFile()
         writeScriptFile(applyFile, applyScript)
@@ -827,7 +841,7 @@ class RootHotspotManager(context: Context) {
             activeInterface = chosen.name,
             activeInterfaceIp = chosen.ipv4.orEmpty(),
             upstreamInterface = upstream.orEmpty(),
-            vpnTunInterface = "sb-tun0",
+            vpnTunInterface = "",
             helperPid = startedPid,
             helperRunning = true,
             helperApiPort = lastApiPort,
@@ -861,10 +875,6 @@ class RootHotspotManager(context: Context) {
         if (validNew == lastAppliedUpstream) return@withLock
 
         val config = currentConfig()
-        val chosen = selectActiveHotspotInterface(config)
-        val hotspotSubnet = chosen?.ipv4
-            ?.let { HotspotInterfaceMatcher.toNetworkCidr(it, chosen.prefixLength) }
-            .orEmpty()
         val newDns = findUpstreamDnsServer(preferredIface = validNew, bestUnderlyingNetwork = bestUnderlyingNetwork)
         logger("(single-core) upstream changed: ${lastAppliedUpstream.ifEmpty { "-" }} -> $validNew (dns=$newDns); reloading")
 
@@ -875,7 +885,6 @@ class RootHotspotManager(context: Context) {
             baseKernelJSON = baseKernelJSON,
             config = config,
             upstreamInterface = validNew,
-            hotspotSubnet = hotspotSubnet,
             bestUnderlyingNetwork = bestUnderlyingNetwork,
             logger = logger,
         )
@@ -988,6 +997,8 @@ class RootHotspotManager(context: Context) {
             file.delete()
             if (res.isSuccess) "Residual helper & hotspot rules swept." else "Cleanup finished with exit=${res.exitCode}: ${res.stderr}"
         }
+        singleCoreActive = false
+        ClashApiClient.clearActiveEndpoint()
         releaseLocks()
         _state.value = _state.value.copy(
             isActive = false,
@@ -1000,11 +1011,31 @@ class RootHotspotManager(context: Context) {
         msg
     }
 
+    private fun resolveLocalPerAppFilter(selfUid: Int): Pair<LocalPerAppMode, List<Int>> {
+        val mode = when (prefs.getPerAppProxyMode()) {
+            PerAppProxyMode.ALLOW_LIST -> LocalPerAppMode.ALLOW_LIST
+            PerAppProxyMode.DISALLOW_LIST -> LocalPerAppMode.DISALLOW_LIST
+            PerAppProxyMode.DISABLED -> LocalPerAppMode.DISABLED
+        }
+        if (mode == LocalPerAppMode.DISABLED) {
+            return mode to emptyList()
+        }
+        val pm = appContext.packageManager
+        val uids = prefs.getPerAppPackages()
+            .mapNotNull { pkg ->
+                if (pkg == appContext.packageName) return@mapNotNull null
+                runCatching { pm.getApplicationInfo(pkg, 0).uid }.getOrNull()
+            }
+            .filter { it >= 0 && it != selfUid }
+            .distinct()
+            .sorted()
+        return mode to uids
+    }
+
     private suspend fun startSingleCoreProcessLocked(
         baseKernelJSON: String,
         config: HotspotShareConfig,
         upstreamInterface: String?,
-        hotspotSubnet: String,
         bestUnderlyingNetwork: Network?,
         logger: (String) -> Unit,
     ): Int? {
@@ -1026,45 +1057,6 @@ class RootHotspotManager(context: Context) {
 
         rotateHelperLogIfNeeded(logFile)
 
-        val excludeCidrs = ArrayList<String>()
-        if (hotspotSubnet.isNotEmpty() && HotspotInterfaceMatcher.isValidIpv4Cidr(hotspotSubnet)) {
-            excludeCidrs.add(hotspotSubnet)
-        }
-        if (prefs.isBypassLan()) {
-            excludeCidrs.addAll(
-                listOf(
-                    "10.0.0.0/8",
-                    "172.16.0.0/12",
-                    "192.168.0.0/16",
-                    "169.254.0.0/16",
-                    "100.64.0.0/10",
-                    "fc00::/7",
-                    "fe80::/10",
-                ),
-            )
-        }
-        val includePackages = ArrayList<String>()
-        val excludePackages = ArrayList<String>()
-        when (prefs.getPerAppProxyMode()) {
-            PerAppProxyMode.ALLOW_LIST -> {
-                val allowed = prefs.getPerAppPackages().filter { it != appContext.packageName }
-                if (allowed.isNotEmpty()) {
-                    includePackages.addAll(allowed)
-                } else {
-                    excludePackages.add(appContext.packageName)
-                }
-            }
-            PerAppProxyMode.DISALLOW_LIST -> {
-                excludePackages.add(appContext.packageName)
-                prefs.getPerAppPackages().forEach { pkg ->
-                    if (pkg != appContext.packageName) excludePackages.add(pkg)
-                }
-            }
-            PerAppProxyMode.DISABLED -> {
-                excludePackages.add(appContext.packageName)
-            }
-        }
-
         val upstreamDns = findUpstreamDnsServer(
             preferredIface = upstreamInterface,
             bestUnderlyingNetwork = bestUnderlyingNetwork,
@@ -1079,10 +1071,8 @@ class RootHotspotManager(context: Context) {
             apiSecret = apiSecret,
             workingDirPath = workDir.absolutePath,
             localDnsFallback = upstreamDns,
-            includeDeviceTun = true,
-            deviceTunExcludeCidrs = excludeCidrs,
-            deviceTunExcludePackages = excludePackages,
-            deviceTunIncludePackages = includePackages,
+            includeDeviceTun = false,
+            enableCacheFile = true,
         )
         for (w in prep.warnings) logger("(single-core) $w")
         cfgFile.writeText(prep.kernelJSON, Charsets.UTF_8)

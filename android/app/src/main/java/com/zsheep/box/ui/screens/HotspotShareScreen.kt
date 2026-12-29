@@ -524,12 +524,17 @@ fun HotspotShareScreen(
                             AdmissionGroupTitle(l10n("★ Bonus (Non-blocking)", "★ 附加项（非阻断）"))
                             AdmissionCheckItem(
                                 label = if (adm.ip6tablesBinary.isNotEmpty()) {
-                                    "ip6tables (${adm.ip6tablesBinary})"
+                                    "ip6tables (${adm.ip6tablesBinary}, ${if (adm.hasIp6Reject) "REJECT" else "DROP"})"
                                 } else {
                                     "ip6tables"
                                 },
                                 ok = adm.hasIp6Tables,
                                 warning = !adm.hasIp6Tables,
+                            )
+                            AdmissionCheckItem(
+                                label = l10n("xt_owner (per-app proxy)", "xt_owner（分应用代理）"),
+                                ok = adm.hasXtOwner,
+                                warning = !adm.hasXtOwner,
                             )
                         }
                     }
@@ -558,8 +563,8 @@ fun HotspotShareScreen(
                     SettingCheckRow(
                         title = l10n("Root Direct TPROXY (Single Core, Recommended)", "Root 极速 TPROXY（单核模式，推荐）"),
                         subtitle = l10n(
-                            "Single root sing-box ELF handles both device tun and hotspot REDIRECT/TPROXY/DNS. No libbox dual-core or sync overhead.",
-                            "单进程 Root sing-box 内核同时接管本机 tun 与热点 REDIRECT/TPROXY/DNS，彻底移除 libbox 双核同步开销。",
+                            "Single root sing-box ELF handles both local device and hotspot via iptables OUTPUT/PREROUTING REDIRECT/TPROXY (no tun device).",
+                            "单进程 Root sing-box 内核通过 OUTPUT / PREROUTING REDIRECT/TPROXY 同时接管本机与热点流量（不创建 tun 网卡）。",
                         ),
                         checked = mode == HotspotShareMode.ROOT_DIRECT_TPROXY,
                         onClick = {
@@ -618,6 +623,14 @@ fun HotspotShareScreen(
                             mode = HotspotShareMode.SYSTEM_COMPAT
                             persistConfig()
                         },
+                    )
+                }
+                if (mode == HotspotShareMode.ROOT_DIRECT_TPROXY) {
+                    SectionFooter(
+                        l10n(
+                            "Tip: Turn off Android Private DNS (DoT 853) so Fake-IP resolves cleanly. ICMP (ping) bypasses transparent proxy and goes direct.",
+                            "提示：使用 Fake-IP 时建议关闭系统「私人 DNS」（DoT 853），避免域名解析绕过劫持；ICMP（ping）不经过透明代理，直接走物理网卡。",
+                        ),
                     )
                 }
             }
