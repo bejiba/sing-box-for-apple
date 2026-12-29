@@ -681,7 +681,13 @@ object HotspotFirewallBuilder {
                 restore.appendLine("-A $CHAIN_OUT_NAT -o lo -j RETURN")
                 // 3. Always bypass DHCP
                 restore.appendLine("-A $CHAIN_OUT_NAT -p udp --dport 67:68 -j RETURN")
-                // 4. Bypass self app UID before DNS hijack so app never gets Fake-IP
+                // 4. Local UDP DNS is hijacked via mangle MARK -> lo TPROXY (not nat OUTPUT REDIRECT):
+                //    REDIRECT rewrites dst to 127.0.0.1:15353 while sing-box's unbound direct UDP socket
+                //    replies with the cellular/Wi-Fi IP, causing conntrack to drop/skip un-NAT for netd.
+                if (hijackDns) {
+                    restore.appendLine("-A $CHAIN_OUT_NAT -p udp --dport 53 -j RETURN")
+                }
+                // 5. Bypass self app UID before TCP DNS/traffic hijack so app never gets Fake-IP
                 if (hasXtOwner && validSelfUid != null) {
                     restore.appendLine("-A $CHAIN_OUT_NAT -m owner --uid-owner $validSelfUid -j RETURN")
                 }
@@ -698,9 +704,8 @@ object HotspotFirewallBuilder {
                     }
                     CHAIN_OUT_NAT
                 }
-                // DNS hijack must run BEFORE private CIDR returns (198.18.0.0/15 is NOT returned)
+                // TCP DNS hijack must run BEFORE private CIDR returns (198.18.0.0/15 is NOT returned)
                 if (hijackDns) {
-                    restore.appendLine("-A $natTargetChain -p udp --dport 53 -j REDIRECT --to-ports $dnsPort")
                     restore.appendLine("-A $natTargetChain -p tcp --dport 53 -j REDIRECT --to-ports $dnsPort")
                 }
                 for (cidr in PRIVATE_RETURN_CIDRS) {
@@ -726,10 +731,11 @@ object HotspotFirewallBuilder {
         }
 
         if (isTier1) {
-            // Permit redirected/tproxied packets arriving at local Root sing-box sockets on OEM firewalls
-            restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p udp --dport $tproxyPort -j ACCEPT")
+            // Permit redirected/tproxied packets arriving at local Root sing-box sockets on OEM firewalls.
+            // Note: TPROXY does NOT rewrite the destination port, so match by TPROXY mark instead of --dport.
+            restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p udp -j ACCEPT")
             if (tproxyTcpEnabled) {
-                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $tproxyPort -j ACCEPT")
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p tcp -j ACCEPT")
             } else {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $redirPort -j ACCEPT")
             }
@@ -738,9 +744,9 @@ object HotspotFirewallBuilder {
                 restore.appendLine("-A $CHAIN_FILTER_INPUT -i $hotspotIface -p tcp --dport $dnsPort -j ACCEPT")
             }
             if (useLocalProxy) {
-                restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p udp --dport $tproxyPort -j ACCEPT")
+                restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p udp -j ACCEPT")
                 if (tproxyTcpEnabled) {
-                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p tcp --dport $tproxyPort -j ACCEPT")
+                    restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -m mark --mark $MARK_TPROXY_HEX/$MARK_MASK_FULL -p tcp -j ACCEPT")
                 } else {
                     restore.appendLine("-A $CHAIN_FILTER_INPUT -i lo -p tcp --dport $redirPort -j ACCEPT")
                 }
@@ -809,7 +815,8 @@ object HotspotFirewallBuilder {
                     }
                     restore.appendLine("-A $CHAIN_OUT_MANGLE -p udp --dport 67:68 -j RETURN")
                     if (hijackDns) {
-                        restore.appendLine("-A $CHAIN_OUT_MANGLE -p udp --dport 53 -j RETURN")
+                        // Never loop DNS replies written back via transparent socket even on public local IPs
+                        restore.appendLine("-A $CHAIN_OUT_MANGLE -p udp --sport 53 -j RETURN")
                         if (tproxyTcpEnabled) {
                             restore.appendLine("-A $CHAIN_OUT_MANGLE -p tcp --dport 53 -j RETURN")
                         }
@@ -830,12 +837,20 @@ object HotspotFirewallBuilder {
                         }
                         CHAIN_OUT_MANGLE
                     }
+                    // Hijack local UDP DNS via TPROXY BEFORE private CIDR returns (carrier/LAN DNS is often 10.x / 192.168.x).
+                    // ACCEPT right after MARK so OEM mangle OUTPUT chains (e.g. qos_reset_OUTPUT) cannot wipe 0x1000.
+                    if (hijackDns) {
+                        restore.appendLine("-A $mangleTargetChain -p udp --dport 53 -j MARK --set-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                        restore.appendLine("-A $mangleTargetChain -p udp --dport 53 -j ACCEPT")
+                    }
                     for (cidr in PRIVATE_RETURN_CIDRS) {
                         restore.appendLine("-A $mangleTargetChain -d $cidr -j RETURN")
                     }
                     restore.appendLine("-A $mangleTargetChain -p udp -j MARK --set-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                    restore.appendLine("-A $mangleTargetChain -p udp -j ACCEPT")
                     if (tproxyTcpEnabled) {
                         restore.appendLine("-A $mangleTargetChain -p tcp -j MARK --set-mark $MARK_TPROXY_HEX/$MARK_MASK_FULL")
+                        restore.appendLine("-A $mangleTargetChain -p tcp -j ACCEPT")
                     }
 
                     restore.appendLine(":$CHAIN_MANGLE_LO - [0:0]")
