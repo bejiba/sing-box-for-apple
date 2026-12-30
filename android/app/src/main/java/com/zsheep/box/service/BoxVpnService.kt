@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.ConnectivityManager
+import android.net.DnsResolver
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -20,12 +21,14 @@ import android.net.VpnService
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.Settings
 import android.service.quicksettings.TileService
+import android.system.ErrnoException
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -52,6 +55,8 @@ import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.Func
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LocalDNSTransport
@@ -71,6 +76,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -82,9 +88,13 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -121,6 +131,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var latestWifiInfo: WifiInfo? = null
     @Volatile
     private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+    private val localDnsExecutor = Dispatchers.IO.asExecutor()
+    private val localDnsTransportImpl = AndroidLocalDNSTransport()
 
     @Volatile
     private var interfaceListener: InterfaceUpdateListener? = null
@@ -534,7 +546,97 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     // --- PlatformInterface ---
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun localDNSTransport(): LocalDNSTransport = localDnsTransportImpl
+
+    private inner class AndroidLocalDNSTransport : LocalDNSTransport {
+        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+            val physicalNet = PhysicalNetworkSelector.selectAuthoritativeNetwork(
+                cm = connectivityManager,
+                bestUnderlyingNetwork = bestUnderlyingNetwork,
+                preferredSubIdOverride = latestActiveDataSubId,
+            ).network ?: throw UnknownHostException("no available physical network")
+
+            val addresses = try {
+                physicalNet.getAllByName(domain)
+            } catch (e: UnknownHostException) {
+                // DNS RCODE 3 = NXDOMAIN
+                ctx.errorCode(3)
+                return
+            }
+
+            val netLower = network.lowercase()
+            val filtered = addresses.mapNotNull { addr ->
+                val matches = when (netLower) {
+                    "ip4" -> addr is Inet4Address
+                    "ip6" -> addr is Inet6Address
+                    else -> true
+                }
+                if (matches) addr.hostAddress?.substringBefore('%') else null
+            }
+            ctx.success(filtered.joinToString("\n"))
+        }
+
+        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+            val physicalNet = PhysicalNetworkSelector.selectAuthoritativeNetwork(
+                cm = connectivityManager,
+                bestUnderlyingNetwork = bestUnderlyingNetwork,
+                preferredSubIdOverride = latestActiveDataSubId,
+            ).network ?: throw UnknownHostException("no available physical network")
+
+            val signal = CancellationSignal()
+            val latch = CountDownLatch(1)
+            val failure = AtomicReference<Throwable?>(null)
+            ctx.onCancel(
+                object : Func {
+                    override fun invoke() {
+                        signal.cancel()
+                        latch.countDown()
+                    }
+                },
+            )
+
+            try {
+                DnsResolver.getInstance().rawQuery(
+                    physicalNet,
+                    message,
+                    DnsResolver.FLAG_NO_CACHE_LOOKUP,
+                    localDnsExecutor,
+                    signal,
+                    object : DnsResolver.Callback<ByteArray> {
+                        override fun onAnswer(answer: ByteArray, rcode: Int) {
+                            runCatching { ctx.rawSuccess(answer) }
+                                .onFailure { failure.compareAndSet(null, it) }
+                            latch.countDown()
+                        }
+
+                        override fun onError(error: DnsResolver.DnsException) {
+                            when (val cause = error.cause) {
+                                is ErrnoException -> {
+                                    runCatching { ctx.errnoCode(cause.errno) }
+                                        .onFailure { failure.compareAndSet(null, it) }
+                                }
+                                else -> failure.compareAndSet(null, error)
+                            }
+                            latch.countDown()
+                        }
+                    },
+                )
+            } catch (t: Throwable) {
+                failure.compareAndSet(null, t)
+                latch.countDown()
+            }
+
+            val completed = latch.await(15L, TimeUnit.SECONDS)
+            if (!completed && !signal.isCanceled) {
+                signal.cancel()
+                throw UnknownHostException("local DNS query timed out")
+            }
+            if (signal.isCanceled) return
+            failure.get()?.let { throw it }
+        }
+    }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
