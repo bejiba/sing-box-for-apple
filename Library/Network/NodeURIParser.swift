@@ -13,7 +13,7 @@ public enum NodeURIParser {
         public let errors: [String]
 
         public var endpoints: [[String: Any]] {
-            outbounds.filter { Self.endpointTypes.contains((($0["type"] as? String) ?? "").lowercased()) }
+            outbounds.filter { NodeURIParser.endpointTypes.contains((($0["type"] as? String) ?? "").lowercased()) }
         }
 
         public init(outbounds: [[String: Any]] = [], errors: [String] = []) {

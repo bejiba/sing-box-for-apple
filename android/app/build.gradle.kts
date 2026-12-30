@@ -21,6 +21,10 @@ android {
         versionName = if (ciRunNumber > 1) "1.14.12+$ciRunNumber" else "1.14.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {

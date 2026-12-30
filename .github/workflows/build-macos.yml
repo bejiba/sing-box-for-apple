@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-macos-${{ env.SING_BOX_REF }}-lib_apple-go1.26.0-${{ hashFiles('.swift-version', 'patches/**') }}
+          key: libbox-macos-${{ env.SING_BOX_REF }}-lib_apple-go1.26.0-slim-${{ hashFiles('.swift-version', 'patches/**') }}
 
       - name: Set up Go 1.26 (compatible with sing-box v1.14.12)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
@@ -139,6 +139,44 @@ jobs:
                 echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
               fi
             fi
+            python3 -c 'import textwrap; exec(textwrap.dedent(r"""
+              import glob, os, re
+              DROP_TAGS = {"with_usbip", "with_openvpn", "with_openconnect", "with_cloudflared", "with_naive_outbound"}
+              pat = "|".join(sorted(DROP_TAGS))
+              drop_re = re.compile(rf"^\s*\"({pat})\",?\s*$")
+              append_re = re.compile(rf"\btags\s*=\s*append\(\s*tags\s*,\s*\"({pat})\"\s*\)")
+              for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
+                  if not os.path.isfile(path):
+                      continue
+                  raw = open(path, "r", encoding="utf-8").read().strip()
+                  tags = [t.strip() for t in raw.split(",") if t.strip()]
+                  filtered = [t for t in tags if t not in DROP_TAGS]
+                  if filtered != tags:
+                      open(path, "w", encoding="utf-8").write(",".join(filtered) + "\n")
+                      print(f"Updated {path}: removed {sorted(set(tags) - set(filtered))}")
+              for path in sorted(glob.glob("cmd/internal/build_libbox/*.go")):
+                  lines = open(path, "r", encoding="utf-8").read().splitlines(True)
+                  new_lines, changed = [], False
+                  for line in lines:
+                      if drop_re.match(line) or append_re.search(line):
+                          print(f"Removed tag line in {path}: {line.strip()}")
+                          changed = True
+                          continue
+                      updated = line
+                      for tag in sorted(DROP_TAGS):
+                          if f",{tag}" in updated or f"{tag}," in updated:
+                              updated = re.sub(rf"(?<=[\",]){tag},|,{tag}(?=[\",])", "", updated)
+                          if f"\"{tag}\"" in updated:
+                              updated = re.sub(rf"\"{tag}\",\s*|,\s*\"{tag}\"", "", updated)
+                      if updated != line:
+                          print(f"Updated tag string in {path}: {line.strip()} -> {updated.strip()}")
+                          changed = True
+                      new_lines.append(updated)
+                  if changed:
+                      open(path, "w", encoding="utf-8").write("".join(new_lines))
+            """))'
+            echo "Remaining occurrences of excluded tags:"
+            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound)" cmd/internal/build_libbox release/ || echo "None"
             make lib_install
             make lib_apple
             popd
