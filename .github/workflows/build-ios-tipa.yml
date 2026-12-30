@@ -155,7 +155,7 @@ jobs:
                           new_lines.append(line)
                           continue
                       if drop_re.match(line) or append_re.search(line):
-                          print(f"Removed tag line in {path}: {line.strip()}")
+                          print("Removed excluded tag line from build_libbox")
                           changed = True
                           continue
                       updated = line
@@ -165,7 +165,7 @@ jobs:
                           if f"\"{tag}\"" in updated:
                               updated = re.sub(rf"\"{tag}\",\s*|,\s*\"{tag}\"", "", updated)
                       if updated != line:
-                          print(f"Updated tag string in {path}: {line.strip()} -> {updated.strip()}")
+                          print("Removed excluded tags from build_libbox tag list")
                           changed = True
                       new_lines.append(updated)
                   if changed:
