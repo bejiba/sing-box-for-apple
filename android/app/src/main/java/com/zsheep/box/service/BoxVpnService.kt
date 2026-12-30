@@ -350,7 +350,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     tempPath = tempDir.absolutePath
                     fixAndroidStack = true
                     crashReportSource = "SFA"
-                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000)
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong()
                     oomKillerEnabled = !ignoreMemoryLimit
                     oomKillerDisabled = ignoreMemoryLimit
                 },

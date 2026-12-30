@@ -227,11 +227,11 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         nil
     }
 
-    public func usePlatformAutoDetectInterfaceControl() -> Bool {
+    public func usePlatformAutoDetectControl() -> Bool {
         false
     }
 
-    public func autoDetectInterfaceControl(_: Int32) throws {}
+    public func autoDetectControl(_: Int32) throws {}
 
     public func findConnectionOwner(_: Int32, sourceAddress _: String?, sourcePort _: Int32, destinationAddress _: String?, destinationPort _: Int32) throws -> LibboxConnectionOwner {
         throw NSError(domain: "not implemented", code: 0)
@@ -635,7 +635,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             }
         #endif
     }
-    public func cancelNotification(_ identifier: String?, typeID _: Int32) {
+    public func cancelNotification(_ identifier: String?, typeID _: Int32) throws {
         #if !os(tvOS)
             guard let identifier, !identifier.isEmpty else {
                 return

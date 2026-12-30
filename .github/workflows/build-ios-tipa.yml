@@ -1,15 +1,13 @@
 name: Build iOS (TrollStore .tipa / .ipa)
 
 on:
-  # Temporarily disabled automatic triggers on push/PR while iterating on Android;
-  # uncomment below to re-enable automatic iOS builds.
-  # push:
-  #   branches:
-  #     - main
-  #     - master
-  #   tags:
-  #     - "v*"
-  # pull_request:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
   workflow_dispatch:
     inputs:
       configuration:
