@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -88,7 +90,7 @@ android {
                         eTBBMDEwDQYJYIZIAWUDBAIBBQAEIHvoS50voiZyrGrYzlFALQiNbiDl6YW42qhHMGCguTh1B
                         AivWnYtpXOmKgICCAA=
                     """.trimIndent()
-                    generatedKeystore.writeBytes(java.util.Base64.getMimeDecoder().decode(bundledDebugKeystoreB64))
+                    generatedKeystore.writeBytes(Base64.getMimeDecoder().decode(bundledDebugKeystoreB64))
                     generatedKeystore
                 }
                 storeFile = resolvedKeystore
