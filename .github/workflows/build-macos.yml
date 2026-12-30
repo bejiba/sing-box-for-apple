@@ -158,6 +158,9 @@ jobs:
                   lines = open(path, "r", encoding="utf-8").read().splitlines(True)
                   new_lines, changed = [], False
                   for line in lines:
+                      if "filterTags(" in line or "==" in line or "!=" in line or line.lstrip().startswith(("if ", "case ", "func ")):
+                          new_lines.append(line)
+                          continue
                       if drop_re.match(line) or append_re.search(line):
                           print(f"Removed tag line in {path}: {line.strip()}")
                           changed = True

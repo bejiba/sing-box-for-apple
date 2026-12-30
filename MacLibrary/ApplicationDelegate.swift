@@ -15,7 +15,11 @@ open class ApplicationDelegate: NSObject, NSApplicationDelegate {
         options.crashReportSource = "SFM"
         var error: NSError?
         LibboxSetup(options, &error)
-        LibboxSetLocale(Locale.current.identifier)
+        error = nil
+        LibboxSetLocale(Locale.current.identifier, &error)
+        if let error {
+            NSLog("set locale error: \(error.localizedDescription)")
+        }
         let event = NSAppleEventManager.shared().currentAppleEvent
         let launchedAsLogInItem =
             event?.eventID == kAEOpenApplication &&

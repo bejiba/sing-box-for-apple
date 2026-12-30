@@ -18,7 +18,11 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate {
         options.crashReportSource = "SFI"
         var error: NSError?
         LibboxSetup(options, &error)
-        LibboxSetLocale(Locale.current.identifier)
+        error = nil
+        LibboxSetLocale(Locale.current.identifier, &error)
+        if let error {
+            NSLog("set locale error: \(error.localizedDescription)")
+        }
         _ = UIProfileUpdateTask.registerTask()
         Task {
             await setup()
