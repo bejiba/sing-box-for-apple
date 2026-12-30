@@ -254,7 +254,6 @@ jobs:
             gradle wrapper --gradle-version 8.10.2
           fi
           chmod +x ./gradlew
-          keytool -list -v -keystore app/debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:|Valid from:" || true
           if [ "${BUILD_CONFIGURATION}" = "Debug" ]; then
             ./gradlew assembleDebug --no-daemon
           else
@@ -270,6 +269,10 @@ jobs:
           mkdir -p android_packages
           find android/app/build/outputs/apk -type f -name "*.apk" -exec cp {} android_packages/ \;
           ls -lh android_packages/
+          for apk in android_packages/*.apk; do
+            echo "=== Signing cert: $apk ==="
+            keytool -printcert -jarfile "$apk" | grep -E "Owner:|SHA256:|Valid from:" || true
+          done
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
