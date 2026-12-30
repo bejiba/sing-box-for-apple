@@ -34,12 +34,12 @@ object SubnetConfigPreprocessor {
     ): ExtractionResult {
         val root = ConfigJSONHelper.parseRoot(rawJSON)
             ?: return ExtractionResult(rawJSON, emptyList(), emptyList())
-        val outbounds = root.optJSONArray("outbounds")
-            ?: return ExtractionResult(rawJSON, emptyList(), emptyList())
 
         val extracted = ArrayList<SubnetGroupConfig>()
         val warnings = ArrayList<String>()
-        var didMutate = false
+        var didMutate = normalizeLegacyDNS(root, warnings)
+
+        val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
 
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
@@ -87,7 +87,9 @@ object SubnetConfigPreprocessor {
         if (!didMutate) {
             return ExtractionResult(rawJSON, extracted, warnings)
         }
-        root.put("outbounds", outbounds)
+        if (root.has("outbounds") || outbounds.length() > 0) {
+            root.put("outbounds", outbounds)
+        }
         return ExtractionResult(ConfigJSONHelper.serializeRoot(root), extracted, warnings)
     }
 
@@ -219,5 +221,226 @@ object SubnetConfigPreprocessor {
             it.optString("type").lowercase() == "direct" && it.optString("tag") != excluding
         }?.optString("tag")?.takeIf { it.isNotEmpty() }?.let { return it }
         return outbounds.map { it.optString("tag") }.firstOrNull { it.isNotEmpty() && it != excluding }
+    }
+
+    private fun normalizeLegacyDNS(root: JSONObject, warnings: MutableList<String>): Boolean {
+        val dns = root.optJSONObject("dns") ?: return false
+        val servers = dns.optJSONArray("servers") ?: return false
+        var mutated = false
+
+        val emptyDirectTags = HashSet<String>()
+        val outbounds = root.optJSONArray("outbounds")
+        if (outbounds != null) {
+            for (i in 0 until outbounds.length()) {
+                val ob = outbounds.optJSONObject(i) ?: continue
+                if (ob.optString("type", "").lowercase() != "direct") continue
+                val tag = ob.optString("tag", "").trim()
+                if (tag.isEmpty()) continue
+                val keys = ob.keys().asSequence().toSet()
+                if (keys.all { it == "type" || it == "tag" }) {
+                    emptyDirectTags.add(tag)
+                }
+            }
+        }
+
+        val legacyFakeIP = dns.optJSONObject("fakeip")
+        val rcodeTags = HashMap<String, String>()
+        val migratedServers = JSONArray()
+        var convertedCount = 0
+
+        for (i in 0 until servers.length()) {
+            val serverObj = servers.optJSONObject(i)
+            if (serverObj == null) {
+                migratedServers.put(servers.get(i))
+                continue
+            }
+            val server = JSONObject(serverObj.toString())
+            var serverMutated = false
+
+            val existingType = server.optString("type", "").trim().lowercase()
+            val rawAddress = server.optString("address", "").trim()
+
+            if (server.has("address_resolver")) {
+                val resolver = server.optString("address_resolver", "").trim()
+                if (resolver.isNotEmpty() && !server.has("domain_resolver")) {
+                    server.put("domain_resolver", resolver)
+                }
+                server.remove("address_resolver")
+                serverMutated = true
+            }
+            if (server.has("address_strategy")) {
+                val strategy = server.optString("address_strategy", "").trim()
+                if (strategy.isNotEmpty() && !server.has("domain_strategy")) {
+                    server.put("domain_strategy", strategy)
+                }
+                server.remove("address_strategy")
+                serverMutated = true
+            }
+
+            if (rawAddress.isNotEmpty() && existingType.isEmpty()) {
+                val lowerAddr = rawAddress.lowercase()
+                when {
+                    lowerAddr == "local" || lowerAddr == "system" -> {
+                        server.put("type", "local")
+                        server.remove("address")
+                        server.remove("server")
+                        server.remove("server_port")
+                        server.remove("path")
+                        serverMutated = true
+                        convertedCount++
+                    }
+                    lowerAddr == "fakeip" -> {
+                        server.put("type", "fakeip")
+                        legacyFakeIP?.optString("inet4_range", "")?.takeIf { it.isNotEmpty() }?.let {
+                            server.put("inet4_range", it)
+                        }
+                        legacyFakeIP?.optString("inet6_range", "")?.takeIf { it.isNotEmpty() }?.let {
+                            server.put("inet6_range", it)
+                        }
+                        server.remove("address")
+                        server.remove("strategy")
+                        server.remove("detour")
+                        server.remove("client_subnet")
+                        server.remove("domain_resolver")
+                        server.remove("domain_strategy")
+                        serverMutated = true
+                        convertedCount++
+                    }
+                    lowerAddr.startsWith("rcode://") -> {
+                        val codeKey = lowerAddr.removePrefix("rcode://").trim()
+                        val mapped = when (codeKey) {
+                            "success" -> "NOERROR"
+                            "format_error" -> "FORMERR"
+                            "server_failure" -> "SERVFAIL"
+                            "name_error" -> "NXDOMAIN"
+                            "not_implemented" -> "NOTIMP"
+                            "refused" -> "REFUSED"
+                            else -> codeKey.uppercase()
+                        }
+                        val tag = server.optString("tag", "").trim()
+                        if (tag.isNotEmpty()) {
+                            rcodeTags[tag] = mapped
+                        }
+                        mutated = true
+                        convertedCount++
+                        continue
+                    }
+                    lowerAddr.startsWith("dhcp://") -> {
+                        server.put("type", "dhcp")
+                        val iface = rawAddress.substringAfter("://").trim()
+                        if (iface.isNotEmpty() && !iface.equals("auto", ignoreCase = true)) {
+                            server.put("interface", iface)
+                        }
+                        server.remove("address")
+                        serverMutated = true
+                        convertedCount++
+                    }
+                    else -> {
+                        val parsed = parseLegacyDNSAddress(rawAddress)
+                        if (parsed != null) {
+                            server.put("type", parsed.type)
+                            server.put("server", parsed.host)
+                            if (parsed.port != null && parsed.port > 0) {
+                                server.put("server_port", parsed.port)
+                            }
+                            if (!parsed.path.isNullOrEmpty() && (parsed.type == "https" || parsed.type == "h3")) {
+                                server.put("path", parsed.path)
+                            }
+                            server.remove("address")
+                            serverMutated = true
+                            convertedCount++
+                        }
+                    }
+                }
+            }
+
+            val finalType = server.optString("type", "").trim().lowercase()
+            val detour = server.optString("detour", "").trim()
+            if (detour.isNotEmpty() && detour in emptyDirectTags) {
+                server.remove("detour")
+                serverMutated = true
+            }
+            if (finalType == "fakeip") {
+                if (server.has("detour")) {
+                    server.remove("detour")
+                    serverMutated = true
+                }
+                if (server.has("strategy")) {
+                    server.remove("strategy")
+                    serverMutated = true
+                }
+                if (server.has("client_subnet")) {
+                    server.remove("client_subnet")
+                    serverMutated = true
+                }
+            }
+
+            if (serverMutated) mutated = true
+            migratedServers.put(server)
+        }
+
+        if (rcodeTags.isNotEmpty()) {
+            val rules = dns.optJSONArray("rules")
+            if (rules != null) {
+                for (i in 0 until rules.length()) {
+                    val rule = rules.optJSONObject(i) ?: continue
+                    val target = rule.optString("server", "").trim()
+                    val rcode = rcodeTags[target]
+                    if (rcode != null && !rule.has("action")) {
+                        rule.remove("server")
+                        rule.put("action", "predefined")
+                        rule.put("rcode", rcode)
+                        mutated = true
+                    }
+                }
+            }
+            val finalServer = dns.optString("final", "").trim()
+            if (finalServer in rcodeTags) {
+                dns.remove("final")
+                mutated = true
+            }
+        }
+
+        if (legacyFakeIP != null && (0 until migratedServers.length()).any {
+                migratedServers.optJSONObject(it)?.optString("type", "")?.lowercase() == "fakeip"
+            }
+        ) {
+            dns.remove("fakeip")
+            mutated = true
+        }
+
+        if (mutated) {
+            dns.put("servers", migratedServers)
+            root.put("dns", dns)
+            if (convertedCount > 0) {
+                warnings.add("Migrated $convertedCount legacy DNS server(s) to sing-box v1.14 format.")
+            }
+        }
+        return mutated
+    }
+
+    private data class LegacyDNSAddress(
+        val type: String,
+        val host: String,
+        val port: Int? = null,
+        val path: String? = null,
+    )
+
+    private fun parseLegacyDNSAddress(raw: String): LegacyDNSAddress? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val withScheme = if (trimmed.contains("://")) trimmed else "udp://$trimmed"
+        val uri = runCatching { java.net.URI(withScheme) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val mappedType = when (scheme) {
+            "udp", "tcp", "tls", "quic", "https", "h3" -> scheme
+            else -> return null
+        }
+        val rawHost = uri.host ?: uri.rawAuthority?.substringBeforeLast(':') ?: return null
+        val host = rawHost.removePrefix("[").removeSuffix("]").trim()
+        if (host.isEmpty()) return null
+        val port = uri.port.takeIf { it > 0 }
+        val path = uri.rawPath?.takeIf { it.isNotEmpty() && it != "/" }
+        return LegacyDNSAddress(type = mappedType, host = host, port = port, path = path)
     }
 }

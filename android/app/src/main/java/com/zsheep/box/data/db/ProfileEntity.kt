@@ -12,6 +12,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -146,7 +147,8 @@ class ProfileRepository(private val context: Context) {
             val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 25_000
-                setRequestProperty("User-Agent", "sing-box/1.11.0 (Android)")
+                val coreVersion = runCatching { Libbox.version() }.getOrDefault("1.14.12")
+                setRequestProperty("User-Agent", "sing-box/$coreVersion (Android)")
                 instanceFollowRedirects = true
             }
             try {

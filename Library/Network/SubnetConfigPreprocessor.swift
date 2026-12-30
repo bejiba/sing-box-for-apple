@@ -40,15 +40,16 @@ public enum SubnetConfigPreprocessor {
         persist: Bool = true
     ) -> ExtractionResult {
         guard let data = rawJSON.data(using: .utf8),
-              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              var outbounds = root["outbounds"] as? [[String: Any]]
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else {
             return ExtractionResult(sanitizedJSON: rawJSON, extractedGroups: [], warnings: [])
         }
 
         var extracted: [SubnetGroupConfig] = []
         var warnings: [String] = []
-        var didMutate = false
+        var didMutate = normalizeLegacyDNS(root: &root, warnings: &warnings)
+
+        var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
 
         for index in outbounds.indices {
             var outbound = outbounds[index]
@@ -112,7 +113,9 @@ public enum SubnetConfigPreprocessor {
             return ExtractionResult(sanitizedJSON: rawJSON, extractedGroups: extracted, warnings: warnings)
         }
 
-        root["outbounds"] = outbounds
+        if root["outbounds"] != nil || !outbounds.isEmpty {
+            root["outbounds"] = outbounds
+        }
         guard let output = serializeJSON(root) else {
             return ExtractionResult(sanitizedJSON: rawJSON, extractedGroups: extracted, warnings: warnings + ["Failed to re-serialize sanitized JSON."])
         }
@@ -307,6 +310,200 @@ public enum SubnetConfigPreprocessor {
             return tag
         }
         return outbounds.compactMap { $0["tag"] as? String }.first { !$0.isEmpty && $0 != excludedTag }
+    }
+
+    private static func normalizeLegacyDNS(root: inout [String: Any], warnings: inout [String]) -> Bool {
+        guard var dns = root["dns"] as? [String: Any],
+              let servers = dns["servers"] as? [[String: Any]]
+        else {
+            return false
+        }
+
+        var mutated = false
+        var emptyDirectTags = Set<String>()
+        if let outbounds = root["outbounds"] as? [[String: Any]] {
+            for ob in outbounds {
+                guard ((ob["type"] as? String) ?? "").lowercased() == "direct",
+                      let tag = (ob["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !tag.isEmpty
+                else {
+                    continue
+                }
+                if ob.keys.allSatisfy({ $0 == "type" || $0 == "tag" }) {
+                    emptyDirectTags.insert(tag)
+                }
+            }
+        }
+
+        let legacyFakeIP = dns["fakeip"] as? [String: Any]
+        var rcodeTags: [String: String] = [:]
+        var migratedServers: [[String: Any]] = []
+        var convertedCount = 0
+
+        for var server in servers {
+            var serverMutated = false
+            let existingType = ((server["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawAddress = ((server["address"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let resolver = server["address_resolver"] as? String {
+                let trimmed = resolver.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, server["domain_resolver"] == nil {
+                    server["domain_resolver"] = trimmed
+                }
+                server.removeValue(forKey: "address_resolver")
+                serverMutated = true
+            }
+            if let strategy = server["address_strategy"] as? String {
+                let trimmed = strategy.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, server["domain_strategy"] == nil {
+                    server["domain_strategy"] = trimmed
+                }
+                server.removeValue(forKey: "address_strategy")
+                serverMutated = true
+            }
+
+            if !rawAddress.isEmpty, existingType.isEmpty {
+                let lowerAddr = rawAddress.lowercased()
+                if lowerAddr == "local" || lowerAddr == "system" {
+                    server["type"] = "local"
+                    server.removeValue(forKey: "address")
+                    server.removeValue(forKey: "server")
+                    server.removeValue(forKey: "server_port")
+                    server.removeValue(forKey: "path")
+                    serverMutated = true
+                    convertedCount += 1
+                } else if lowerAddr == "fakeip" {
+                    server["type"] = "fakeip"
+                    if let v4 = legacyFakeIP?["inet4_range"] as? String, !v4.isEmpty {
+                        server["inet4_range"] = v4
+                    }
+                    if let v6 = legacyFakeIP?["inet6_range"] as? String, !v6.isEmpty {
+                        server["inet6_range"] = v6
+                    }
+                    server.removeValue(forKey: "address")
+                    server.removeValue(forKey: "strategy")
+                    server.removeValue(forKey: "detour")
+                    server.removeValue(forKey: "client_subnet")
+                    server.removeValue(forKey: "domain_resolver")
+                    server.removeValue(forKey: "domain_strategy")
+                    serverMutated = true
+                    convertedCount += 1
+                } else if lowerAddr.hasPrefix("rcode://") {
+                    let codeKey = String(lowerAddr.dropFirst("rcode://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let mapped: String
+                    switch codeKey {
+                    case "success": mapped = "NOERROR"
+                    case "format_error": mapped = "FORMERR"
+                    case "server_failure": mapped = "SERVFAIL"
+                    case "name_error": mapped = "NXDOMAIN"
+                    case "not_implemented": mapped = "NOTIMP"
+                    case "refused": mapped = "REFUSED"
+                    default: mapped = codeKey.uppercased()
+                    }
+                    if let tag = (server["tag"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+                        rcodeTags[tag] = mapped
+                    }
+                    mutated = true
+                    convertedCount += 1
+                    continue
+                } else if lowerAddr.hasPrefix("dhcp://") {
+                    server["type"] = "dhcp"
+                    let iface = String(rawAddress.dropFirst("dhcp://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !iface.isEmpty, iface.lowercased() != "auto" {
+                        server["interface"] = iface
+                    }
+                    server.removeValue(forKey: "address")
+                    serverMutated = true
+                    convertedCount += 1
+                } else if let parsed = parseLegacyDNSAddress(rawAddress) {
+                    server["type"] = parsed.type
+                    server["server"] = parsed.host
+                    if let port = parsed.port, port > 0 {
+                        server["server_port"] = port
+                    }
+                    if let path = parsed.path, !path.isEmpty, parsed.type == "https" || parsed.type == "h3" {
+                        server["path"] = path
+                    }
+                    server.removeValue(forKey: "address")
+                    serverMutated = true
+                    convertedCount += 1
+                }
+            }
+
+            let finalType = ((server["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let detour = (server["detour"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !detour.isEmpty,
+               emptyDirectTags.contains(detour)
+            {
+                server.removeValue(forKey: "detour")
+                serverMutated = true
+            }
+            if finalType == "fakeip" {
+                for key in ["detour", "strategy", "client_subnet"] where server[key] != nil {
+                    server.removeValue(forKey: key)
+                    serverMutated = true
+                }
+            }
+
+            if serverMutated { mutated = true }
+            migratedServers.append(server)
+        }
+
+        if !rcodeTags.isEmpty {
+            if var rules = dns["rules"] as? [[String: Any]] {
+                for idx in rules.indices {
+                    let target = ((rules[idx]["server"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let rcode = rcodeTags[target], rules[idx]["action"] == nil {
+                        rules[idx].removeValue(forKey: "server")
+                        rules[idx]["action"] = "predefined"
+                        rules[idx]["rcode"] = rcode
+                        mutated = true
+                    }
+                }
+                dns["rules"] = rules
+            }
+            if let finalServer = (dns["final"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               rcodeTags[finalServer] != nil
+            {
+                dns.removeValue(forKey: "final")
+                mutated = true
+            }
+        }
+
+        if legacyFakeIP != nil, migratedServers.contains(where: { (($0["type"] as? String) ?? "").lowercased() == "fakeip" }) {
+            dns.removeValue(forKey: "fakeip")
+            mutated = true
+        }
+
+        if mutated {
+            dns["servers"] = migratedServers
+            root["dns"] = dns
+            if convertedCount > 0 {
+                warnings.append("Migrated \(convertedCount) legacy DNS server(s) to sing-box v1.14 format.")
+            }
+        }
+        return mutated
+    }
+
+    private static func parseLegacyDNSAddress(_ raw: String) -> (type: String, host: String, port: Int?, path: String?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme = trimmed.contains("://") ? trimmed : "udp://\(trimmed)"
+        guard let components = URLComponents(string: withScheme),
+              let scheme = components.scheme?.lowercased(),
+              ["udp", "tcp", "tls", "quic", "https", "h3"].contains(scheme),
+              var host = components.host
+        else {
+            return nil
+        }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return nil }
+        let port = components.port.flatMap { $0 > 0 ? $0 : nil }
+        let path = components.path.isEmpty || components.path == "/" ? nil : components.path
+        return (scheme, host, port, path)
     }
 
     private static func serializeJSON(_ object: [String: Any]) -> String? {

@@ -114,7 +114,7 @@ private val DEFAULT_MINIMAL_CONFIG = """
   "dns": {
     "servers": [
       { "tag": "remote", "type": "https", "server": "dns.google", "path": "/dns-query", "domain_resolver": "local" },
-      { "tag": "local", "type": "udp", "server": "223.5.5.5", "detour": "direct" }
+      { "tag": "local", "type": "udp", "server": "223.5.5.5" }
     ]
   },
   "inbounds": [
