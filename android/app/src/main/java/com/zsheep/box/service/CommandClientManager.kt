@@ -478,12 +478,27 @@ class BoxCommandClient(
         if (connectionStateFilter == ConnectionStateFilter.CLOSED) {
             return emptyList()
         }
-        val base = list.filter { !it.outboundType.equals("dns", ignoreCase = true) }
-        return when (connectionSort) {
-            ConnectionSort.BY_DATE -> base.sortedByDescending { it.createdAtMs }
-            ConnectionSort.BY_TRAFFIC -> base.sortedByDescending { it.uploadSpeed + it.downloadSpeed }
-            ConnectionSort.BY_TRAFFIC_TOTAL -> base.sortedByDescending { it.uploadTotal + it.downloadTotal }
+        val seenIds = HashSet<String>(list.size)
+        val base = ArrayList<ConnectionItemModel>(list.size)
+        for (item in list) {
+            if (item.outboundType.equals("dns", ignoreCase = true)) continue
+            val stableId = item.id.ifBlank {
+                "clash:${item.network}:${item.source}:${item.destination}:${item.createdAtMs}"
+            }
+            if (!seenIds.add(stableId)) continue
+            base.add(if (stableId == item.id) item else item.copy(id = stableId))
         }
+        val comparator = when (connectionSort) {
+            ConnectionSort.BY_DATE -> compareByDescending<ConnectionItemModel> { it.createdAtMs }
+                .thenBy { it.id }
+            ConnectionSort.BY_TRAFFIC -> compareByDescending<ConnectionItemModel> { it.uploadSpeed + it.downloadSpeed }
+                .thenByDescending { it.createdAtMs }
+                .thenBy { it.id }
+            ConnectionSort.BY_TRAFFIC_TOTAL -> compareByDescending<ConnectionItemModel> { it.uploadTotal + it.downloadTotal }
+                .thenByDescending { it.createdAtMs }
+                .thenBy { it.id }
+        }
+        return base.sortedWith(comparator)
     }
 
     private fun pollSingleCoreLogs() {
@@ -525,9 +540,15 @@ class BoxCommandClient(
         }
         val iterator = message.iterator() ?: return emptyList()
         val list = ArrayList<ConnectionItemModel>()
+        val seenIds = HashSet<String>()
         while (iterator.hasNext()) {
             val conn = iterator.next() ?: continue
             if (conn.outboundType.equals("dns", ignoreCase = true)) continue
+            val rawId = conn.id?.trim().orEmpty()
+            val stableId = rawId.ifEmpty {
+                "conn:${conn.network.orEmpty()}:${conn.source.orEmpty()}:${conn.destination.orEmpty()}:${conn.createdAt}"
+            }
+            if (!seenIds.add(stableId)) continue
             val chainList = ArrayList<String>()
             val chainIter = conn.chain()
             while (chainIter != null && chainIter.hasNext()) {
@@ -535,7 +556,7 @@ class BoxCommandClient(
             }
             list.add(
                 ConnectionItemModel(
-                    id = conn.id ?: "",
+                    id = stableId,
                     inbound = conn.inbound ?: "",
                     inboundType = conn.inboundType ?: "",
                     ipVersion = conn.ipVersion,
@@ -560,7 +581,17 @@ class BoxCommandClient(
                 ),
             )
         }
-        return list
+        val comparator = when (connectionSort) {
+            ConnectionSort.BY_DATE -> compareByDescending<ConnectionItemModel> { it.createdAtMs }
+                .thenBy { it.id }
+            ConnectionSort.BY_TRAFFIC -> compareByDescending<ConnectionItemModel> { it.uploadSpeed + it.downloadSpeed }
+                .thenByDescending { it.createdAtMs }
+                .thenBy { it.id }
+            ConnectionSort.BY_TRAFFIC_TOTAL -> compareByDescending<ConnectionItemModel> { it.uploadTotal + it.downloadTotal }
+                .thenByDescending { it.createdAtMs }
+                .thenBy { it.id }
+        }
+        return list.sortedWith(comparator)
     }
 
     private fun processConnections(message: Connections) {

@@ -57,7 +57,7 @@ class BoxApplication : Application() {
 
     companion object {
         const val VPN_CHANNEL_ID = "sing_box_vpn"
-        const val DEFAULT_OOM_MEMORY_LIMIT_BYTES = 96L * 1024L * 1024L
+        const val DEFAULT_OOM_MEMORY_LIMIT_BYTES = 384L * 1024L * 1024L
 
         @Volatile
         private var libboxInitialized = false

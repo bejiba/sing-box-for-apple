@@ -295,7 +295,10 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                 GroupedCard {
                     SettingSwitchRow(
                         title = l10n("Ignore Memory Limit", "忽略内核内存限制"),
-                        subtitle = l10n("When off (default), caps Go heap around 96 MiB to reduce RAM usage; enable for unlimited throughput.", "关闭（默认）时将内核内存软限制在约 96 MiB 以降低占用；开启则不限制内存以追求更高吞吐。"),
+                        subtitle = l10n(
+                            "Enabled by default because Android runs UI and core in one process (~200–300 MiB RSS). Disable to enforce a 384 MiB soft limit.",
+                            "由于 Android 界面与内核同进程运行（RSS 约 200–300 MiB），默认开启以避免误触发断网重置；关闭后将启用约 384 MiB 软限制。",
+                        ),
                         checked = ignoreMemoryLimit,
                         onCheckedChange = {
                             ignoreMemoryLimit = it
