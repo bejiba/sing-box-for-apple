@@ -75,54 +75,56 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                 }
             }
 
-            let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
-            var ipv4Routes: [NEIPv4Route] = []
-            var ipv4ExcludeRoutes: [NEIPv4Route] = []
+            if !ipv4Address.isEmpty {
+                let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
+                var ipv4Routes: [NEIPv4Route] = []
+                var ipv4ExcludeRoutes: [NEIPv4Route] = []
 
-            if let inet4RouteAddressIterator = options.getInet4RouteAddress(), inet4RouteAddressIterator.hasNext() {
-                while inet4RouteAddressIterator.hasNext() {
-                    if let ipv4RoutePrefix = inet4RouteAddressIterator.next() {
-                        ipv4Routes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address(), subnetMask: ipv4RoutePrefix.mask()))
+                if let inet4RouteAddressIterator = options.getInet4RouteAddress(), inet4RouteAddressIterator.hasNext() {
+                    while inet4RouteAddressIterator.hasNext() {
+                        if let ipv4RoutePrefix = inet4RouteAddressIterator.next() {
+                            ipv4Routes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address(), subnetMask: ipv4RoutePrefix.mask()))
+                        }
+                    }
+                } else if autoRouteUseSubRangesByDefault {
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "1.0.0.0", subnetMask: "255.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "2.0.0.0", subnetMask: "254.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "4.0.0.0", subnetMask: "252.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "8.0.0.0", subnetMask: "248.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "16.0.0.0", subnetMask: "240.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "32.0.0.0", subnetMask: "224.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "64.0.0.0", subnetMask: "192.0.0.0"))
+                    ipv4Routes.append(NEIPv4Route(destinationAddress: "128.0.0.0", subnetMask: "128.0.0.0"))
+                } else {
+                    ipv4Routes.append(NEIPv4Route.default())
+                }
+
+                if let inet4RouteExcludeAddressIterator = options.getInet4RouteExcludeAddress() {
+                    while inet4RouteExcludeAddressIterator.hasNext() {
+                        if let ipv4RoutePrefix = inet4RouteExcludeAddressIterator.next() {
+                            ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address(), subnetMask: ipv4RoutePrefix.mask()))
+                        }
                     }
                 }
-            } else if autoRouteUseSubRangesByDefault {
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "1.0.0.0", subnetMask: "255.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "2.0.0.0", subnetMask: "254.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "4.0.0.0", subnetMask: "252.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "8.0.0.0", subnetMask: "248.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "16.0.0.0", subnetMask: "240.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "32.0.0.0", subnetMask: "224.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "64.0.0.0", subnetMask: "192.0.0.0"))
-                ipv4Routes.append(NEIPv4Route(destinationAddress: "128.0.0.0", subnetMask: "128.0.0.0"))
-            } else {
-                ipv4Routes.append(NEIPv4Route.default())
-            }
-
-            if let inet4RouteExcludeAddressIterator = options.getInet4RouteExcludeAddress() {
-                while inet4RouteExcludeAddressIterator.hasNext() {
-                    if let ipv4RoutePrefix = inet4RouteExcludeAddressIterator.next() {
-                        ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address(), subnetMask: ipv4RoutePrefix.mask()))
+                if await SharedPreferences.excludeDefaultRoute.get(), !ipv4Routes.isEmpty {
+                    if !ipv4ExcludeRoutes.contains(where: { it in
+                        it.destinationAddress == "0.0.0.0" && it.destinationSubnetMask == "255.255.255.254"
+                    }) {
+                        ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
                     }
                 }
-            }
-            if await SharedPreferences.excludeDefaultRoute.get(), !ipv4Routes.isEmpty {
-                if !ipv4ExcludeRoutes.contains(where: { it in
-                    it.destinationAddress == "0.0.0.0" && it.destinationSubnetMask == "255.255.255.254"
-                }) {
-                    ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "0.0.0.0", subnetMask: "255.255.255.254"))
+                if excludeAPNs, !ipv4Routes.isEmpty {
+                    if !ipv4ExcludeRoutes.contains(where: { it in
+                        it.destinationAddress == "17.0.0.0" && it.destinationSubnetMask == "255.0.0.0"
+                    }) {
+                        ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "17.0.0.0", subnetMask: "255.0.0.0"))
+                    }
                 }
-            }
-            if excludeAPNs, !ipv4Routes.isEmpty {
-                if !ipv4ExcludeRoutes.contains(where: { it in
-                    it.destinationAddress == "17.0.0.0" && it.destinationSubnetMask == "255.0.0.0"
-                }) {
-                    ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: "17.0.0.0", subnetMask: "255.0.0.0"))
-                }
-            }
 
-            ipv4Settings.includedRoutes = ipv4Routes
-            ipv4Settings.excludedRoutes = ipv4ExcludeRoutes
-            settings.ipv4Settings = ipv4Settings
+                ipv4Settings.includedRoutes = ipv4Routes
+                ipv4Settings.excludedRoutes = ipv4ExcludeRoutes
+                settings.ipv4Settings = ipv4Settings
+            }
 
             var ipv6Address: [String] = []
             var ipv6Prefixes: [NSNumber] = []
@@ -134,40 +136,42 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                     }
                 }
             }
-            let ipv6Settings = NEIPv6Settings(addresses: ipv6Address, networkPrefixLengths: ipv6Prefixes)
-            var ipv6Routes: [NEIPv6Route] = []
-            var ipv6ExcludeRoutes: [NEIPv6Route] = []
+            if !ipv6Address.isEmpty {
+                let ipv6Settings = NEIPv6Settings(addresses: ipv6Address, networkPrefixLengths: ipv6Prefixes)
+                var ipv6Routes: [NEIPv6Route] = []
+                var ipv6ExcludeRoutes: [NEIPv6Route] = []
 
-            if let inet6RouteAddressIterator = options.getInet6RouteAddress(), inet6RouteAddressIterator.hasNext() {
-                while inet6RouteAddressIterator.hasNext() {
-                    if let ipv6RoutePrefix = inet6RouteAddressIterator.next() {
-                        ipv6Routes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address(), networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix())))
+                if let inet6RouteAddressIterator = options.getInet6RouteAddress(), inet6RouteAddressIterator.hasNext() {
+                    while inet6RouteAddressIterator.hasNext() {
+                        if let ipv6RoutePrefix = inet6RouteAddressIterator.next() {
+                            ipv6Routes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address(), networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix())))
+                        }
+                    }
+                } else if autoRouteUseSubRangesByDefault {
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "100::", networkPrefixLength: 8))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "200::", networkPrefixLength: 7))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "400::", networkPrefixLength: 6))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "800::", networkPrefixLength: 5))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "1000::", networkPrefixLength: 4))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "2000::", networkPrefixLength: 3))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "4000::", networkPrefixLength: 2))
+                    ipv6Routes.append(NEIPv6Route(destinationAddress: "8000::", networkPrefixLength: 1))
+                } else {
+                    ipv6Routes.append(NEIPv6Route.default())
+                }
+
+                if let inet6RouteExcludeAddressIterator = options.getInet6RouteExcludeAddress() {
+                    while inet6RouteExcludeAddressIterator.hasNext() {
+                        if let ipv6RoutePrefix = inet6RouteExcludeAddressIterator.next() {
+                            ipv6ExcludeRoutes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address(), networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix())))
+                        }
                     }
                 }
-            } else if autoRouteUseSubRangesByDefault {
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "100::", networkPrefixLength: 8))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "200::", networkPrefixLength: 7))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "400::", networkPrefixLength: 6))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "800::", networkPrefixLength: 5))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "1000::", networkPrefixLength: 4))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "2000::", networkPrefixLength: 3))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "4000::", networkPrefixLength: 2))
-                ipv6Routes.append(NEIPv6Route(destinationAddress: "8000::", networkPrefixLength: 1))
-            } else {
-                ipv6Routes.append(NEIPv6Route.default())
-            }
 
-            if let inet6RouteExcludeAddressIterator = options.getInet6RouteExcludeAddress() {
-                while inet6RouteExcludeAddressIterator.hasNext() {
-                    if let ipv6RoutePrefix = inet6RouteExcludeAddressIterator.next() {
-                        ipv6ExcludeRoutes.append(NEIPv6Route(destinationAddress: ipv6RoutePrefix.address(), networkPrefixLength: NSNumber(value: ipv6RoutePrefix.prefix())))
-                    }
-                }
+                ipv6Settings.includedRoutes = ipv6Routes
+                ipv6Settings.excludedRoutes = ipv6ExcludeRoutes
+                settings.ipv6Settings = ipv6Settings
             }
-
-            ipv6Settings.includedRoutes = ipv6Routes
-            ipv6Settings.excludedRoutes = ipv6ExcludeRoutes
-            settings.ipv6Settings = ipv6Settings
         }
 
         if options.isHTTPProxyEnabled() {
@@ -245,7 +249,11 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
 
     public func closeNeighborMonitor(_: (any LibboxNeighborUpdateListenerProtocol)?) throws {}
 
-    public func registerMyInterface(_: String?) {}
+    public func registerMyInterface(_ name: String?) {
+        nwMonitorLock.lock()
+        myInterfaceName = name
+        nwMonitorLock.unlock()
+    }
 
     public func usePlatformShell() -> Bool {
         false
@@ -287,15 +295,24 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
 
     private var nwMonitor: NWPathMonitor? = nil
     private var latestPath: Network.NWPath? = nil
+    private var myInterfaceName: String? = nil
     private let nwMonitorLock = NSLock()
     private let nwMonitorQueue = DispatchQueue(label: "com.zsheep.box.default-interface-monitor", qos: .utility)
     private var initialPathSemaphore: DispatchSemaphore? = nil
+
+    private static func makePhysicalPathMonitor() -> NWPathMonitor {
+        #if os(iOS) || os(tvOS)
+            return NWPathMonitor(prohibitedInterfaceTypes: [.other])
+        #else
+            return NWPathMonitor()
+        #endif
+    }
 
     public func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else {
             return
         }
-        let monitor = NWPathMonitor()
+        let monitor = Self.makePhysicalPathMonitor()
         let semaphore = DispatchSemaphore(value: 0)
         let signalLock = NSLock()
         var didSignal = false
@@ -313,6 +330,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             }
             self.nwMonitorLock.lock()
             let isCurrent = (self.nwMonitor === monitor)
+            let myInterface = self.myInterfaceName
             if isCurrent {
                 self.latestPath = path
             }
@@ -321,7 +339,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                 return
             }
 
-            self.onUpdateDefaultInterface(listener, path)
+            self.onUpdateDefaultInterface(listener, path, myInterface: myInterface)
             signalLock.lock()
             let shouldSignal = !didSignal
             didSignal = true
@@ -340,20 +358,27 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         nwMonitorLock.unlock()
     }
 
-    private static func isPhysicalInterface(_ interface: Network.NWInterface) -> Bool {
+    private static func isPhysicalInterface(_ interface: Network.NWInterface, myInterface: String? = nil) -> Bool {
         if interface.type == .loopback {
             return false
         }
+        #if os(iOS) || os(tvOS)
+            if interface.type == .other {
+                return false
+            }
+        #endif
         let name = interface.name
-        if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") || name.hasPrefix("lo") {
+        if let myInterface, !myInterface.isEmpty, name == myInterface {
+            return false
+        }
+        if name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") || name.hasPrefix("lo") || name.hasPrefix("awdl") || name.hasPrefix("llw") {
             return false
         }
         return true
     }
 
-    private static func selectDefaultInterface(from path: Network.NWPath) -> Network.NWInterface? {
-        let physical = path.availableInterfaces.filter(isPhysicalInterface)
-        let candidates = physical.isEmpty ? path.availableInterfaces : physical
+    private static func selectDefaultInterface(from path: Network.NWPath, myInterface: String?) -> Network.NWInterface? {
+        let candidates = path.availableInterfaces.filter { isPhysicalInterface($0, myInterface: myInterface) }
         guard !candidates.isEmpty else {
             return nil
         }
@@ -384,9 +409,9 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         return candidates.first
     }
 
-    private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath) {
+    private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath, myInterface: String?) {
         guard path.status != .unsatisfied,
-              let defaultInterface = Self.selectDefaultInterface(from: path)
+              let defaultInterface = Self.selectDefaultInterface(from: path, myInterface: myInterface)
         else {
             listener.updateDefaultInterface("", interfaceIndex: -1, isExpensive: false, isConstrained: false)
             return
@@ -411,6 +436,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         nwMonitorLock.lock()
         let monitor = nwMonitor
         let cachedPath = latestPath
+        let myInterface = myInterfaceName
         nwMonitorLock.unlock()
         guard let nwMonitor = monitor else {
             throw NSError(domain: "NWMonitor not started", code: 0)
@@ -419,8 +445,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         if path.status == .unsatisfied {
             return networkInterfaceArray([])
         }
-        let physical = path.availableInterfaces.filter(Self.isPhysicalInterface)
-        let sourceInterfaces = physical.isEmpty ? path.availableInterfaces : physical
+        let sourceInterfaces = path.availableInterfaces.filter { Self.isPhysicalInterface($0, myInterface: myInterface) }
         var interfaces: [LibboxNetworkInterface] = []
         for it in sourceInterfaces {
             let interface = LibboxNetworkInterface()
@@ -601,6 +626,9 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
 
     func reset() {
         setNetworkSettings(nil)
+        nwMonitorLock.lock()
+        myInterfaceName = nil
+        nwMonitorLock.unlock()
     }
 
     public func send(_ notification: LibboxNotification?) throws {

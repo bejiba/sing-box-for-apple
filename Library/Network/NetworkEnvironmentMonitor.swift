@@ -272,7 +272,11 @@ public final class NetworkEnvironmentMonitor {
             guard !self.isStarted else { return }
             self.isStarted = true
 
-            let pathMonitor = NWPathMonitor()
+            #if os(iOS) || os(tvOS)
+                let pathMonitor = NWPathMonitor(prohibitedInterfaceTypes: [.other])
+            #else
+                let pathMonitor = NWPathMonitor()
+            #endif
             pathMonitor.pathUpdateHandler = { [weak self] path in
                 guard let self else { return }
                 self.lastPath = path
@@ -303,7 +307,11 @@ public final class NetworkEnvironmentMonitor {
                     continuation.resume(returning: cached)
                     return
                 }
-                let probe = NWPathMonitor()
+                #if os(iOS) || os(tvOS)
+                    let probe = NWPathMonitor(prohibitedInterfaceTypes: [.other])
+                #else
+                    let probe = NWPathMonitor()
+                #endif
                 let probeQueue = DispatchQueue(label: "com.zsheep.box.subnet.probe", qos: .utility)
                 let resumeLock = NSLock()
                 var resumed = false
