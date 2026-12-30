@@ -861,8 +861,6 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             }
 
             applyPerAppProxyRules(builder, options)
-        } else {
-            runCatching { builder.addDisallowedApplication(packageName) }
         }
 
         if (options.isHTTPProxyEnabled && prefs.isSystemProxyEnabled()) {
@@ -891,41 +889,53 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun applyPerAppProxyRules(builder: Builder, options: TunOptions) {
+        // Keep this app's UID inside the VPN UID range. Outbound sockets from sing-box
+        // are protected via autoDetectInterfaceControl() -> protect(fd), and local DNS
+        // binds explicitly to the physical network. Excluding packageName breaks
+        // sing-tun's "system" stack on Android because replies from its unprotected
+        // 172.19.0.1 TCP listener get steered off tun0 by netd UID policy routing.
         val includeIter = options.includePackage
-        var hasProfileInclude = false
+        val profileIncludes = LinkedHashSet<String>()
         while (includeIter != null && includeIter.hasNext()) {
             val pkg = includeIter.next() ?: continue
             if (pkg != packageName) {
-                runCatching { builder.addAllowedApplication(pkg) }
-                hasProfileInclude = true
+                profileIncludes.add(pkg)
             }
         }
+        if (profileIncludes.isNotEmpty()) {
+            runCatching { builder.addAllowedApplication(packageName) }
+            profileIncludes.forEach { pkg ->
+                runCatching { builder.addAllowedApplication(pkg) }
+            }
+            return
+        }
+
         val excludeIter = options.excludePackage
+        var hasProfileExclude = false
         while (excludeIter != null && excludeIter.hasNext()) {
             val pkg = excludeIter.next() ?: continue
             if (pkg != packageName) {
                 runCatching { builder.addDisallowedApplication(pkg) }
+                hasProfileExclude = true
             }
         }
-        if (hasProfileInclude) return
 
         when (prefs.getPerAppProxyMode()) {
             PerAppProxyMode.ALLOW_LIST -> {
+                if (hasProfileExclude) return
                 val allowed = prefs.getPerAppPackages().filter { it != packageName }
                 if (allowed.isNotEmpty()) {
+                    runCatching { builder.addAllowedApplication(packageName) }
                     allowed.forEach { pkg -> runCatching { builder.addAllowedApplication(pkg) } }
-                } else {
-                    runCatching { builder.addDisallowedApplication(packageName) }
                 }
             }
             PerAppProxyMode.DISALLOW_LIST -> {
-                runCatching { builder.addDisallowedApplication(packageName) }
                 prefs.getPerAppPackages().forEach { pkg ->
                     if (pkg != packageName) runCatching { builder.addDisallowedApplication(pkg) }
                 }
             }
             PerAppProxyMode.DISABLED -> {
-                runCatching { builder.addDisallowedApplication(packageName) }
+                // No UID exclusion: include all apps (including this app's own UID).
             }
         }
     }
