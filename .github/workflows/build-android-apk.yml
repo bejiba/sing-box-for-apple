@@ -57,7 +57,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK 35 & NDK 27
+      - name: Set up Android SDK 35 & NDK 29
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -68,10 +68,15 @@ jobs:
           fi
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+          NDK_DIR="${SDK_ROOT}/ndk/29.0.14206865"
+          "${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld" --version
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_LATEST_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
@@ -82,14 +87,14 @@ jobs:
           path: |
             android/app/libs/libbox.aar
             android/app/libs/libbox-sources.jar
-          key: libbox-android-${{ env.SING_BOX_REF }}-go1.26.0-${{ hashFiles('patches/**') }}
+          key: libbox-android-${{ env.SING_BOX_REF }}-go1.26.0-ndk29-${{ hashFiles('patches/**') }}
 
       - name: Cache libsingbox_root.so (arm64-v8a helper)
         id: cache-root-bin
         uses: actions/cache@v4
         with:
           path: android/app/src/main/jniLibs/arm64-v8a/libsingbox_root.so
-          key: singbox-root-android-${{ env.SING_BOX_REF }}-go1.26.0-v2-${{ hashFiles('patches/**') }}
+          key: singbox-root-android-${{ env.SING_BOX_REF }}-go1.26.0-ndk29-v2-${{ hashFiles('patches/**') }}
 
       - name: Set up Go 1.26 (compatible with sing-box v1.14.12)
         if: (steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == '') || steps.cache-root-bin.outputs.cache-hit != 'true'
