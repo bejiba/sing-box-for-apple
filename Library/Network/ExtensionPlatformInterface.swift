@@ -300,19 +300,11 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     private let nwMonitorQueue = DispatchQueue(label: "com.zsheep.box.default-interface-monitor", qos: .utility)
     private var initialPathSemaphore: DispatchSemaphore? = nil
 
-    private static func makePhysicalPathMonitor() -> NWPathMonitor {
-        #if os(iOS) || os(tvOS)
-            return NWPathMonitor(prohibitedInterfaceTypes: [.other])
-        #else
-            return NWPathMonitor()
-        #endif
-    }
-
     public func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else {
             return
         }
-        let monitor = Self.makePhysicalPathMonitor()
+        let monitor = NWPathMonitor()
         let semaphore = DispatchSemaphore(value: 0)
         let signalLock = NSLock()
         var didSignal = false
@@ -340,16 +332,20 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             }
 
             self.onUpdateDefaultInterface(listener, path, myInterface: myInterface)
-            signalLock.lock()
-            let shouldSignal = !didSignal
-            didSignal = true
-            signalLock.unlock()
-            if shouldSignal {
-                semaphore.signal()
+            let hasPhysicalInterface = path.status != .unsatisfied &&
+                Self.selectDefaultInterface(from: path, myInterface: myInterface) != nil
+            if hasPhysicalInterface {
+                signalLock.lock()
+                let shouldSignal = !didSignal
+                didSignal = true
+                signalLock.unlock()
+                if shouldSignal {
+                    semaphore.signal()
+                }
             }
         }
         monitor.start(queue: nwMonitorQueue)
-        _ = semaphore.wait(timeout: .now() + .seconds(5))
+        _ = semaphore.wait(timeout: .now() + .seconds(2))
 
         nwMonitorLock.lock()
         if initialPathSemaphore === semaphore {
