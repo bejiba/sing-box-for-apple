@@ -64,21 +64,57 @@ public struct ServiceLogView: View {
         #endif
     }
 
-    private nonisolated func loadContent() async {
-        var content = ""
-        do {
-            content = try String(contentsOf: FilePath.cacheDirectory.appendingPathComponent("stderr.log"))
-        } catch {}
-        if content.isEmpty {
-            do {
-                content = try String(contentsOf: FilePath.cacheDirectory.appendingPathComponent("stderr.log.old"))
-            } catch {}
-        }
-        #if DEBUG
-            if content.isEmpty {
-                content = "Empty content"
-            }
+    private nonisolated static var crashReportFileNames: [String] {
+        #if os(tvOS)
+            return ["CrashReport-SFT-Extension.log", "CrashReport-SFT.log"]
+        #elseif os(macOS)
+            return ["CrashReport-SFM-Extension.log", "CrashReport-SFM.log"]
+        #else
+            return ["CrashReport-SFI-Extension.log", "CrashReport-SFI.log"]
         #endif
+    }
+
+    private nonisolated func loadContent() async {
+        var sections: [String] = []
+        if let serviceError = FilePath.readServiceError(clearAfterRead: false) {
+            sections.append("=== Service Error ===\n" + serviceError)
+        }
+        for fileName in Self.crashReportFileNames {
+            let fileURL = FilePath.workingDirectory.appendingPathComponent(fileName)
+            if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    sections.append("=== \(fileName) ===\n" + trimmed)
+                }
+            }
+        }
+        let crashReportsDir = FilePath.workingDirectory.appendingPathComponent("crash_reports", isDirectory: true)
+        if let entries = try? FileManager.default.contentsOfDirectory(
+            at: crashReportsDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            let sortedEntries = entries.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(5)
+            for entry in sortedEntries {
+                let goLogURL = entry.appendingPathComponent("go.log")
+                if let text = try? String(contentsOf: goLogURL, encoding: .utf8) {
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        sections.append("=== crash_reports/\(entry.lastPathComponent)/go.log ===\n" + trimmed)
+                    }
+                }
+            }
+        }
+        for legacyName in ["stderr.log", "stderr.log.old"] {
+            let legacyURL = FilePath.cacheDirectory.appendingPathComponent(legacyName)
+            if let text = try? String(contentsOf: legacyURL, encoding: .utf8) {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    sections.append("=== \(legacyName) ===\n" + trimmed)
+                }
+            }
+        }
+        var content = sections.joined(separator: "\n\n")
         if !content.isEmpty {
             var systemInfo = utsname()
             uname(&systemInfo)
@@ -102,6 +138,11 @@ public struct ServiceLogView: View {
     }
 
     private nonisolated func deleteContent() async {
+        FilePath.clearServiceError()
+        for fileName in Self.crashReportFileNames {
+            try? FileManager.default.removeItem(at: FilePath.workingDirectory.appendingPathComponent(fileName))
+        }
+        try? FileManager.default.removeItem(at: FilePath.workingDirectory.appendingPathComponent("crash_reports", isDirectory: true))
         try? FileManager.default.removeItem(at: FilePath.cacheDirectory.appendingPathComponent("stderr.log"))
         try? FileManager.default.removeItem(at: FilePath.cacheDirectory.appendingPathComponent("stderr.log.old"))
         await MainActor.run {

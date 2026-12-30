@@ -592,10 +592,10 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     }
 
     public func writeDebugMessage(_ message: String?) {
-        guard let message else {
+        guard let message, !message.isEmpty else {
             return
         }
-        tunnel.writeMessage(message, level: 5)
+        NSLog("%@", message)
     }
 
     public func connectSSHAgent(_: UnsafeMutablePointer<Int32>?) throws {

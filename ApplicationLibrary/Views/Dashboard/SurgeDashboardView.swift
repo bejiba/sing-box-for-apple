@@ -116,11 +116,13 @@
                     statusClient.connect()
                     clashModeClient.connect()
                     connectionsClient.connect()
+                    environments.connectLog()
                 } else if !newStatus.isConnected {
                     statusClient.disconnect(clearState: true)
                     clashModeClient.disconnect(clearState: true)
                     connectionsClient.disconnect(clearState: true)
                     connectionsClient.clearObservedDNSCache()
+                    environments.logClient.disconnect(clearState: false)
                 }
             }
             .onChangeCompat(of: selectedProfileID) { _ in
@@ -519,6 +521,7 @@
                 statusClient.connect()
                 clashModeClient.connect()
                 connectionsClient.connect()
+                environments.connectLog()
             }
         }
 

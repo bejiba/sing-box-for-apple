@@ -1,4 +1,5 @@
 import Library
+import NetworkExtension
 import SwiftUI
 
 public struct LogView: View {
@@ -17,6 +18,23 @@ public struct LogView: View {
         private let logFont = Font.system(.caption2, design: .monospaced)
 
         var body: some View {
+            logContent
+                .onAppear {
+                    if !ApplicationLibrary.inPreview {
+                        environments.connectLog()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NEVPNStatusDidChange)) { _ in
+                    if !ApplicationLibrary.inPreview {
+                        DispatchQueue.main.async {
+                            environments.connectLog()
+                        }
+                    }
+                }
+        }
+
+        @ViewBuilder
+        private var logContent: some View {
             if ApplicationLibrary.inPreview {
                 let logList = [
                     "(packet-tunnel) log server started",

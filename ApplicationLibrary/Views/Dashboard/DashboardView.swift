@@ -96,17 +96,31 @@ public struct DashboardView: View {
             .alertBinding($alert)
             .onAppear {
                 previousStatus = profile.status
+                if profile.status.isConnectedStrict {
+                    environments.connectLog()
+                }
+                if profile.status == .disconnected {
+                    Task {
+                        await checkServiceError()
+                    }
+                }
             }
             .onChangeCompat(of: profile.status) { newValue in
                 let oldStatus = previousStatus
                 previousStatus = newValue
+                if newValue.isConnectedStrict {
+                    environments.connectLog()
+                } else if !newValue.isConnected {
+                    environments.logClient.disconnect(clearState: false)
+                }
                 if newValue == .disconnecting || newValue == .connected {
                     Task {
                         await checkServiceError()
                     }
-                } else if newValue == .disconnected && (oldStatus == .connected || oldStatus == .reasserting) {
+                } else if newValue == .disconnected {
+                    let wasConnected = oldStatus == .connected || oldStatus == .reasserting
                     Task {
-                        await handleDisconnectNotice()
+                        await handleDisconnectNotice(wasConnected: wasConnected)
                     }
                 }
             }
@@ -121,11 +135,14 @@ public struct DashboardView: View {
             }
         }
 
-        private nonisolated func handleDisconnectNotice() async {
+        private nonisolated func handleDisconnectNotice(wasConnected: Bool) async {
             if let messageValue = FilePath.readServiceError(clearAfterRead: true) {
                 await MainActor.run {
                     alert = Alert(title: Text("Service Error"), message: Text(messageValue))
                 }
+                return
+            }
+            guard wasConnected else {
                 return
             }
             let showNotice = await SharedPreferences.showDisconnectMessage.get()

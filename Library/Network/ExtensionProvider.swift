@@ -75,13 +75,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         if let commandServer {
             commandServer.writeMessage(level, message: message)
         } else {
-            NSLog(message)
+            NSLog("%@", message)
         }
     }
 
     public func writeFatalError(_ message: String) {
         #if DEBUG
-            NSLog(message)
+            NSLog("%@", message)
         #endif
         writeMessage(message, level: 2)
         commandServer?.setError(message)
