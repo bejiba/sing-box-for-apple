@@ -37,7 +37,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #endif
         setupOptions.oomKillerEnabled = !ignoreMemoryLimit
         setupOptions.oomKillerDisabled = ignoreMemoryLimit
-        #if os(iOS) || os(tvOS)
+        #if os(iOS)
+            // Leave 0 on iOS so LibboxSetup applies DefaultAppleNetworkExtensionMemoryLimit + SetGCPercent(50).
+            setupOptions.oomMemoryLimit = 0
+        #elseif os(tvOS)
             setupOptions.oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(50 * 1024 * 1024)
         #endif
         var error: NSError?
