@@ -17,6 +17,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.ProxyInfo
 import android.net.VpnService
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -76,8 +77,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.Collections
 import java.util.concurrent.Executors
@@ -112,6 +115,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var upstreamDebounceJob: Job? = null
     @Volatile
     private var bestUnderlyingNetwork: Network? = null
+    @Volatile
+    private var pendingUnderlyingNetwork: Network? = null
+    @Volatile
+    private var latestWifiInfo: WifiInfo? = null
     @Volatile
     private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
 
@@ -356,6 +363,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong()
                     oomKillerEnabled = !ignoreMemoryLimit
                     oomKillerDisabled = ignoreMemoryLimit
+                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else BoxApplication.DEFAULT_OOM_MEMORY_LIMIT_BYTES
                 },
             )
         }
@@ -542,17 +550,25 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
         val builder = Builder()
             .setSession(getString(R.string.app_name))
-            .setMtu(options.mtu)
             .setMetered(false)
+        if (options.mtu > 0) {
+            builder.setMtu(options.mtu)
+        }
+
+        val tunV4Prefixes = ArrayList<Pair<String, Int>>()
+        val tunV6Prefixes = ArrayList<Pair<String, Int>>()
+        val dnsServerIps = ArrayList<String>()
 
         val v4Addrs = options.inet4Address
         while (v4Addrs != null && v4Addrs.hasNext()) {
             val prefix = v4Addrs.next() ?: continue
+            tunV4Prefixes.add(prefix.address() to prefix.prefix())
             builder.addAddress(prefix.address(), prefix.prefix())
         }
         val v6Addrs = options.inet6Address
         while (v6Addrs != null && v6Addrs.hasNext()) {
             val prefix = v6Addrs.next() ?: continue
+            tunV6Prefixes.add(prefix.address() to prefix.prefix())
             builder.addAddress(prefix.address(), prefix.prefix())
         }
 
@@ -562,6 +578,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 while (dnsIter != null && dnsIter.hasNext()) {
                     val server = dnsIter.next()?.trim().orEmpty()
                     if (server.isNotEmpty()) {
+                        dnsServerIps.add(server)
                         builder.addDnsServer(server)
                     }
                 }
@@ -574,17 +591,24 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 hsConfig.mode == HotspotShareMode.SYSTEM_COMPAT &&
                 hsConfig.systemCompatZeroRoute &&
                 !excludeDefault
+            val explicitV4Routes = ArrayList<Pair<String, Int>>()
             val v4Routes = options.inet4RouteAddress
+            while (v4Routes != null && v4Routes.hasNext()) {
+                val prefix = v4Routes.next() ?: continue
+                explicitV4Routes.add(prefix.address() to prefix.prefix())
+            }
+            val explicitV6Routes = ArrayList<Pair<String, Int>>()
             val v6Routes = options.inet6RouteAddress
-            val hasExplicitV4 = v4Routes != null && v4Routes.hasNext()
-            val hasExplicitV6 = v6Routes != null && v6Routes.hasNext()
+            while (v6Routes != null && v6Routes.hasNext()) {
+                val prefix = v6Routes.next() ?: continue
+                explicitV6Routes.add(prefix.address() to prefix.prefix())
+            }
 
-            if (hasExplicitV4 || hasExplicitV6) {
+            if (explicitV4Routes.isNotEmpty() || explicitV6Routes.isNotEmpty()) {
                 var addedSubV4 = false
                 var addedSubV6 = false
-                while (v4Routes != null && v4Routes.hasNext()) {
-                    val prefix = v4Routes.next() ?: continue
-                    if (prefix.prefix() == 0) {
+                for ((addr, prefixLen) in explicitV4Routes) {
+                    if (prefixLen == 0) {
                         if (excludeDefault) continue
                         if (useSubRanges) {
                             if (!addedSubV4) {
@@ -595,11 +619,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                             continue
                         }
                     }
-                    builder.addRoute(prefix.address(), prefix.prefix())
+                    builder.addRoute(addr, prefixLen)
                 }
-                while (v6Routes != null && v6Routes.hasNext()) {
-                    val prefix = v6Routes.next() ?: continue
-                    if (prefix.prefix() == 0) {
+                for ((addr, prefixLen) in explicitV6Routes) {
+                    if (prefixLen == 0) {
                         if (excludeDefault) continue
                         if (useSubRanges) {
                             if (!addedSubV6) {
@@ -610,7 +633,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                             continue
                         }
                     }
-                    builder.addRoute(prefix.address(), prefix.prefix())
+                    builder.addRoute(addr, prefixLen)
                 }
             } else {
                 val range4 = options.inet4RouteRange
@@ -672,7 +695,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     runCatching {
                         builder.excludeRoute(
                             android.net.IpPrefix(
-                                java.net.InetAddress.getByName(prefix.address()),
+                                InetAddress.getByName(prefix.address()),
                                 prefix.prefix(),
                             ),
                         )
@@ -684,17 +707,30 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     runCatching {
                         builder.excludeRoute(
                             android.net.IpPrefix(
-                                java.net.InetAddress.getByName(prefix.address()),
+                                InetAddress.getByName(prefix.address()),
                                 prefix.prefix(),
                             ),
                         )
                     }
                 }
                 if (prefs.isBypassLan()) {
-                    for ((cidr, prefixLen) in LAN_CIDRS) {
+                    // Protect the TUN subnets and hijacked DNS IPs (e.g. 172.19.0.1/30 & 172.19.0.2
+                    // sit inside 172.16.0.0/12) so Android 13+ excludeRoute never bypasses TUN DNS.
+                    val protectedV4 = ArrayList<Pair<String, Int>>(tunV4Prefixes)
+                    val protectedV6 = ArrayList<Pair<String, Int>>(tunV6Prefixes)
+                    for (dnsIp in dnsServerIps) {
+                        runCatching { InetAddress.getByName(dnsIp) }.getOrNull()?.let { addr ->
+                            when (addr) {
+                                is Inet4Address -> protectedV4.add(dnsIp to 32)
+                                is Inet6Address -> protectedV6.add(dnsIp to 128)
+                            }
+                        }
+                    }
+                    val lanExcludes = buildSafeLanExcludePrefixes(protectedV4, protectedV6)
+                    for ((cidr, prefixLen) in lanExcludes) {
                         runCatching {
                             builder.excludeRoute(
-                                android.net.IpPrefix(java.net.InetAddress.getByName(cidr), prefixLen),
+                                android.net.IpPrefix(InetAddress.getByName(cidr), prefixLen),
                             )
                         }
                     }
@@ -737,6 +773,12 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
         val pfd = builder.establish() ?: throw IllegalStateException("VpnService.Builder.establish() failed")
         tunPfd = pfd
+        val initialUnderlying = pendingUnderlyingNetwork ?: bestUnderlyingNetwork ?: PhysicalNetworkSelector.selectAuthoritativeNetwork(
+            cm = connectivityManager,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+            preferredSubIdOverride = latestActiveDataSubId,
+        ).network
+        applyUnderlyingNetworks(initialUnderlying, isOnline = initialUnderlying != null)
         return pfd.fd
     }
 
@@ -745,17 +787,17 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         var hasProfileInclude = false
         while (includeIter != null && includeIter.hasNext()) {
             val pkg = includeIter.next() ?: continue
-            runCatching { builder.addAllowedApplication(pkg) }
-            hasProfileInclude = true
+            if (pkg != packageName) {
+                runCatching { builder.addAllowedApplication(pkg) }
+                hasProfileInclude = true
+            }
         }
         val excludeIter = options.excludePackage
-        var hasProfileExclude = false
         while (excludeIter != null && excludeIter.hasNext()) {
             val pkg = excludeIter.next() ?: continue
             if (pkg != packageName) {
                 runCatching { builder.addDisallowedApplication(pkg) }
             }
-            hasProfileExclude = true
         }
         if (hasProfileInclude) return
 
@@ -775,11 +817,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
             }
             PerAppProxyMode.DISABLED -> {
-                if (!hasProfileExclude) {
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                } else {
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                }
+                runCatching { builder.addDisallowedApplication(packageName) }
             }
         }
     }
@@ -844,17 +882,29 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         unregisterDefaultInterfaceCallback()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                bestUnderlyingNetwork = network
+                if (PhysicalNetworkSelector.isUsablePhysicalNetwork(connectivityManager, network)) {
+                    bestUnderlyingNetwork = network
+                }
                 scheduleUpstreamReconcile()
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                bestUnderlyingNetwork = network
+                if (!networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                ) {
+                    bestUnderlyingNetwork = network
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        (networkCapabilities.transportInfo as? WifiInfo)?.let { latestWifiInfo = it }
+                    }
+                }
                 scheduleUpstreamReconcile()
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                bestUnderlyingNetwork = network
+                if (PhysicalNetworkSelector.isUsablePhysicalNetwork(connectivityManager, network)) {
+                    bestUnderlyingNetwork = network
+                }
                 scheduleUpstreamReconcile()
             }
 
@@ -959,6 +1009,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
             } else {
                 hasReportedDefaultInterface = false
+                lastUpstreamIface = null
+                applyUnderlyingNetworks(null, isOnline = false)
                 interfaceListener?.updateDefaultInterface("", -1, false, false)
             }
         }
@@ -974,6 +1026,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
         defaultNetworkCallback = null
         bestUnderlyingNetwork = null
+        pendingUnderlyingNetwork = null
+        latestWifiInfo = null
         latestActiveDataSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         mainHandler.post {
             subscriptionsChangedListener?.let { subListener ->
@@ -999,8 +1053,29 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun resolveInterfaceIndex(ifaceName: String, sysIf: java.net.NetworkInterface?): Int {
         val realIdx = sysIf?.index ?: 0
-        if (realIdx > 0) return realIdx
-        return (ifaceName.hashCode() and 0x3FFF) + 1000
+        return if (realIdx > 0) realIdx else 0
+    }
+
+    private fun applyUnderlyingNetworks(network: Network?, isOnline: Boolean) {
+        pendingUnderlyingNetwork = network
+        if (tunPfd == null || singleCoreModeActive) return
+        if (network == null) {
+            runCatching {
+                setUnderlyingNetworks(if (isOnline) null else emptyArray())
+            }
+            return
+        }
+        val caps = connectivityManager.getNetworkCapabilities(network)
+        val isUsable = caps != null &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = isUsable && caps!!.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        // Pin an explicit underlying network only once Android marks it VALIDATED; otherwise let Android
+        // manage underlying networks (null) so apps checking NET_CAPABILITY_VALIDATED don't lose internet.
+        runCatching {
+            setUnderlyingNetworks(if (isValidated) arrayOf(network) else null)
+        }
     }
 
     private fun buildInterfaceFlags(sysIf: java.net.NetworkInterface?): Int {
@@ -1020,7 +1095,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private fun notifyInterfaceUpdate(network: Network, knownProps: LinkProperties? = null): Boolean {
         val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         ) return false
         val props = knownProps ?: connectivityManager.getLinkProperties(network) ?: return false
         val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: return false
@@ -1029,8 +1105,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
         val listener = interfaceListener
         if (listener != null && !singleCoreModeActive) {
-            // Bind the VPN tunnel explicitly to the authoritative physical network (fixes dual-SIM egress stickiness).
-            runCatching { setUnderlyingNetworks(arrayOf(network)) }
+            applyUnderlyingNetworks(network, isOnline = true)
             val sysIf = runCatching { java.net.NetworkInterface.getByName(ifaceName) }.getOrNull()
             val index = resolveInterfaceIndex(ifaceName, sysIf)
             val isExpensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
@@ -1127,41 +1202,61 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             )
         }
 
-        val sysIfaces = runCatching { Collections.list(java.net.NetworkInterface.getNetworkInterfaces()) }
-            .getOrDefault(emptyList())
-        for (iface in sysIfaces) {
-            if (!iface.isUp || iface.isLoopback) continue
-            if (iface.name.startsWith("tun") || iface.name.startsWith("dummy")) continue
-            if (!seenNames.add(iface.name)) continue
-            val addrs = Collections.list(iface.inetAddresses).mapNotNull { addr ->
-                when (addr) {
-                    is Inet4Address -> "${addr.hostAddress}/32"
-                    is Inet6Address -> "${addr.hostAddress?.substringBefore('%')}/128"
-                    else -> null
+        if (list.isEmpty()) {
+            val sysIfaces = runCatching { Collections.list(java.net.NetworkInterface.getNetworkInterfaces()) }
+                .getOrDefault(emptyList())
+            for (iface in sysIfaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val n = iface.name
+                if (isExcludedVirtualInterface(n)) continue
+                if (!seenNames.add(n)) continue
+                val addrs = Collections.list(iface.inetAddresses).mapNotNull { addr ->
+                    when (addr) {
+                        is Inet4Address -> "${addr.hostAddress}/32"
+                        is Inet6Address -> "${addr.hostAddress?.substringBefore('%')}/128"
+                        else -> null
+                    }
                 }
+                if (addrs.isEmpty()) continue
+                val netType = when {
+                    n.startsWith("wlan") -> Libbox.InterfaceTypeWIFI
+                    n.startsWith("rmnet") || n.startsWith("ccmni") -> Libbox.InterfaceTypeCellular
+                    n.startsWith("eth") -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                }
+                list.add(
+                    NetworkInterface().apply {
+                        index = resolveInterfaceIndex(n, iface)
+                        mtu = iface.mtu.takeIf { it > 0 } ?: 1500
+                        name = n
+                        addresses = StringListIterator(addrs)
+                        flags = buildInterfaceFlags(iface)
+                        type = netType
+                        dnsServer = StringListIterator(emptyList())
+                        metered = false
+                    },
+                )
             }
-            if (addrs.isEmpty()) continue
-            val netType = when {
-                iface.name.startsWith("wlan") -> Libbox.InterfaceTypeWIFI
-                iface.name.startsWith("rmnet") || iface.name.startsWith("ccmni") -> Libbox.InterfaceTypeCellular
-                iface.name.startsWith("eth") -> Libbox.InterfaceTypeEthernet
-                else -> Libbox.InterfaceTypeOther
-            }
-            list.add(
-                NetworkInterface().apply {
-                    index = resolveInterfaceIndex(iface.name, iface)
-                    mtu = iface.mtu.takeIf { it > 0 } ?: 1500
-                    name = iface.name
-                    addresses = StringListIterator(addrs)
-                    flags = buildInterfaceFlags(iface)
-                    type = netType
-                    dnsServer = StringListIterator(emptyList())
-                    metered = false
-                },
-            )
         }
         return InterfaceListIterator(list)
     }
+
+    private fun isExcludedVirtualInterface(name: String): Boolean =
+        name.startsWith("tun") ||
+            name.startsWith("utun") ||
+            name.startsWith("dummy") ||
+            name.startsWith("lo") ||
+            name.startsWith("ipsec") ||
+            name.startsWith("ppp") ||
+            name.startsWith("sit") ||
+            name.startsWith("gre") ||
+            name.startsWith("v4-") ||
+            name.startsWith("clat") ||
+            name.startsWith("p2p") ||
+            name.startsWith("r_rmnet") ||
+            name.startsWith("rmnet_ipa") ||
+            name.startsWith("epdg") ||
+            name.startsWith("ims")
 
     override fun underNetworkExtension(): Boolean = false
 
@@ -1173,8 +1268,16 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     @Suppress("DEPRECATION")
     override fun readWIFIState(): WIFIState? {
-        val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return null
-        val info = wm.connectionInfo ?: return null
+        val info: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val activeWifiInfo = runCatching {
+                val active = connectivityManager.activeNetwork
+                active?.let { connectivityManager.getNetworkCapabilities(it)?.transportInfo as? WifiInfo }
+            }.getOrNull()
+            activeWifiInfo ?: latestWifiInfo ?: applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo
+        } else {
+            applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo
+        }
+        if (info == null) return null
         val ssid = info.ssid?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() && !it.equals("<unknown ssid>", true) }
             ?: return null
         val bssid = info.bssid ?: ""
@@ -1309,5 +1412,89 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             "fc00::" to 7,
             "fe80::" to 10,
         )
+
+        private data class CidrRange(
+            val base: BigInteger,
+            val prefixLen: Int,
+            val bits: Int,
+        ) {
+            val end: BigInteger
+                get() = base.add(BigInteger.ONE.shiftLeft(bits - prefixLen)).subtract(BigInteger.ONE)
+
+            fun overlaps(other: CidrRange): Boolean =
+                bits == other.bits && base <= other.end && other.base <= end
+
+            fun subtract(cut: CidrRange): List<CidrRange> {
+                if (!overlaps(cut)) return listOf(this)
+                if (cut.base <= base && cut.end >= end) return emptyList()
+                val out = ArrayList<CidrRange>()
+                val stack = ArrayDeque<CidrRange>()
+                stack.addLast(this)
+                while (stack.isNotEmpty()) {
+                    val cur = stack.removeLast()
+                    if (!cur.overlaps(cut)) {
+                        out.add(cur)
+                        continue
+                    }
+                    if (cut.base <= cur.base && cut.end >= cur.end) {
+                        continue
+                    }
+                    val nextLen = cur.prefixLen + 1
+                    val halfSize = BigInteger.ONE.shiftLeft(cur.bits - nextLen)
+                    val left = CidrRange(cur.base, nextLen, cur.bits)
+                    val right = CidrRange(cur.base.add(halfSize), nextLen, cur.bits)
+                    stack.addLast(right)
+                    stack.addLast(left)
+                }
+                return out
+            }
+
+            fun toAddressPair(): Pair<String, Int>? {
+                val byteLen = bits / 8
+                val raw = base.toByteArray()
+                val padded = ByteArray(byteLen)
+                val copyLen = minOf(raw.size, byteLen)
+                System.arraycopy(raw, raw.size - copyLen, padded, byteLen - copyLen, copyLen)
+                val host = runCatching { InetAddress.getByAddress(padded).hostAddress }.getOrNull() ?: return null
+                return host to prefixLen
+            }
+        }
+
+        private fun parseCidrRange(addrStr: String, prefixLen: Int): CidrRange? {
+            val addr = runCatching { InetAddress.getByName(addrStr) }.getOrNull() ?: return null
+            val bytes = addr.address
+            val bits = bytes.size * 8
+            val clamped = prefixLen.coerceIn(0, bits)
+            val raw = BigInteger(1, bytes)
+            val shift = bits - clamped
+            val base = raw.shiftRight(shift).shiftLeft(shift)
+            return CidrRange(base = base, prefixLen = clamped, bits = bits)
+        }
+
+        private fun buildSafeLanExcludePrefixes(
+            protectedV4: List<Pair<String, Int>>,
+            protectedV6: List<Pair<String, Int>>,
+        ): List<Pair<String, Int>> {
+            val cutsV4 = protectedV4.mapNotNull { (ip, len) -> parseCidrRange(ip, len)?.takeIf { it.bits == 32 } }
+            val cutsV6 = protectedV6.mapNotNull { (ip, len) -> parseCidrRange(ip, len)?.takeIf { it.bits == 128 } }
+            val result = ArrayList<Pair<String, Int>>()
+            for ((cidr, prefixLen) in LAN_CIDRS) {
+                val initial = parseCidrRange(cidr, prefixLen) ?: continue
+                val cuts = if (initial.bits == 32) cutsV4 else cutsV6
+                var parts = listOf(initial)
+                for (cut in cuts) {
+                    if (parts.isEmpty()) break
+                    val next = ArrayList<CidrRange>()
+                    for (part in parts) {
+                        next.addAll(part.subtract(cut))
+                    }
+                    parts = next
+                }
+                for (part in parts) {
+                    part.toAddressPair()?.let { result.add(it) }
+                }
+            }
+            return result
+        }
     }
 }

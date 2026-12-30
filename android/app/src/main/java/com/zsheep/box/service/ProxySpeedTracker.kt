@@ -49,6 +49,7 @@ class ProxySpeedTracker {
     var downlinkSpeed: Long = 0L
         private set
 
+    @Synchronized
     fun reset(clearSpeed: Boolean = true) {
         hasBaseline = false
         lastSampleMs = 0L
@@ -59,6 +60,7 @@ class ProxySpeedTracker {
         }
     }
 
+    @Synchronized
     fun update(samples: List<ProxyConnectionSample>, nowMs: Long = System.currentTimeMillis()): ProxySpeedResult {
         val nextTotals = HashMap<String, Pair<Long, Long>>(samples.size)
         if (!hasBaseline || lastSampleMs <= 0L) {

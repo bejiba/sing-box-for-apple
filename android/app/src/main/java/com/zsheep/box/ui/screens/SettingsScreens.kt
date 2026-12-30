@@ -295,7 +295,7 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                 GroupedCard {
                     SettingSwitchRow(
                         title = l10n("Ignore Memory Limit", "忽略内核内存限制"),
-                        subtitle = l10n("Android VPN services run in full app RAM; disable limit for faster throughput.", "Android VPN 拥有完整内存空间，建议开启以获得更高吞吐量。"),
+                        subtitle = l10n("When off (default), caps Go heap around 96 MiB to reduce RAM usage; enable for unlimited throughput.", "关闭（默认）时将内核内存软限制在约 96 MiB 以降低占用；开启则不限制内存以追求更高吞吐。"),
                         checked = ignoreMemoryLimit,
                         onCheckedChange = {
                             ignoreMemoryLimit = it

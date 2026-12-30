@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -31,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.zsheep.box.data.prefs.ConnectionSort
 import com.zsheep.box.data.prefs.ConnectionStateFilter
 import com.zsheep.box.service.ProxySpeedTracker
+import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.ui.components.BadgePill
 import com.zsheep.box.ui.components.CardDivider
@@ -71,11 +74,20 @@ fun ConnectionListScreen(
     onOpenConnectionDetails: (String) -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    val vpnStatus by VpnController.status.collectAsState()
     val connections by runtime.connectionsClient.connections.collectAsState()
     var filterState by remember { mutableStateOf(runtime.connectionsClient.connectionStateFilter) }
     var sortState by remember { mutableStateOf(runtime.connectionsClient.connectionSort) }
     var searchText by remember { mutableStateOf("") }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(vpnStatus) {
+        if (vpnStatus == VpnConnectionState.STARTED) {
+            runtime.connectionsClient.connect()
+        }
+        filterState = runtime.connectionsClient.connectionStateFilter
+        sortState = runtime.connectionsClient.connectionSort
+    }
 
     val filtered = remember(connections, searchText) {
         (connections ?: emptyList()).filter { it.matchesSearch(searchText) }
@@ -157,7 +169,7 @@ fun ConnectionListScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(filtered, key = { it.id }) { conn ->
+                    itemsIndexed(filtered, key = { index, conn -> "${index}_${conn.id}" }) { _, conn ->
                         GroupedCard {
                             Column(
                                 modifier = Modifier

@@ -65,7 +65,7 @@ class SharedPreferencesStore private constructor(context: Context) {
         _selectedProfileId.value = id
     }
 
-    fun isIgnoreMemoryLimit(): Boolean = prefs.getBoolean(KEY_IGNORE_MEMORY_LIMIT, true)
+    fun isIgnoreMemoryLimit(): Boolean = prefs.getBoolean(KEY_IGNORE_MEMORY_LIMIT, false)
 
     fun setIgnoreMemoryLimit(value: Boolean) {
         prefs.edit().putBoolean(KEY_IGNORE_MEMORY_LIMIT, value).apply()

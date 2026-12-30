@@ -42,17 +42,26 @@ class DashboardRuntimeHolder(context: Context) {
     private val surgeStore = SurgeStyleStore.getInstance(appContext)
     private val subnetStore = SubnetPolicyStore.getInstance(appContext)
 
-    val statusClient = BoxCommandClient(appContext, BoxCommandType.STATUS)
-    val clashModeClient = BoxCommandClient(appContext, BoxCommandType.CLASH_MODE)
-    val connectionsClient = BoxCommandClient(appContext, BoxCommandType.CONNECTIONS)
-    val groupsClient = BoxCommandClient(appContext, BoxCommandType.GROUPS)
-    val logClient = BoxCommandClient(appContext, BoxCommandType.LOG, logMaxLines = prefs.getMaxLogLines())
+    @Volatile
+    private var isForeground = true
+
+    private val keepAlivePredicate: () -> Boolean = {
+        isForeground && VpnController.status.value == VpnConnectionState.STARTED
+    }
+
+    val statusClient = BoxCommandClient(appContext, BoxCommandType.STATUS, shouldKeepConnected = keepAlivePredicate)
+    val clashModeClient = BoxCommandClient(appContext, BoxCommandType.CLASH_MODE, shouldKeepConnected = keepAlivePredicate)
+    val connectionsClient = BoxCommandClient(appContext, BoxCommandType.CONNECTIONS, shouldKeepConnected = keepAlivePredicate)
+    val groupsClient = BoxCommandClient(appContext, BoxCommandType.GROUPS, shouldKeepConnected = keepAlivePredicate)
+    val logClient = BoxCommandClient(
+        appContext,
+        BoxCommandType.LOG,
+        logMaxLines = prefs.getMaxLogLines(),
+        shouldKeepConnected = keepAlivePredicate,
+    )
 
     private val _profileMeta = MutableStateFlow(DashboardProfileMeta())
     val profileMeta: StateFlow<DashboardProfileMeta> = _profileMeta.asStateFlow()
-
-    @Volatile
-    private var isForeground = true
 
     init {
         scope.launch {
@@ -73,9 +82,10 @@ class DashboardRuntimeHolder(context: Context) {
         scope.launch {
             VpnController.status.collectLatest { state ->
                 when (state) {
-                    VpnConnectionState.STARTED -> if (isForeground) connectAll()
+                    VpnConnectionState.STARTED -> if (isForeground) connectAll(forceReconnect = true)
+                    VpnConnectionState.REASSERTING, VpnConnectionState.STOPPING -> disconnectAll(clearState = false)
                     VpnConnectionState.STOPPED -> disconnectAll(clearState = true)
-                    else -> Unit
+                    VpnConnectionState.STARTING -> Unit
                 }
             }
         }
@@ -126,12 +136,12 @@ class DashboardRuntimeHolder(context: Context) {
         disconnectAll(clearState = false)
     }
 
-    fun connectAll() {
-        statusClient.connect()
-        clashModeClient.connect()
-        connectionsClient.connect()
-        groupsClient.connect()
-        logClient.connect()
+    fun connectAll(forceReconnect: Boolean = false) {
+        statusClient.connect(forceReconnect = forceReconnect)
+        clashModeClient.connect(forceReconnect = forceReconnect)
+        connectionsClient.connect(forceReconnect = forceReconnect)
+        groupsClient.connect(forceReconnect = forceReconnect)
+        logClient.connect(forceReconnect = forceReconnect)
     }
 
     fun disconnectAll(clearState: Boolean) {

@@ -10,6 +10,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.service.ProfileUpdateWorker
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
@@ -56,6 +57,7 @@ class BoxApplication : Application() {
 
     companion object {
         const val VPN_CHANNEL_ID = "sing_box_vpn"
+        const val DEFAULT_OOM_MEMORY_LIMIT_BYTES = 96L * 1024L * 1024L
 
         @Volatile
         private var libboxInitialized = false
@@ -65,6 +67,8 @@ class BoxApplication : Application() {
             synchronized(this) {
                 if (libboxInitialized) return
                 val app = context.applicationContext
+                val prefs = SharedPreferencesStore.getInstance(app)
+                val ignoreMemoryLimit = prefs.isIgnoreMemoryLimit()
                 val baseDir = File(app.filesDir, "libbox").apply { mkdirs() }
                 val workingDir = File(app.filesDir, "working").apply { mkdirs() }
                 val tempDir = File(app.cacheDir, "tmp").apply { mkdirs() }
@@ -74,7 +78,10 @@ class BoxApplication : Application() {
                     tempPath = tempDir.absolutePath
                     fixAndroidStack = true
                     crashReportSource = "SFA"
-                    logMaxLines = 300
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong()
+                    oomKillerEnabled = !ignoreMemoryLimit
+                    oomKillerDisabled = ignoreMemoryLimit
+                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else DEFAULT_OOM_MEMORY_LIMIT_BYTES
                 }
                 Libbox.setup(opts)
                 libboxInitialized = true
