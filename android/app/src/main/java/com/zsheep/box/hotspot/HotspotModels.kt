@@ -1776,6 +1776,11 @@ object HotspotConfigPreprocessor {
                         val srv = servers.optJSONObject(i) ?: continue
                         if (srv.optString("address", "").trim().equals("local", ignoreCase = true)) {
                             srv.put("address", fallbackDns)
+                        } else if (srv.optString("type", "").trim().equals("local", ignoreCase = true)) {
+                            srv.put("type", "udp")
+                            srv.put("server", fallbackDns)
+                            srv.remove("prefer_go")
+                            srv.remove("neighbor_domain")
                         }
                     }
                 }

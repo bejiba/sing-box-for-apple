@@ -140,9 +140,16 @@ public enum SubnetConfigPreprocessor {
         let enabledGroups = store.enabledGroups(for: profileID)
         var outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
 
-        // Collect all valid outbound tags present in the configuration (including the subnet
-        // selector tags themselves, since selector A may point to selector B).
+        let endpoints = (root["endpoints"] as? [[String: Any]]) ?? []
+
+        // Collect all valid outbound and endpoint tags present in the configuration (including
+        // the subnet selector tags themselves, since selector A may point to selector B).
         var validTags = Set(outbounds.compactMap { $0["tag"] as? String })
+        for endpoint in endpoints {
+            if let tag = endpoint["tag"] as? String, !tag.isEmpty {
+                validTags.insert(tag)
+            }
+        }
         for group in enabledGroups {
             validTags.insert(group.tag)
         }
@@ -230,18 +237,19 @@ public enum SubnetConfigPreprocessor {
         return InjectionResult(kernelJSON: output, injectedTags: injectedTags, warnings: warnings)
     }
 
-    /// Reads all valid outbound tags from a profile JSON (for populating editor pickers).
+    /// Reads all valid outbound and endpoint tags from a profile JSON (for populating editor pickers).
     public static func availableOutboundTags(from rawJSON: String, excluding tagToExclude: String? = nil) -> [String] {
         guard let data = rawJSON.data(using: .utf8),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let outbounds = root["outbounds"] as? [[String: Any]]
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else {
             return []
         }
+        let outbounds = (root["outbounds"] as? [[String: Any]]) ?? []
+        let endpoints = (root["endpoints"] as? [[String: Any]]) ?? []
         var seen = Set<String>()
         var result: [String] = []
-        for outbound in outbounds {
-            guard let tag = outbound["tag"] as? String, !tag.isEmpty else {
+        for item in outbounds + endpoints {
+            guard let tag = item["tag"] as? String, !tag.isEmpty else {
                 continue
             }
             if tag == tagToExclude {

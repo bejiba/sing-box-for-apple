@@ -28,7 +28,7 @@ on:
       sing_box_ref:
         description: "Fallback SagerNet/sing-box git ref if building Libbox.xcframework from source"
         required: false
-        default: "v1.11.0"
+        default: "v1.14.12"
         type: string
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
       XCODEPROJ_NAME: sing-box
       BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
       LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_XCFRAMEWORK_URL || secrets.LIBBOX_XCFRAMEWORK_URL }}
-      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.11.0' }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.14.12' }}
 
     steps:
       - name: Checkout repository
@@ -73,13 +73,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-macos-${{ env.SING_BOX_REF }}-lib_apple-go1.22.7-${{ hashFiles('.swift-version', 'patches/**') }}
+          key: libbox-macos-${{ env.SING_BOX_REF }}-lib_apple-go1.26.0-${{ hashFiles('.swift-version', 'patches/**') }}
 
-      - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
+      - name: Set up Go 1.26 (compatible with sing-box v1.14.12)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22.7"
+          go-version: "1.26.0"
           cache: false
 
       - name: Prepare Libbox.xcframework
@@ -111,7 +111,7 @@ jobs:
             mv "$FOUND" ./Libbox.xcframework
             rm -rf /tmp/libbox.archive /tmp/libbox_extract
           else
-            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.22.7..."
+            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.26.0..."
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
             WORKSPACE_DIR="$(pwd)"
@@ -120,15 +120,15 @@ jobs:
             pushd /tmp/sing-box-core
             SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
             if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
-              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
-                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
-                exit 1
+              if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ]; then
+                echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
+                git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
+                git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
+              else
+                echo "::warning::Skipping patches/sing-quic-hy2-port-hop.patch for sing-quic=${SING_QUIC_VER} (targets v0.4.0-beta.4)."
               fi
-              echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
-              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
-              git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
             fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
               if [ "${SING_BOX_REF}" = "v1.11.0" ]; then

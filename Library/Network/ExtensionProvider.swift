@@ -5,7 +5,7 @@ import NetworkExtension
 open class ExtensionProvider: NEPacketTunnelProvider {
     public var username: String? = nil
     private var commandServer: LibboxCommandServer?
-    private var boxService: LibboxBoxService?
+    private var serviceStarted = false
     private var systemProxyAvailable = false
     private var systemProxyEnabled = false
     private var platformInterface: ExtensionPlatformInterface?
@@ -13,41 +13,51 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     private var activeProfileID: Int64?
 
     override open func startTunnel(options _: [String: NSObject]?) async throws {
-        LibboxClearServiceError()
+        FilePath.clearServiceError()
+
+        let configuredLogLines = await SharedPreferences.maxLogLines.get()
+        let cappedLogLines = max(1, min(configuredLogLines, 500))
+        let ignoreMemoryLimit = await SharedPreferences.ignoreMemoryLimit.get()
 
         let setupOptions = LibboxSetupOptions()
         setupOptions.basePath = FilePath.sharedDirectory.relativePath
         setupOptions.workingPath = FilePath.workingDirectory.relativePath
         setupOptions.tempPath = FilePath.cacheDirectory.relativePath
-        var error: NSError?
-        #if os(tvOS)
-            setupOptions.isTVOS = true
+        setupOptions.fixAndroidStack = false
+        setupOptions.logMaxLines = Int(cappedLogLines)
+        #if DEBUG
+            setupOptions.debug = true
         #endif
-        if let username {
-            setupOptions.username = username
-        }
+        #if os(tvOS)
+            setupOptions.crashReportSource = "SFT-Extension"
+        #elseif os(macOS)
+            setupOptions.crashReportSource = "SFM-Extension"
+        #else
+            setupOptions.crashReportSource = "SFI-Extension"
+        #endif
+        setupOptions.oomKillerEnabled = !ignoreMemoryLimit
+        setupOptions.oomKillerDisabled = ignoreMemoryLimit
+        #if os(iOS) || os(tvOS)
+            setupOptions.oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(50 * 1024 * 1024)
+        #endif
+        var error: NSError?
         LibboxSetup(setupOptions, &error)
         if let error {
             writeFatalError("(packet-tunnel) error: setup service: \(error.localizedDescription)")
             return
         }
 
-        error = nil
-        LibboxRedirectStderr(FilePath.cacheDirectory.appendingPathComponent("stderr.log").relativePath, &error)
-        if let error {
-            writeFatalError("(packet-tunnel) redirect stderr error: \(error.localizedDescription)")
-            return
-        }
-
-        await LibboxSetMemoryLimit(!SharedPreferences.ignoreMemoryLimit.get())
-
         if platformInterface == nil {
             platformInterface = ExtensionPlatformInterface(self)
         }
-        let configuredLogLines = await SharedPreferences.maxLogLines.get()
-        let cappedLogLines = max(1, min(configuredLogLines, 500))
-        guard let server = LibboxNewCommandServer(platformInterface, Int32(cappedLogLines)) else {
-            writeFatalError("(packet-tunnel): failed to create command server")
+        guard let platformInterface else {
+            writeFatalError("(packet-tunnel): failed to create platform interface")
+            return
+        }
+        error = nil
+        guard let server = LibboxNewCommandServer(platformInterface, platformInterface, &error) else {
+            let reason = error?.localizedDescription ?? "unknown error"
+            writeFatalError("(packet-tunnel): failed to create command server: \(reason)")
             return
         }
         commandServer = server
@@ -61,9 +71,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         await startService()
     }
 
-    func writeMessage(_ message: String) {
+    func writeMessage(_ message: String, level: Int32 = 4) {
         if let commandServer {
-            commandServer.writeMessage(message)
+            commandServer.writeMessage(level, message: message)
         } else {
             NSLog(message)
         }
@@ -73,13 +83,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #if DEBUG
             NSLog(message)
         #endif
-        writeMessage(message)
-        var error: NSError?
-        LibboxWriteServiceError(message, &error)
+        writeMessage(message, level: 2)
+        commandServer?.setError(message)
+        FilePath.writeServiceError(message)
         cancelTunnelWithError(NSError(domain: message, code: 0))
     }
 
     private func startService() async {
+        guard let commandServer else {
+            writeFatalError("(packet-tunnel) error: command server is not initialized")
+            return
+        }
         let profile: Profile?
         do {
             profile = try await ProfileManager.get(Int64(SharedPreferences.selectedProfileID.get()))
@@ -104,26 +118,16 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             profileID: profileID
         )
         for warning in prepared.warnings {
-            writeMessage("(subnet) warning: \(warning)")
+            writeMessage("(subnet) warning: \(warning)", level: 3)
         }
-        var error: NSError?
-        let service = LibboxNewService(prepared.kernelJSON, platformInterface, &error)
-        if let error {
-            writeFatalError("(packet-tunnel) error: create service: \(error.localizedDescription)")
-            return
-        }
-        guard let service else {
-            return
-        }
-        commandServer?.setService(service)
+        let overrideOptions = LibboxOverrideOptions()
         do {
-            try service.start()
+            try commandServer.startOrReloadService(prepared.kernelJSON, options: overrideOptions)
         } catch {
-            commandServer?.setService(nil)
             writeFatalError("(packet-tunnel) error: start service: \(error.localizedDescription)")
             return
         }
-        boxService = service
+        serviceStarted = true
         activeProfileID = profileID
         subnetCoordinator?.stop()
         let coordinator = SubnetPolicyCoordinator(
@@ -143,14 +147,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         subnetCoordinator?.stop()
         subnetCoordinator = nil
         activeProfileID = nil
-        if let service = boxService {
+        if let commandServer, serviceStarted {
             do {
-                try service.close()
+                try commandServer.closeService()
             } catch {
-                writeMessage("(packet-tunnel) error: stop service: \(error.localizedDescription)")
+                writeMessage("(packet-tunnel) error: stop service: \(error.localizedDescription)", level: 2)
             }
-            boxService = nil
-            commandServer?.setService(nil)
+            serviceStarted = false
         }
         if let platformInterface {
             platformInterface.reset()
@@ -164,12 +167,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             reasserting = false
         }
         stopService()
-        commandServer?.resetLog()
         await startService()
     }
 
-    func postServiceClose() {
-        boxService = nil
+    func stopServiceByCommand() {
+        stopService()
+        cancelTunnelWithError(nil)
     }
 
     override open func stopTunnel(with reason: NEProviderStopReason) async {
@@ -177,7 +180,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         stopService()
         if let server = commandServer {
             try? await Task.sleep(nanoseconds: 100 * NSEC_PER_MSEC)
-            try? server.close()
+            server.close()
             commandServer = nil
         }
         #if os(macOS)
@@ -219,14 +222,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     }
 
     override open func sleep() async {
-        if let boxService {
-            boxService.pause()
-        }
+        commandServer?.pause()
     }
 
     override open func wake() {
-        if let boxService {
-            boxService.wake()
-        }
+        commandServer?.wake()
     }
 }

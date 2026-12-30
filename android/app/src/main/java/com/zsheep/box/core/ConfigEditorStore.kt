@@ -35,6 +35,7 @@ class ConfigEditorStore(
     companion object {
         val groupTypes = setOf("selector", "urltest")
         val builtinOutboundTypes = setOf("direct", "block", "dns")
+        val endpointTypes = setOf("wireguard")
 
         fun parse(rawJSON: String): JSONObject {
             val trimmed = rawJSON.trim()
@@ -158,10 +159,26 @@ class ConfigEditorStore(
             isDirty = true
         }
 
+    var endpoints: List<JSONObject>
+        get() {
+            val arr = rootObject.optJSONArray("endpoints") ?: return emptyList()
+            return List(arr.length()) { idx -> arr.optJSONObject(idx) }.filterNotNull()
+        }
+        set(value) {
+            if (value.isEmpty()) rootObject.remove("endpoints") else rootObject.put("endpoints", JSONArray(value))
+            isDirty = true
+        }
+
     val proxyOutbounds: List<JSONObject>
-        get() = outbounds.filter { obj ->
-            val type = obj.optString("type", "").lowercase()
-            type !in groupTypes && type !in builtinOutboundTypes
+        get() {
+            val regular = outbounds.filter { obj ->
+                val type = obj.optString("type", "").lowercase()
+                type !in groupTypes && type !in builtinOutboundTypes
+            }
+            val wgEndpoints = endpoints.filter { obj ->
+                obj.optString("type", "").lowercase() in endpointTypes
+            }
+            return regular + wgEndpoints
         }
 
     val groupOutbounds: List<JSONObject>
@@ -193,6 +210,10 @@ class ConfigEditorStore(
                 val tag = obj.optString("tag", "")
                 if (tag.isNotEmpty() && seen.add(tag)) result.add(tag)
             }
+            for (obj in endpoints) {
+                val tag = obj.optString("tag", "")
+                if (tag.isNotEmpty() && seen.add(tag)) result.add(tag)
+            }
             for (sg in subnetStore.enabledGroups(profileId)) {
                 if (sg.tag.isNotEmpty() && seen.add(sg.tag)) result.add(sg.tag)
             }
@@ -202,7 +223,11 @@ class ConfigEditorStore(
     fun replaceProxyOutbounds(newProxies: List<JSONObject>) {
         val groups = groupOutbounds
         val builtins = outbounds.filter { it.optString("type", "").lowercase() in builtinOutboundTypes }
-        outbounds = groups + newProxies + builtins
+        val regularProxies = newProxies.filter { it.optString("type", "").lowercase() !in endpointTypes }
+        val wgEndpoints = newProxies.filter { it.optString("type", "").lowercase() in endpointTypes }
+        val otherEndpoints = endpoints.filter { it.optString("type", "").lowercase() !in endpointTypes }
+        outbounds = groups + regularProxies + builtins
+        endpoints = wgEndpoints + otherEndpoints
     }
 
     fun replaceGroupOutbounds(newGroups: List<JSONObject>) {
@@ -215,32 +240,75 @@ class ConfigEditorStore(
         val newTag = obj.optString("tag", "").trim()
         require(newTag.isNotEmpty()) { "Tag cannot be empty." }
         val sanitized = JSONObject(obj.toString()).apply { put("tag", newTag) }
+        val newType = sanitized.optString("type", "").lowercase()
+        val isEndpoint = newType in endpointTypes
         val subnetTags = subnetStore.groups(profileId).mapTo(HashSet()) { it.tag }
 
-        val current = outbounds.toMutableList()
-        val existingIdx = if (originalTag != null) current.indexOfFirst { it.optString("tag") == originalTag } else -1
-        if (existingIdx >= 0) {
-            if (originalTag != newTag && (current.withIndex().any { it.index != existingIdx && it.value.optString("tag") == newTag } || newTag in subnetTags)) {
-                error("Tag \"$newTag\" already exists.")
+        val currentOutbounds = outbounds.toMutableList()
+        val currentEndpoints = endpoints.toMutableList()
+        val existingOutIdx = if (originalTag != null) currentOutbounds.indexOfFirst { it.optString("tag") == originalTag } else -1
+        val existingEpIdx = if (originalTag != null) currentEndpoints.indexOfFirst { it.optString("tag") == originalTag } else -1
+
+        val hasConflict = if (originalTag != null) {
+            originalTag != newTag && (
+                currentOutbounds.withIndex().any { it.index != existingOutIdx && it.value.optString("tag") == newTag } ||
+                    currentEndpoints.withIndex().any { it.index != existingEpIdx && it.value.optString("tag") == newTag } ||
+                    newTag in subnetTags
+                )
+        } else {
+            currentOutbounds.any { it.optString("tag") == newTag } ||
+                currentEndpoints.any { it.optString("tag") == newTag } ||
+                newTag in subnetTags
+        }
+        if (hasConflict) error("Tag \"$newTag\" already exists.")
+
+        if (existingEpIdx >= 0) {
+            if (isEndpoint) {
+                currentEndpoints[existingEpIdx] = sanitized
+            } else {
+                currentEndpoints.removeAt(existingEpIdx)
+                if (newType in groupTypes) {
+                    val lastGroupIdx = currentOutbounds.indexOfLast { it.optString("type", "").lowercase() in groupTypes }
+                    currentOutbounds.add(if (lastGroupIdx >= 0) lastGroupIdx + 1 else 0, sanitized)
+                } else {
+                    val firstBuiltinIdx = currentOutbounds.indexOfFirst { it.optString("type", "").lowercase() in builtinOutboundTypes }
+                    if (firstBuiltinIdx >= 0) currentOutbounds.add(firstBuiltinIdx, sanitized) else currentOutbounds.add(sanitized)
+                }
             }
-            current[existingIdx] = sanitized
-            outbounds = current
+            outbounds = currentOutbounds
+            endpoints = currentEndpoints
             if (originalTag != null && originalTag != newTag) {
                 renameReferences(originalTag, newTag)
             }
-        } else {
-            if (current.any { it.optString("tag") == newTag } || newTag in subnetTags) {
-                error("Tag \"$newTag\" already exists.")
-            }
-            val type = sanitized.optString("type", "").lowercase()
-            if (type in groupTypes) {
-                val lastGroupIdx = current.indexOfLast { it.optString("type", "").lowercase() in groupTypes }
-                current.add(if (lastGroupIdx >= 0) lastGroupIdx + 1 else 0, sanitized)
+            return
+        }
+
+        if (existingOutIdx >= 0) {
+            if (isEndpoint) {
+                currentOutbounds.removeAt(existingOutIdx)
+                currentEndpoints.add(sanitized)
             } else {
-                val firstBuiltinIdx = current.indexOfFirst { it.optString("type", "").lowercase() in builtinOutboundTypes }
-                if (firstBuiltinIdx >= 0) current.add(firstBuiltinIdx, sanitized) else current.add(sanitized)
+                currentOutbounds[existingOutIdx] = sanitized
             }
-            outbounds = current
+            outbounds = currentOutbounds
+            endpoints = currentEndpoints
+            if (originalTag != null && originalTag != newTag) {
+                renameReferences(originalTag, newTag)
+            }
+            return
+        }
+
+        if (isEndpoint) {
+            currentEndpoints.add(sanitized)
+            endpoints = currentEndpoints
+        } else if (newType in groupTypes) {
+            val lastGroupIdx = currentOutbounds.indexOfLast { it.optString("type", "").lowercase() in groupTypes }
+            currentOutbounds.add(if (lastGroupIdx >= 0) lastGroupIdx + 1 else 0, sanitized)
+            outbounds = currentOutbounds
+        } else {
+            val firstBuiltinIdx = currentOutbounds.indexOfFirst { it.optString("type", "").lowercase() in builtinOutboundTypes }
+            if (firstBuiltinIdx >= 0) currentOutbounds.add(firstBuiltinIdx, sanitized) else currentOutbounds.add(sanitized)
+            outbounds = currentOutbounds
         }
     }
 
@@ -273,6 +341,13 @@ class ConfigEditorStore(
             }
             if (dict.optString("detour", "") == tag) {
                 hits.add("Outbound \"$ownerTag\" detour")
+            }
+        }
+        for (dict in endpoints) {
+            val ownerTag = dict.optString("tag", "")
+            if (ownerTag == tag) continue
+            if (dict.optString("detour", "") == tag) {
+                hits.add("Endpoint \"$ownerTag\" detour")
             }
         }
         for (sg in subnetStore.groups(profileId)) {
@@ -333,6 +408,11 @@ class ConfigEditorStore(
             obj
         }
         outbounds = current
+        endpoints = endpoints.map { orig ->
+            val obj = JSONObject(orig.toString())
+            if (obj.optString("detour", "") == oldTag) obj.put("detour", newTag)
+            obj
+        }
 
         rootObject.optJSONObject("route")?.let { route ->
             if (route.optString("final", "") == oldTag) route.put("final", newTag)
@@ -387,6 +467,11 @@ class ConfigEditorStore(
             obj
         }
         outbounds = current
+        endpoints = endpoints.filterNot { it.optString("tag") == tag }.map { orig ->
+            val obj = JSONObject(orig.toString())
+            if (obj.optString("detour", "") == tag) obj.remove("detour")
+            obj
+        }
 
         rootObject.optJSONObject("route")?.let { route ->
             if (route.optString("final", "") == tag) route.remove("final")

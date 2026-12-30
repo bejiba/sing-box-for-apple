@@ -113,6 +113,14 @@ object SubnetConfigPreprocessor {
             .toMutableList()
 
         val validTags = outboundsList.mapNotNullTo(HashSet()) { it.optString("tag", "").takeIf { t -> t.isNotEmpty() } }
+        val endpointsArr = root.optJSONArray("endpoints")
+        if (endpointsArr != null) {
+            for (i in 0 until endpointsArr.length()) {
+                endpointsArr.optJSONObject(i)?.optString("tag", "")?.takeIf { it.isNotEmpty() }?.let {
+                    validTags.add(it)
+                }
+            }
+        }
         for (g in enabledGroups) validTags.add(g.tag)
 
         val injectedTags = ArrayList<String>()

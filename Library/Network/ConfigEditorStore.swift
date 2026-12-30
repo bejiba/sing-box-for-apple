@@ -8,6 +8,7 @@ import Libbox
 public final class ConfigEditorStore: ObservableObject {
     public static let groupTypes: Set<String> = ["selector", "urltest"]
     public static let builtinOutboundTypes: Set<String> = ["direct", "block", "dns"]
+    public static let endpointTypes: Set<String> = ["wireguard"]
 
     public let profileID: Int64
 
@@ -198,11 +199,28 @@ public final class ConfigEditorStore: ObservableObject {
         }
     }
 
+    public var endpoints: [[String: Any]] {
+        get { (rootObject["endpoints"] as? [[String: Any]]) ?? [] }
+        set {
+            if newValue.isEmpty {
+                rootObject.removeValue(forKey: "endpoints")
+            } else {
+                rootObject["endpoints"] = newValue
+            }
+            isDirty = true
+        }
+    }
+
     public var proxyOutbounds: [[String: Any]] {
-        outbounds.filter { dict in
+        let regular = outbounds.filter { dict in
             let type = ((dict["type"] as? String) ?? "").lowercased()
             return !Self.groupTypes.contains(type) && !Self.builtinOutboundTypes.contains(type)
         }
+        let wgEndpoints = endpoints.filter { dict in
+            let type = ((dict["type"] as? String) ?? "").lowercased()
+            return Self.endpointTypes.contains(type)
+        }
+        return regular + wgEndpoints
     }
 
     public var groupOutbounds: [[String: Any]] {
@@ -220,6 +238,11 @@ public final class ConfigEditorStore: ObservableObject {
                 result.append(tag)
             }
         }
+        for dict in endpoints {
+            if let tag = dict["tag"] as? String, !tag.isEmpty, seen.insert(tag).inserted {
+                result.append(tag)
+            }
+        }
         for sg in SubnetPolicyStore.shared.enabledGroups(for: profileID) where !sg.tag.isEmpty {
             if seen.insert(sg.tag).inserted {
                 result.append(sg.tag)
@@ -228,7 +251,7 @@ public final class ConfigEditorStore: ObservableObject {
         return result
     }
 
-    /// Replaces ONLY proxy outbounds while keeping all policy groups and built-in outbounds intact.
+    /// Replaces ONLY proxy outbounds (and wireguard endpoints) while keeping policy groups, built-ins, and other endpoints intact.
     public func replaceProxyOutbounds(_ newProxies: [[String: Any]]) {
         var preservedGroups: [[String: Any]] = []
         var preservedBuiltins: [[String: Any]] = []
@@ -240,7 +263,11 @@ public final class ConfigEditorStore: ObservableObject {
                 preservedBuiltins.append(dict)
             }
         }
-        outbounds = preservedGroups + newProxies + preservedBuiltins
+        let regularProxies = newProxies.filter { !Self.endpointTypes.contains((($0["type"] as? String) ?? "").lowercased()) }
+        let wgEndpoints = newProxies.filter { Self.endpointTypes.contains((($0["type"] as? String) ?? "").lowercased()) }
+        let otherEndpoints = endpoints.filter { !Self.endpointTypes.contains((($0["type"] as? String) ?? "").lowercased()) }
+        outbounds = preservedGroups + regularProxies + preservedBuiltins
+        endpoints = wgEndpoints + otherEndpoints
     }
 
     /// Replaces ONLY selector / urltest outbounds while keeping all proxy nodes and built-in outbounds intact.
@@ -266,40 +293,88 @@ public final class ConfigEditorStore: ObservableObject {
         }
         var sanitizedObject = object
         sanitizedObject["tag"] = newTag
+        let newType = ((sanitizedObject["type"] as? String) ?? "").lowercased()
+        let isEndpoint = Self.endpointTypes.contains(newType)
 
         let subnetTags = Set(SubnetPolicyStore.shared.groups(for: profileID).map(\.tag))
-        var current = outbounds
-        if let originalTag, let idx = current.firstIndex(where: { ($0["tag"] as? String) == originalTag }) {
-            if originalTag != newTag,
-               current.enumerated().contains(where: { $0.offset != idx && ($0.element["tag"] as? String) == newTag }) || subnetTags.contains(newTag)
-            {
-                throw NSError(domain: "ConfigEditorStore", code: 8, userInfo: [NSLocalizedDescriptionKey: String(format: NSLocalizedString("Tag \"%@\" already exists.", comment: ""), newTag)])
-            }
-            current[idx] = sanitizedObject
-            if originalTag != newTag {
-                outbounds = current
-                renameReferences(from: originalTag, to: newTag)
-                return
-            }
-        } else if current.contains(where: { ($0["tag"] as? String) == newTag }) || subnetTags.contains(newTag) {
+        var currentOutbounds = outbounds
+        var currentEndpoints = endpoints
+        let existingOutIdx = originalTag.flatMap { orig in currentOutbounds.firstIndex(where: { ($0["tag"] as? String) == orig }) }
+        let existingEpIdx = originalTag.flatMap { orig in currentEndpoints.firstIndex(where: { ($0["tag"] as? String) == orig }) }
+
+        let tagTakenElsewhere = (originalTag != newTag) && (
+            currentOutbounds.enumerated().contains(where: { $0.offset != existingOutIdx && ($0.element["tag"] as? String) == newTag }) ||
+            currentEndpoints.enumerated().contains(where: { $0.offset != existingEpIdx && ($0.element["tag"] as? String) == newTag }) ||
+            subnetTags.contains(newTag)
+        )
+        let tagTakenNew = originalTag == nil && (
+            currentOutbounds.contains(where: { ($0["tag"] as? String) == newTag }) ||
+            currentEndpoints.contains(where: { ($0["tag"] as? String) == newTag }) ||
+            subnetTags.contains(newTag)
+        )
+        if tagTakenElsewhere || tagTakenNew {
             throw NSError(domain: "ConfigEditorStore", code: 8, userInfo: [NSLocalizedDescriptionKey: String(format: NSLocalizedString("Tag \"%@\" already exists.", comment: ""), newTag)])
-        } else {
-            // Insert groups near the top, proxies before built-ins
-            let type = ((sanitizedObject["type"] as? String) ?? "").lowercased()
-            if Self.groupTypes.contains(type) {
-                let insertIdx = current.lastIndex(where: {
-                    Self.groupTypes.contains((($0["type"] as? String) ?? "").lowercased())
-                }).map { $0 + 1 } ?? 0
-                current.insert(sanitizedObject, at: insertIdx)
-            } else if let builtinIdx = current.firstIndex(where: {
-                Self.builtinOutboundTypes.contains((($0["type"] as? String) ?? "").lowercased())
-            }) {
-                current.insert(sanitizedObject, at: builtinIdx)
-            } else {
-                current.append(sanitizedObject)
-            }
         }
-        outbounds = current
+
+        if let idx = existingEpIdx {
+            if isEndpoint {
+                currentEndpoints[idx] = sanitizedObject
+            } else {
+                currentEndpoints.remove(at: idx)
+                if Self.groupTypes.contains(newType) {
+                    let insertIdx = currentOutbounds.lastIndex(where: {
+                        Self.groupTypes.contains((($0["type"] as? String) ?? "").lowercased())
+                    }).map { $0 + 1 } ?? 0
+                    currentOutbounds.insert(sanitizedObject, at: insertIdx)
+                } else if let builtinIdx = currentOutbounds.firstIndex(where: {
+                    Self.builtinOutboundTypes.contains((($0["type"] as? String) ?? "").lowercased())
+                }) {
+                    currentOutbounds.insert(sanitizedObject, at: builtinIdx)
+                } else {
+                    currentOutbounds.append(sanitizedObject)
+                }
+            }
+            outbounds = currentOutbounds
+            endpoints = currentEndpoints
+            if let originalTag, originalTag != newTag {
+                renameReferences(from: originalTag, to: newTag)
+            }
+            return
+        }
+
+        if let idx = existingOutIdx {
+            if isEndpoint {
+                currentOutbounds.remove(at: idx)
+                currentEndpoints.append(sanitizedObject)
+            } else {
+                currentOutbounds[idx] = sanitizedObject
+            }
+            outbounds = currentOutbounds
+            endpoints = currentEndpoints
+            if let originalTag, originalTag != newTag {
+                renameReferences(from: originalTag, to: newTag)
+            }
+            return
+        }
+
+        if isEndpoint {
+            currentEndpoints.append(sanitizedObject)
+            endpoints = currentEndpoints
+        } else if Self.groupTypes.contains(newType) {
+            let insertIdx = currentOutbounds.lastIndex(where: {
+                Self.groupTypes.contains((($0["type"] as? String) ?? "").lowercased())
+            }).map { $0 + 1 } ?? 0
+            currentOutbounds.insert(sanitizedObject, at: insertIdx)
+            outbounds = currentOutbounds
+        } else if let builtinIdx = currentOutbounds.firstIndex(where: {
+            Self.builtinOutboundTypes.contains((($0["type"] as? String) ?? "").lowercased())
+        }) {
+            currentOutbounds.insert(sanitizedObject, at: builtinIdx)
+            outbounds = currentOutbounds
+        } else {
+            currentOutbounds.append(sanitizedObject)
+            outbounds = currentOutbounds
+        }
     }
 
     public func appendProxies(_ newProxies: [[String: Any]]) {
@@ -410,6 +485,13 @@ public final class ConfigEditorStore: ObservableObject {
                 hits.append(String(format: NSLocalizedString("Outbound \"%@\" detour", comment: ""), ownerTag))
             }
         }
+        for dict in endpoints {
+            let ownerTag = (dict["tag"] as? String) ?? ""
+            if ownerTag == tag { continue }
+            if (dict["detour"] as? String) == tag {
+                hits.append(String(format: NSLocalizedString("Endpoint \"%@\" detour", comment: ""), ownerTag))
+            }
+        }
         for sg in SubnetPolicyStore.shared.groups(for: profileID) {
             if sg.tag == tag { continue }
             if sg.defaultOutbound == tag || sg.rules.contains(where: { $0.outboundTag == tag }) {
@@ -470,6 +552,11 @@ public final class ConfigEditorStore: ObservableObject {
             }
         }
         outbounds = current
+        var currentEndpoints = endpoints
+        for i in currentEndpoints.indices where (currentEndpoints[i]["detour"] as? String) == oldTag {
+            currentEndpoints[i]["detour"] = newTag
+        }
+        endpoints = currentEndpoints
 
         if var route = rootObject["route"] as? [String: Any] {
             var routeChanged = false
@@ -549,6 +636,12 @@ public final class ConfigEditorStore: ObservableObject {
             }
         }
         outbounds = current
+        var currentEndpoints = endpoints
+        currentEndpoints.removeAll { ($0["tag"] as? String) == tag }
+        for i in currentEndpoints.indices where (currentEndpoints[i]["detour"] as? String) == tag {
+            currentEndpoints[i].removeValue(forKey: "detour")
+        }
+        endpoints = currentEndpoints
 
         if var route = rootObject["route"] as? [String: Any] {
             var routeChanged = false
@@ -828,7 +921,7 @@ public final class ConfigEditorStore: ObservableObject {
         }
     }
 
-    /// Resolves built-in policy choices (`DIRECT` / `REJECT`) to valid sing-box v1.11.0 outbounds,
+    /// Resolves built-in policy choices (`DIRECT` / `REJECT`) to valid sing-box v1.14.12 outbounds,
     /// auto-creating missing `direct` / `block` built-in outbound definitions so the kernel never errors.
     public func resolveOutboundTag(forPolicyChoice choice: String) -> String {
         let upper = choice.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

@@ -49,6 +49,32 @@ public extension FilePath {
     static var iCloudDirectory = FileManager.default.url(forUbiquityContainerIdentifier: nil)?.appendingPathComponent("Documents", isDirectory: true) ?? URL(string: "stub")!
 }
 
+public extension FilePath {
+    static var serviceErrorURL: URL {
+        sharedDirectory.appendingPathComponent("service_error.txt")
+    }
+
+    static func clearServiceError() {
+        try? FileManager.default.removeItem(at: serviceErrorURL)
+    }
+
+    static func writeServiceError(_ message: String) {
+        try? FileManager.default.createDirectory(at: sharedDirectory, withIntermediateDirectories: true)
+        try? message.write(to: serviceErrorURL, atomically: true, encoding: .utf8)
+    }
+
+    static func readServiceError(clearAfterRead: Bool = true) -> String? {
+        guard let content = try? String(contentsOf: serviceErrorURL, encoding: .utf8) else {
+            return nil
+        }
+        if clearAfterRead {
+            clearServiceError()
+        }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 public extension URL {
     var fileName: String {
         var path = relativePath

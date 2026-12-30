@@ -11,6 +11,8 @@ open class ApplicationDelegate: NSObject, NSApplicationDelegate {
         options.basePath = FilePath.sharedDirectory.relativePath
         options.workingPath = FilePath.workingDirectory.relativePath
         options.tempPath = FilePath.cacheDirectory.relativePath
+        options.fixAndroidStack = false
+        options.crashReportSource = "SFM"
         var error: NSError?
         LibboxSetup(options, &error)
         LibboxSetLocale(Locale.current.identifier)

@@ -8,7 +8,6 @@ import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.hotspot.HotspotRuntimeState
 import com.zsheep.box.hotspot.HotspotShareMode
 import com.zsheep.box.hotspot.RootHotspotManager
-import io.nekohasekai.libbox.Libbox
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,21 +154,39 @@ object VpnController {
         return msg
     }
 
+    fun serviceErrorFile(context: Context): File =
+        File(File(context.applicationContext.filesDir, "libbox").apply { mkdirs() }, "service_error.txt")
+
+    fun writeServiceError(context: Context, message: String) {
+        _lastError.value = message
+        runCatching { serviceErrorFile(context).writeText(message, Charsets.UTF_8) }
+    }
+
+    fun clearServiceError(context: Context) {
+        _lastError.value = null
+        runCatching { serviceErrorFile(context).delete() }
+    }
+
     fun serviceLogFile(context: Context): File {
         val app = context.applicationContext
         val svc = activeService
         if (svc?.isSingleCoreActive() == true) {
             return svc.singleCoreLogFile()
         }
+        val crashLog = File(File(app.filesDir, "working").apply { mkdirs() }, "CrashReport-SFA.log")
+        if (crashLog.exists()) return crashLog
         return File(File(app.filesDir, "libbox").apply { mkdirs() }, "stderr.log")
     }
 
-    fun readServiceError(): String? {
+    fun readServiceError(context: Context? = null): String? {
         val svc = activeService
         if (svc?.isSingleCoreActive() == true) {
             return svc.readSingleCoreError()
         }
-        return _lastError.value?.takeIf { it.isNotEmpty() }
-            ?: runCatching { Libbox.readServiceError()?.value?.takeIf { it.isNotEmpty() } }.getOrNull()
+        _lastError.value?.takeIf { it.isNotEmpty() }?.let { return it }
+        val ctx = context?.applicationContext ?: svc?.applicationContext ?: return null
+        return runCatching {
+            serviceErrorFile(ctx).takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 }

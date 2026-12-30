@@ -46,14 +46,22 @@ import com.zsheep.box.subnet.PhysicalNetworkSelector
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyCoordinator
 import com.zsheep.box.subnet.SubnetPolicyStore
-import io.nekohasekai.libbox.BoxService
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.NetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
@@ -90,7 +98,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var telephonyManager: TelephonyManager? = null
 
     private var commandServer: CommandServer? = null
-    private var boxService: BoxService? = null
+    @Volatile
+    private var serviceStarted: Boolean = false
     private var tunPfd: ParcelFileDescriptor? = null
     private var subnetCoordinator: SubnetPolicyCoordinator? = null
     private lateinit var hotspotManager: RootHotspotManager
@@ -212,7 +221,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         if (singleCoreModeActive) {
             hotspotManager.truncateHelperLog()
         } else {
-            runCatching { commandServer?.resetLog() }
+            runCatching { Libbox.newStandaloneCommandClient()?.clearLogs() }
         }
     }
 
@@ -221,8 +230,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             serviceScope.launch { ClashApiClient.flushDnsCache() }
             return
         }
-        if (boxService == null) return
-        runCatching { commandServer?.writeMessage("(dns) flushing DNS cache (reloading service)") }
+        if (!serviceStarted) return
+        runCatching { commandServer?.writeMessage(LOG_LEVEL_INFO, "(dns) flushing DNS cache (reloading service)") }
         serviceScope.launch { reloadService() }
     }
 
@@ -233,7 +242,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     suspend fun refreshHotspotState(probeRoot: Boolean = true): HotspotRuntimeState {
         val state = hotspotManager.refreshState(
-            vpnActive = boxService != null || singleCoreModeActive,
+            vpnActive = serviceStarted || singleCoreModeActive,
             probeRoot = probeRoot,
         )
         VpnController.updateHotspotState(state)
@@ -242,7 +251,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     suspend fun cleanupHotspotRules(): String {
         val msg = hotspotManager.forceCleanupResiduals { line ->
-            runCatching { commandServer?.writeMessage(line) }
+            runCatching { commandServer?.writeMessage(LOG_LEVEL_INFO, line) }
         }
         VpnController.updateHotspotState(hotspotManager.state.value)
         return msg
@@ -250,7 +259,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private suspend fun startTunnelInternal() {
         lifecycleMutex.withLock {
-            if (boxService != null || singleCoreModeActive) {
+            if (serviceStarted || singleCoreModeActive) {
                 VpnController.updateStatus(VpnConnectionState.STARTED)
                 requestTileUpdate()
                 return
@@ -327,22 +336,37 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         // Standard libbox path for OFF, ROOT_HYBRID_DIRECT, ROOT_TUN_FORWARD, LAN_PROXY, SYSTEM_COMPAT
-        Libbox.clearServiceError()
+        VpnController.clearServiceError(this)
         rotateStderrLogIfNeeded()
-        val stderrFile = VpnController.serviceLogFile(this)
-        Libbox.redirectStderr(stderrFile.absolutePath)
-        Libbox.setMemoryLimit(!prefs.isIgnoreMemoryLimit())
+        val ignoreMemoryLimit = prefs.isIgnoreMemoryLimit()
+        val baseDir = File(filesDir, "libbox").apply { mkdirs() }
+        val workingDir = File(filesDir, "working").apply { mkdirs() }
+        val tempDir = File(cacheDir, "tmp").apply { mkdirs() }
+        runCatching {
+            Libbox.reloadSetupOptions(
+                SetupOptions().apply {
+                    basePath = baseDir.absolutePath
+                    workingPath = workingDir.absolutePath
+                    tempPath = tempDir.absolutePath
+                    fixAndroidStack = true
+                    crashReportSource = "SFA"
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000)
+                    oomKillerEnabled = !ignoreMemoryLimit
+                    oomKillerDisabled = ignoreMemoryLimit
+                },
+            )
+        }
 
-        val server = Libbox.newCommandServer(this, prefs.getMaxLogLines())
+        val server = Libbox.newCommandServer(this, this)
             ?: throw IllegalStateException("Failed to initialize libbox command server.")
         commandServer = server
         server.start()
 
         for (warning in prepResult.warnings) {
-            server.writeMessage("(subnet) $warning")
+            server.writeMessage(LOG_LEVEL_WARN, "(subnet) $warning")
         }
         if (prepResult.injectedTags.isNotEmpty()) {
-            server.writeMessage("(subnet) active group(s): ${prepResult.injectedTags.joinToString(", ")}")
+            server.writeMessage(LOG_LEVEL_INFO, "(subnet) active group(s): ${prepResult.injectedTags.joinToString(", ")}")
         }
 
         lastUpstreamIface = hotspotManager.findUpstreamInterface(bestUnderlyingNetwork)
@@ -352,7 +376,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             vpnActive = true,
         )
         if (!hsDecision.fallbackReason.isNullOrBlank()) {
-            server.writeMessage("(hotspot) ${hsDecision.fallbackReason}")
+            server.writeMessage(LOG_LEVEL_WARN, "(hotspot) ${hsDecision.fallbackReason}")
         }
         val effectiveHotspotConfig = hotspotConfig.copy(mode = hsDecision.effectiveMode)
         val hotspotIp = if (effectiveHotspotConfig.enabled && effectiveHotspotConfig.mode == HotspotShareMode.LAN_PROXY) {
@@ -366,29 +390,26 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             hotspotIp = hotspotIp,
         )
         for (warning in hsPrep.warnings) {
-            server.writeMessage("(hotspot) $warning")
+            server.writeMessage(LOG_LEVEL_WARN, "(hotspot) $warning")
         }
         if (hsPrep.injectedInboundTags.isNotEmpty()) {
-            server.writeMessage("(hotspot) injected inbound(s): ${hsPrep.injectedInboundTags.joinToString(", ")}")
+            server.writeMessage(LOG_LEVEL_INFO, "(hotspot) injected inbound(s): ${hsPrep.injectedInboundTags.joinToString(", ")}")
         }
 
-        val service = Libbox.newService(hsPrep.kernelJSON, this)
-            ?: throw IllegalStateException("Failed to create sing-box service.")
-        boxService = service
-        service.start()
-        server.setService(service)
+        server.startOrReloadService(hsPrep.kernelJSON, OverrideOptions())
+        serviceStarted = true
 
         subnetCoordinator = SubnetPolicyCoordinator(
             context = applicationContext,
             profileId = profile.id,
             debounceMs = 400L,
-            logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
+            logger = { msg -> runCatching { commandServer?.writeMessage(LOG_LEVEL_INFO, msg) } },
         ).also { it.start() }
 
         val hsState = hotspotManager.applyAfterTunnelStarted(
             baseKernelJSON = prepResult.kernelJSON,
             preResolvedDecision = hsDecision,
-            logger = { msg -> runCatching { commandServer?.writeMessage(msg) } },
+            logger = { msg -> runCatching { commandServer?.writeMessage(LOG_LEVEL_INFO, msg) } },
         )
         VpnController.updateHotspotState(hsState)
     }
@@ -400,16 +421,17 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         unregisterDefaultInterfaceCallback()
         if (::hotspotManager.isInitialized) {
             hotspotManager.stopAndCleanup { msg ->
-                runCatching { commandServer?.writeMessage(msg) }
+                runCatching { commandServer?.writeMessage(LOG_LEVEL_INFO, msg) }
             }
             VpnController.updateHotspotState(hotspotManager.state.value)
         }
         ClashApiClient.clearActiveEndpoint()
         subnetCoordinator?.stop()
         subnetCoordinator = null
-        runCatching { commandServer?.setService(null) }
-        runCatching { boxService?.close() }
-        boxService = null
+        if (serviceStarted) {
+            runCatching { commandServer?.closeService() }
+            serviceStarted = false
+        }
         runCatching { tunPfd?.close() }
         tunPfd = null
         runCatching { commandServer?.close() }
@@ -430,9 +452,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
         runCatching { subnetCoordinator?.stop() }
         subnetCoordinator = null
-        runCatching { commandServer?.setService(null) }
-        runCatching { boxService?.close() }
-        boxService = null
+        if (serviceStarted) {
+            runCatching { commandServer?.closeService() }
+            serviceStarted = false
+        }
         runCatching { tunPfd?.close() }
         tunPfd = null
         runCatching { commandServer?.close() }
@@ -500,6 +523,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     // --- PlatformInterface ---
 
+    override fun localDNSTransport(): LocalDNSTransport? = null
+
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -529,10 +554,15 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
 
         if (options.autoRoute) {
-            runCatching { options.dnsServerAddress?.value }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { builder.addDnsServer(it) }
+            runCatching {
+                val dnsIter = options.dnsServerAddress
+                while (dnsIter != null && dnsIter.hasNext()) {
+                    val server = dnsIter.next()?.trim().orEmpty()
+                    if (server.isNotEmpty()) {
+                        builder.addDnsServer(server)
+                    }
+                }
+            }
 
             val excludeDefault = prefs.isExcludeDefaultRoute()
             val useSubRanges = prefs.isAutoRouteUseSubRanges()
@@ -759,35 +789,31 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         builder.addRoute("8000::", 1)
     }
 
-    override fun useProcFS(): Boolean = false
-
     override fun findConnectionOwner(
         ipProtocol: Int,
         sourceAddress: String,
         sourcePort: Int,
         destinationAddress: String,
         destinationPort: Int,
-    ): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return Process.INVALID_UID
-        return runCatching {
+    ): ConnectionOwner {
+        val owner = ConnectionOwner()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return owner
+        val uid = runCatching {
             val src = InetSocketAddress(sourceAddress, sourcePort)
             val dst = InetSocketAddress(destinationAddress, destinationPort)
             connectivityManager.getConnectionOwnerUid(ipProtocol, src, dst)
         }.getOrDefault(Process.INVALID_UID)
-    }
-
-    override fun packageNameByUid(uid: Int): String =
-        packageManager.getPackagesForUid(uid)?.firstOrNull() ?: ""
-
-    override fun uidByPackageName(packageName: String): Int =
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0)).uid
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getApplicationInfo(packageName, 0).uid
+        if (uid != Process.INVALID_UID) {
+            owner.userId = uid
+            val pkgs = runCatching { packageManager.getPackagesForUid(uid)?.toList().orEmpty() }
+                .getOrDefault(emptyList())
+            if (pkgs.isNotEmpty()) {
+                owner.setAndroidPackageNames(StringListIterator(pkgs))
+                owner.processPath = pkgs.first()
             }
-        }.getOrDefault(Process.INVALID_UID)
+        }
+        return owner
+    }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         interfaceListener = listener
@@ -996,7 +1022,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             if (upstreamChanged) {
                 lastUpstreamIface = ifaceName
                 runCatching {
-                    commandServer?.writeMessage("(network) upstream changed: $prevUpstream -> $ifaceName; closing stale connections")
+                    commandServer?.writeMessage(LOG_LEVEL_INFO, "(network) upstream changed: $prevUpstream -> $ifaceName; closing stale connections")
                 }
                 runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
             } else if (prevUpstream.isNullOrEmpty()) {
@@ -1118,6 +1144,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun underNetworkExtension(): Boolean = false
 
+    override fun underAppStore(): Boolean = false
+
     override fun includeAllNetworks(): Boolean = false
 
     override fun clearDNSCache() = Unit
@@ -1135,23 +1163,62 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     override fun sendNotification(notification: io.nekohasekai.libbox.Notification) {
         val title = notification.title ?: getString(R.string.app_name)
         val body = notification.body ?: ""
-        commandServer?.writeMessage("(notification) $title: $body")
+        commandServer?.writeMessage(LOG_LEVEL_INFO, "(notification) $title: $body")
     }
 
-    override fun writeLog(message: String?) {
-        if (!message.isNullOrEmpty()) {
-            runCatching { commandServer?.writeMessage(message) }
-        }
+    override fun cancelNotification(identifier: String, typeID: Int) = Unit
+
+    override fun startNeighborMonitor(listener: NeighborUpdateListener) = Unit
+
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener) = Unit
+
+    override fun registerMyInterface(name: String) = Unit
+
+    override fun usePlatformShell(): Boolean = false
+
+    override fun checkPlatformShell() {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun openShellSession(
+        user: PlatformUser?,
+        command: String,
+        environ: StringIterator?,
+        term: String,
+        rows: Int,
+        cols: Int,
+    ): ShellSession {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun lookupUser(username: String): PlatformUser {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun lookupSFTPServer(): String {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun readSystemSSHHostKey(): String {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun tailscaleHostname(): String = ""
+
+    override fun usePlatformBridge(): Boolean = false
+
+    override fun createBridge(options: BridgeOptions?): BridgeSession {
+        throw UnsupportedOperationException("not supported")
     }
 
     // --- CommandServerHandler ---
 
-    override fun serviceReload() {
-        serviceScope.launch { reloadService() }
+    override fun serviceStop() {
+        requestStop()
     }
 
-    override fun postServiceClose() {
-        requestStop()
+    override fun serviceReload() {
+        serviceScope.launch { reloadService() }
     }
 
     override fun getSystemProxyStatus(): SystemProxyStatus =
@@ -1164,8 +1231,23 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         prefs.setSystemProxyEnabled(isEnabled)
     }
 
+    override fun triggerNativeCrash() {
+        throw RuntimeException("native crash triggered by command server")
+    }
+
+    override fun writeDebugMessage(message: String) {
+        if (message.isNotEmpty()) {
+            runCatching { commandServer?.writeMessage(LOG_LEVEL_DEBUG, message) }
+        }
+    }
+
+    override fun connectSSHAgent(): Int {
+        throw UnsupportedOperationException("not supported")
+    }
+
     private fun writeServiceError(message: String) {
-        runCatching { Libbox.writeServiceError(message) }
+        runCatching { commandServer?.setError(message) }
+        VpnController.writeServiceError(this, message)
     }
 
     private class StringListIterator(private val items: List<String>) : StringIterator {
@@ -1187,6 +1269,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         const val ACTION_RELOAD = "com.zsheep.box.action.RELOAD"
         const val ACTION_FLUSH_DNS = "com.zsheep.box.action.FLUSH_DNS"
         private const val NOTIFICATION_ID = 1001
+        private const val LOG_LEVEL_WARN = 3
+        private const val LOG_LEVEL_INFO = 4
+        private const val LOG_LEVEL_DEBUG = 5
         // Linux <net/if.h> interface flags (not exposed in public Android SDK OsConstants)
         private const val IFF_UP = 0x1
         private const val IFF_BROADCAST = 0x2

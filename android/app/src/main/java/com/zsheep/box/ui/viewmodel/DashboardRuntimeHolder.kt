@@ -183,8 +183,7 @@ class DashboardRuntimeHolder(context: Context) {
                 Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
             }.onSuccess { result ->
                 if (result != null) {
-                    // sing-box v1.11.0 Selector.NewConnectionEx does not track routed connections in
-                    // interruptGroup; close active sockets explicitly so switched node applies immediately.
+                    // Close active sockets explicitly after group switch so the new node takes effect immediately.
                     runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
                     groupsClient.markGroupSelected(groupTag, outboundTag)
                 }

@@ -113,12 +113,7 @@ public struct DashboardView: View {
         }
 
         private nonisolated func checkServiceError() async {
-            var error: NSError?
-            let message = LibboxReadServiceError(&error)
-            if error != nil {
-                return
-            }
-            guard let messageValue = message?.value, !messageValue.isEmpty else {
+            guard let messageValue = FilePath.readServiceError(clearAfterRead: true) else {
                 return
             }
             await MainActor.run {
@@ -127,9 +122,7 @@ public struct DashboardView: View {
         }
 
         private nonisolated func handleDisconnectNotice() async {
-            var error: NSError?
-            let serviceError = LibboxReadServiceError(&error)
-            if error == nil, let messageValue = serviceError?.value, !messageValue.isEmpty {
+            if let messageValue = FilePath.readServiceError(clearAfterRead: true) {
                 await MainActor.run {
                     alert = Alert(title: Text("Service Error"), message: Text(messageValue))
                 }

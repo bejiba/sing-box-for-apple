@@ -1002,7 +1002,7 @@ fun CoreScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
-    val version = remember { runCatching { Libbox.version() }.getOrDefault("1.11.0") }
+    val version = remember { runCatching { Libbox.version() }.getOrDefault("1.14.12") }
     var workingSize by remember { mutableStateOf("...") }
     var refreshKey by remember { mutableStateOf(0) }
     var resetFeedback by remember { mutableStateOf<String?>(null) }

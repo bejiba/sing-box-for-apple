@@ -330,15 +330,15 @@ public class CommandClient: ObservableObject {
         let clientOptions = LibboxCommandClientOptions()
         switch connectionType {
         case .status:
-            clientOptions.command = LibboxCommandStatus
+            clientOptions.addCommand(LibboxCommandStatus)
         case .groups:
-            clientOptions.command = LibboxCommandGroup
+            clientOptions.addCommand(LibboxCommandGroup)
         case .log:
-            clientOptions.command = LibboxCommandLog
+            clientOptions.addCommand(LibboxCommandLog)
         case .clashMode:
-            clientOptions.command = LibboxCommandClashMode
+            clientOptions.addCommand(LibboxCommandClashMode)
         case .connections:
-            clientOptions.command = LibboxCommandConnections
+            clientOptions.addCommand(LibboxCommandConnections)
         }
         clientOptions.statusInterval = Int64(2 * NSEC_PER_SEC)
         guard let client = LibboxNewCommandClient(clientHandler(self), clientOptions) else {
@@ -375,6 +375,7 @@ public class CommandClient: ObservableObject {
                 if commandClient.connectionType == .log {
                     commandClient.logList = []
                 } else if commandClient.connectionType == .connections {
+                    commandClient.rawConnections = LibboxNewConnections()
                     commandClient.resetProxySpeedTracking(clearSpeed: false)
                 }
                 commandClient.isConnected = true
@@ -397,19 +398,23 @@ public class CommandClient: ObservableObject {
             }
         }
 
+        func setDefaultLogLevel(_: Int32) {}
+
         func clearLogs() {
             DispatchQueue.main.async { [weak self] in
                 self?.commandClient?.logList.removeAll()
             }
         }
 
-        func writeLogs(_ messageList: (any LibboxStringIteratorProtocol)?) {
+        func writeLogs(_ messageList: (any LibboxLogIteratorProtocol)?) {
             guard let messageList else {
                 return
             }
             var incoming: [String] = []
             while messageList.hasNext() {
-                incoming.append(messageList.next())
+                if let entry = messageList.next(), !entry.message.isEmpty {
+                    incoming.append(entry.message)
+                }
             }
             guard !incoming.isEmpty else {
                 return
@@ -446,6 +451,8 @@ public class CommandClient: ObservableObject {
             }
         }
 
+        func writeOutbounds(_: (any LibboxOutboundGroupItemIteratorProtocol)?) {}
+
         func initializeClashMode(_ modeList: LibboxStringIteratorProtocol?, currentMode: String?) {
             let modes = modeList?.toArray() ?? []
             let mode = currentMode ?? ""
@@ -465,15 +472,19 @@ public class CommandClient: ObservableObject {
             }
         }
 
-        func write(_ message: LibboxConnections?) {
-            guard let message, let commandClient else {
+        func write(_ events: LibboxConnectionEvents?) {
+            guard let events else {
                 return
             }
-            let observations = commandClient.extractObservations(message)
-            let connections = commandClient.filterConnections(message)
             DispatchQueue.main.async { [weak self] in
                 guard let commandClient = self?.commandClient else { return }
-                commandClient.rawConnections = message
+                guard let container = commandClient.rawConnections ?? LibboxNewConnections() else {
+                    return
+                }
+                container.apply(events)
+                let observations = commandClient.extractObservations(container)
+                let connections = commandClient.filterConnections(container)
+                commandClient.rawConnections = container
                 commandClient.activeConnectionCount = observations.activeNonDNSCount
                 commandClient.updateProxySpeeds(from: observations.activeProxySamples)
                 commandClient.mergeObservedDNS(observations.observedDNS)

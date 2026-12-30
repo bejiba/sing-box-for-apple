@@ -235,7 +235,7 @@ fun VisualProxiesScreen(
                 SectionHeader(l10n("Share Links", "节点分享链接"))
                 GroupedCard(contentPadding = PaddingValues(12.dp)) {
                     Text(
-                        text = "ss:// · vmess:// · vless:// · trojan:// · hysteria:// · hy2://",
+                        text = "ss:// · vmess:// · vless:// · trojan:// · hysteria:// · hy2:// · anytls:// · tuic:// · socks:// · http(s):// · ssh:// · naive+https/quic:// · wg:// · wireguard:// · .conf",
                         fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.tertiaryText,
@@ -558,7 +558,7 @@ private fun ProxyEditorModal(
                             validationError = l10n("Tag is required.", "名称不能为空。")
                             return@TextButton
                         }
-                        if (draft.server.isBlank()) {
+                        if (draft.type != "wireguard" && draft.server.isBlank()) {
                             validationError = l10n("Server address is required.", "服务器地址不能为空。")
                             return@TextButton
                         }
@@ -604,22 +604,24 @@ private fun ProxyEditorModal(
             item {
                 SectionHeader(l10n("Server Info", "服务器信息"))
                 GroupedCard {
-                    FormTextFieldRow(
-                        label = l10n("Address", "地址"),
-                        value = draft.server,
-                        onValueChange = { draft = draft.copy(server = it) },
-                        placeholder = l10n("Required", "必填"),
-                        monospace = true,
-                    )
-                    CardDivider()
-                    FormTextFieldRow(
-                        label = l10n("Port", "端口"),
-                        value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit) },
-                        placeholder = "443",
-                        keyboardType = KeyboardType.Number,
-                        monospace = true,
-                    )
+                    if (draft.type != "wireguard") {
+                        FormTextFieldRow(
+                            label = l10n("Address", "地址"),
+                            value = draft.server,
+                            onValueChange = { draft = draft.copy(server = it) },
+                            placeholder = l10n("Required", "必填"),
+                            monospace = true,
+                        )
+                        CardDivider()
+                        FormTextFieldRow(
+                            label = l10n("Port", "端口"),
+                            value = portText,
+                            onValueChange = { portText = it.filter(Char::isDigit) },
+                            placeholder = "443",
+                            keyboardType = KeyboardType.Number,
+                            monospace = true,
+                        )
+                    }
                     when (draft.type) {
                         "shadowsocks" -> {
                             CardDivider()
@@ -822,6 +824,344 @@ private fun ProxyEditorModal(
                                 monospace = true,
                             )
                         }
+                        "anytls" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                placeholder = l10n("Required", "必填"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Idle Check",
+                                value = draft.anytlsIdleCheckInterval,
+                                onValueChange = { draft = draft.copy(anytlsIdleCheckInterval = it) },
+                                placeholder = "30s",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Idle Timeout",
+                                value = draft.anytlsIdleTimeout,
+                                onValueChange = { draft = draft.copy(anytlsIdleTimeout = it) },
+                                placeholder = "30s",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Min Idle Session",
+                                value = draft.anytlsMinIdleSession,
+                                onValueChange = { draft = draft.copy(anytlsMinIdleSession = it.filter(Char::isDigit)) },
+                                placeholder = "0",
+                                keyboardType = KeyboardType.Number,
+                            )
+                        }
+                        "tuic" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "UUID",
+                                value = draft.uuid,
+                                onValueChange = { draft = draft.copy(uuid = it) },
+                                placeholder = l10n("Required", "必填"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Congestion Control",
+                                value = draft.tuicCongestionControl,
+                                onValueChange = { draft = draft.copy(tuicCongestionControl = it) },
+                                placeholder = "bbr / cubic / new_reno",
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "UDP Relay Mode",
+                                value = draft.tuicUdpRelayMode,
+                                onValueChange = { draft = draft.copy(tuicUdpRelayMode = it) },
+                                placeholder = "native / quic",
+                            )
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "UDP over Stream",
+                                checked = draft.tuicUdpOverStream,
+                                onCheckedChange = { draft = draft.copy(tuicUdpOverStream = it) },
+                            )
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "Zero RTT Handshake",
+                                checked = draft.tuicZeroRtt,
+                                onCheckedChange = { draft = draft.copy(tuicZeroRtt = it) },
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Heartbeat",
+                                value = draft.tuicHeartbeat,
+                                onValueChange = { draft = draft.copy(tuicHeartbeat = it) },
+                                placeholder = "10s",
+                            )
+                        }
+                        "socks" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Version",
+                                value = draft.socksVersion,
+                                onValueChange = { draft = draft.copy(socksVersion = it) },
+                                placeholder = "5 / 4a / 4",
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Username", "用户名"),
+                                value = draft.username,
+                                onValueChange = { draft = draft.copy(username = it) },
+                                placeholder = l10n("Optional", "可选"),
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "UDP over TCP",
+                                checked = draft.udpOverTcp,
+                                onCheckedChange = { draft = draft.copy(udpOverTcp = it) },
+                            )
+                        }
+                        "http" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Username", "用户名"),
+                                value = draft.username,
+                                onValueChange = { draft = draft.copy(username = it) },
+                                placeholder = l10n("Optional", "可选"),
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Path",
+                                value = draft.httpPath,
+                                onValueChange = { draft = draft.copy(httpPath = it) },
+                                placeholder = "/",
+                                monospace = true,
+                            )
+                        }
+                        "ssh" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "User",
+                                value = draft.sshUser,
+                                onValueChange = { draft = draft.copy(sshUser = it) },
+                                placeholder = "root",
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Private Key",
+                                value = draft.sshPrivateKey,
+                                onValueChange = { draft = draft.copy(sshPrivateKey = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Passphrase",
+                                value = draft.sshPrivateKeyPassphrase,
+                                onValueChange = { draft = draft.copy(sshPrivateKeyPassphrase = it) },
+                                placeholder = l10n("Optional", "可选"),
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Host Key",
+                                value = draft.sshHostKey,
+                                onValueChange = { draft = draft.copy(sshHostKey = it) },
+                                placeholder = "comma-separated",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Client Version",
+                                value = draft.sshClientVersion,
+                                onValueChange = { draft = draft.copy(sshClientVersion = it) },
+                                placeholder = "SSH-2.0-...",
+                            )
+                        }
+                        "shadowtls" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Version",
+                                value = draft.shadowTlsVersion,
+                                onValueChange = { draft = draft.copy(shadowTlsVersion = it.filter(Char::isDigit)) },
+                                placeholder = "3",
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                monospace = true,
+                            )
+                        }
+                        "naive" -> {
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Username", "用户名"),
+                                value = draft.username,
+                                onValueChange = { draft = draft.copy(username = it) },
+                                placeholder = l10n("Optional", "可选"),
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = l10n("Password", "密码"),
+                                value = draft.password,
+                                onValueChange = { draft = draft.copy(password = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "QUIC",
+                                checked = draft.naiveQuic,
+                                onCheckedChange = { draft = draft.copy(naiveQuic = it) },
+                            )
+                            if (draft.naiveQuic) {
+                                CardDivider()
+                                FormTextFieldRow(
+                                    label = "QUIC Congestion",
+                                    value = draft.naiveQuicCongestionControl,
+                                    onValueChange = { draft = draft.copy(naiveQuicCongestionControl = it) },
+                                    placeholder = "bbr / bbr2 / cubic / reno",
+                                )
+                            }
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Concurrency",
+                                value = draft.naiveInsecureConcurrency,
+                                onValueChange = { draft = draft.copy(naiveInsecureConcurrency = it.filter(Char::isDigit)) },
+                                placeholder = "0",
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "UDP over TCP",
+                                checked = draft.udpOverTcp,
+                                onCheckedChange = { draft = draft.copy(udpOverTcp = it) },
+                            )
+                        }
+                        "wireguard" -> {
+                            FormTextFieldRow(
+                                label = "Local Address",
+                                value = draft.wgAddress,
+                                onValueChange = { draft = draft.copy(wgAddress = it) },
+                                placeholder = "172.16.0.2/32",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Private Key",
+                                value = draft.wgPrivateKey,
+                                onValueChange = { draft = draft.copy(wgPrivateKey = it) },
+                                placeholder = l10n("Required", "必填"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "MTU",
+                                value = draft.wgMtu,
+                                onValueChange = { draft = draft.copy(wgMtu = it.filter(Char::isDigit)) },
+                                placeholder = "1408",
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Listen Port",
+                                value = draft.wgListenPort,
+                                onValueChange = { draft = draft.copy(wgListenPort = it.filter(Char::isDigit)) },
+                                placeholder = l10n("Optional", "可选"),
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Peer Address",
+                                value = draft.wgPeerAddress,
+                                onValueChange = { draft = draft.copy(wgPeerAddress = it) },
+                                placeholder = "example.com",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Peer Port",
+                                value = draft.wgPeerPort,
+                                onValueChange = { draft = draft.copy(wgPeerPort = it.filter(Char::isDigit)) },
+                                placeholder = "51820",
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Peer Public Key",
+                                value = draft.wgPeerPublicKey,
+                                onValueChange = { draft = draft.copy(wgPeerPublicKey = it) },
+                                placeholder = l10n("Required", "必填"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Pre-Shared Key",
+                                value = draft.wgPeerPresharedKey,
+                                onValueChange = { draft = draft.copy(wgPeerPresharedKey = it) },
+                                placeholder = l10n("Optional", "可选"),
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Allowed IPs",
+                                value = draft.wgPeerAllowedIps,
+                                onValueChange = { draft = draft.copy(wgPeerAllowedIps = it) },
+                                placeholder = "0.0.0.0/0,::/0",
+                                monospace = true,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Keepalive (s)",
+                                value = draft.wgPeerKeepalive,
+                                onValueChange = { draft = draft.copy(wgPeerKeepalive = it.filter(Char::isDigit)) },
+                                placeholder = l10n("Optional", "可选"),
+                                keyboardType = KeyboardType.Number,
+                            )
+                            CardDivider()
+                            FormTextFieldRow(
+                                label = "Reserved",
+                                value = draft.wgPeerReserved,
+                                onValueChange = { draft = draft.copy(wgPeerReserved = it) },
+                                placeholder = "0,0,0",
+                                monospace = true,
+                            )
+                        }
                     }
                     CardDivider()
                     FormValueRow(
@@ -837,10 +1177,17 @@ private fun ProxyEditorModal(
                             "填写端口跳跃（如 20000:50000，支持用 - 分隔并自动转为 :）后，保存时将自动省略单端口 server_port 以避免 sing-box 冲突。",
                         ),
                     )
+                } else if (draft.type == "wireguard") {
+                    SectionFooter(
+                        l10n(
+                            "Stored under top-level endpoints for sing-box v1.14. Additional peers in JSON are preserved losslessly.",
+                            "WireGuard 将保存在顶层 endpoints 数组中以适配 sing-box v1.14，多余 peer 字段会无损保留。",
+                        ),
+                    )
                 }
             }
 
-            if (draft.type != "shadowsocks") {
+            if (draft.type !in setOf("shadowsocks", "socks", "ssh", "wireguard")) {
                 item {
                     SectionHeader(l10n("Advanced / TLS & Transport", "高级选项 / TLS 与传输层"))
                     GroupedCard {
@@ -908,6 +1255,30 @@ private fun ProxyEditorModal(
                                         monospace = true,
                                     )
                                 }
+                            }
+                            CardDivider()
+                            SettingSwitchRow(
+                                title = "ECH",
+                                checked = draft.echEnabled,
+                                onCheckedChange = { draft = draft.copy(echEnabled = it) },
+                            )
+                            if (draft.echEnabled) {
+                                CardDivider()
+                                FormTextFieldRow(
+                                    label = "ECH Query SNI",
+                                    value = draft.echQueryServerName,
+                                    onValueChange = { draft = draft.copy(echQueryServerName = it) },
+                                    placeholder = "query_server_name",
+                                    monospace = true,
+                                )
+                                CardDivider()
+                                FormTextFieldRow(
+                                    label = "ECH Config",
+                                    value = draft.echConfig,
+                                    onValueChange = { draft = draft.copy(echConfig = it) },
+                                    placeholder = "Base64 / PEM (optional)",
+                                    monospace = true,
+                                )
                             }
                         }
                         if (draft.type in setOf("vmess", "vless", "trojan")) {

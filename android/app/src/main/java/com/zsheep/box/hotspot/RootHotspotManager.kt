@@ -180,7 +180,7 @@ class RootHotspotManager(context: Context) {
     }
 
     /**
-     * Resolves the effective hotspot mode BEFORE Libbox.newService() so we never bind
+     * Resolves the effective hotspot mode BEFORE commandServer.startOrReloadService() so we never bind
      * redir/dns ports inside both libbox and the standalone Root helper simultaneously.
      */
     suspend fun resolveEffectiveModeForStart(

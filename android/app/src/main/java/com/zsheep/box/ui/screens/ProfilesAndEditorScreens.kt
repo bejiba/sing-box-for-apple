@@ -113,8 +113,8 @@ private val DEFAULT_MINIMAL_CONFIG = """
   },
   "dns": {
     "servers": [
-      { "tag": "remote", "address": "https://dns.google/dns-query", "address_resolver": "local" },
-      { "tag": "local", "address": "223.5.5.5", "detour": "direct" }
+      { "tag": "remote", "type": "https", "server": "dns.google", "path": "/dns-query", "domain_resolver": "local" },
+      { "tag": "local", "type": "udp", "server": "223.5.5.5", "detour": "direct" }
     ]
   },
   "inbounds": [
@@ -558,7 +558,7 @@ fun NewProfileScreen(
                 GroupedCard {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = "ss:// / vmess:// / vless:// / trojan:// / hy2://",
+                            text = "ss:// · vmess:// · vless:// · trojan:// · hy/hy2:// · anytls:// · tuic:// · socks:// · http(s):// · ssh:// · naive+https/quic:// · wg:// · .conf",
                             fontSize = 11.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = colors.tertiaryText,
@@ -605,6 +605,10 @@ fun NewProfileScreen(
                                             }
                                             val root = JSONObject(DEFAULT_MINIMAL_CONFIG)
                                             val tags = parsed.outbounds.map { it.getString("tag") }
+                                            val regularOutbounds = parsed.outbounds.filterNot {
+                                                it.optString("type", "").lowercase() == "wireguard"
+                                            }
+                                            val wgEndpoints = parsed.endpoints
                                             val selector = JSONObject().apply {
                                                 put("type", "selector")
                                                 put("tag", "proxy")
@@ -612,10 +616,13 @@ fun NewProfileScreen(
                                             }
                                             val combined = ArrayList<JSONObject>()
                                             combined.add(selector)
-                                            combined.addAll(parsed.outbounds)
+                                            combined.addAll(regularOutbounds)
                                             combined.add(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
                                             combined.add(JSONObject().apply { put("type", "block"); put("tag", "block") })
                                             root.put("outbounds", JSONArray(combined))
+                                            if (wgEndpoints.isNotEmpty()) {
+                                                root.put("endpoints", JSONArray(wgEndpoints))
+                                            }
                                             ConfigJSONHelper.serializeRoot(root)
                                         }
                                         else -> DEFAULT_MINIMAL_CONFIG

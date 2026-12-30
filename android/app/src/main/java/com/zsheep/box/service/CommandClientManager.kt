@@ -8,8 +8,11 @@ import com.zsheep.box.hotspot.ClashApiClient
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.Connections
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
@@ -113,6 +116,7 @@ class BoxCommandClient(
 
     private var commandClient: CommandClient? = null
     private var connectJob: Job? = null
+    private val connectionsLock = Any()
     private var rawConnections: Connections? = null
     private var rawClashConnections: List<ConnectionItemModel>? = null
     private var prevStatusTsMs: Long = 0L
@@ -183,13 +187,15 @@ class BoxCommandClient(
                 return@launch
             }
             val options = CommandClientOptions().apply {
-                command = when (type) {
-                    BoxCommandType.STATUS -> Libbox.CommandStatus
-                    BoxCommandType.GROUPS -> Libbox.CommandGroup
-                    BoxCommandType.LOG -> Libbox.CommandLog
-                    BoxCommandType.CLASH_MODE -> Libbox.CommandClashMode
-                    BoxCommandType.CONNECTIONS -> Libbox.CommandConnections
-                }
+                addCommand(
+                    when (type) {
+                        BoxCommandType.STATUS -> Libbox.CommandStatus
+                        BoxCommandType.GROUPS -> Libbox.CommandGroup
+                        BoxCommandType.LOG -> Libbox.CommandLog
+                        BoxCommandType.CLASH_MODE -> Libbox.CommandClashMode
+                        BoxCommandType.CONNECTIONS -> Libbox.CommandConnections
+                    },
+                )
                 statusInterval = 2L * 1_000_000_000L
             }
             val client = Libbox.newCommandClient(HandlerImpl(), options) ?: return@launch
@@ -265,8 +271,10 @@ class BoxCommandClient(
             _connections.value = filterClashConnections(clashList)
             return
         }
-        val msg = rawConnections ?: return
-        _connections.value = convertFilteredConnections(msg)
+        synchronized(connectionsLock) {
+            val msg = rawConnections ?: return
+            _connections.value = convertFilteredConnections(msg)
+        }
     }
 
     private suspend fun runSingleCorePollingLoop() {
@@ -569,6 +577,9 @@ class BoxCommandClient(
             if (type == BoxCommandType.LOG) {
                 _logList.value = emptyList()
             } else if (type == BoxCommandType.CONNECTIONS) {
+                synchronized(connectionsLock) {
+                    rawConnections = Libbox.newConnections()
+                }
                 speedTracker.reset(clearSpeed = false)
             }
             _isConnected.value = true
@@ -586,15 +597,18 @@ class BoxCommandClient(
             }
         }
 
+        override fun setDefaultLogLevel(level: Int) = Unit
+
         override fun clearLogs() {
             _logList.value = emptyList()
         }
 
-        override fun writeLogs(messageList: StringIterator?) {
+        override fun writeLogs(messageList: LogIterator?) {
             if (messageList == null) return
             val incoming = ArrayList<String>()
             while (messageList.hasNext()) {
-                messageList.next()?.let { incoming.add(it) }
+                val entry = messageList.next() ?: continue
+                entry.message?.takeIf { it.isNotEmpty() }?.let { incoming.add(it) }
             }
             if (incoming.isEmpty()) return
             val merged = (_logList.value + incoming)
@@ -669,6 +683,8 @@ class BoxCommandClient(
             _groups.value = next
         }
 
+        override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+
         override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {
             val modes = ArrayList<String>()
             while (modeList != null && modeList.hasNext()) {
@@ -682,8 +698,13 @@ class BoxCommandClient(
             if (newMode != null) _clashMode.value = newMode
         }
 
-        override fun writeConnections(message: Connections?) {
-            if (message != null) processConnections(message)
+        override fun writeConnectionEvents(events: ConnectionEvents?) {
+            if (events == null) return
+            synchronized(connectionsLock) {
+                val container = rawConnections ?: Libbox.newConnections().also { rawConnections = it }
+                container.applyEvents(events)
+                processConnections(container)
+            }
         }
     }
 }

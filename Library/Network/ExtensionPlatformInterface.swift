@@ -49,11 +49,20 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         if options.getAutoRoute() {
             settings.mtu = NSNumber(value: options.getMTU())
 
-            let dnsServer = try options.getDNSServerAddress()
-            let dnsSettings = NEDNSSettings(servers: [dnsServer.value])
-            dnsSettings.matchDomains = [""]
-            dnsSettings.matchDomainsNoSearch = true
-            settings.dnsSettings = dnsSettings
+            let dnsServerIterator = try options.getDNSServerAddress()
+            var dnsServers: [String] = []
+            while dnsServerIterator.hasNext() {
+                let server = dnsServerIterator.next()
+                if !server.isEmpty {
+                    dnsServers.append(server)
+                }
+            }
+            if !dnsServers.isEmpty {
+                let dnsSettings = NEDNSSettings(servers: dnsServers)
+                dnsSettings.matchDomains = [""]
+                dnsSettings.matchDomainsNoSearch = true
+                settings.dnsSettings = dnsSettings
+            }
 
             var ipv4Address: [String] = []
             var ipv4Mask: [String] = []
@@ -214,33 +223,66 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         }
     }
 
-    public func usePlatformAutoDetectControl() -> Bool {
+    public func localDNSTransport() -> (any LibboxLocalDNSTransportProtocol)? {
+        nil
+    }
+
+    public func usePlatformAutoDetectInterfaceControl() -> Bool {
         false
     }
 
-    public func autoDetectControl(_: Int32) throws {}
+    public func autoDetectInterfaceControl(_: Int32) throws {}
 
-    public func findConnectionOwner(_: Int32, sourceAddress _: String?, sourcePort _: Int32, destinationAddress _: String?, destinationPort _: Int32, ret0_ _: UnsafeMutablePointer<Int32>?) throws {
+    public func findConnectionOwner(_: Int32, sourceAddress _: String?, sourcePort _: Int32, destinationAddress _: String?, destinationPort _: Int32) throws -> LibboxConnectionOwner {
         throw NSError(domain: "not implemented", code: 0)
     }
 
-    public func packageName(byUid _: Int32, error _: NSErrorPointer) -> String {
+    public func underAppStore() -> Bool {
+        false
+    }
+
+    public func startNeighborMonitor(_: (any LibboxNeighborUpdateListenerProtocol)?) throws {}
+
+    public func closeNeighborMonitor(_: (any LibboxNeighborUpdateListenerProtocol)?) throws {}
+
+    public func registerMyInterface(_: String?) {}
+
+    public func usePlatformShell() -> Bool {
+        false
+    }
+
+    public func checkPlatformShell() throws {
+        throw NSError(domain: "not supported", code: 0)
+    }
+
+    public func openShellSession(_: LibboxPlatformUser?, command _: String?, environ _: (any LibboxStringIteratorProtocol)?, term _: String?, rows _: Int32, cols _: Int32) throws -> any LibboxShellSessionProtocol {
+        throw NSError(domain: "not supported", code: 0)
+    }
+
+    public func lookupUser(_: String?) throws -> LibboxPlatformUser {
+        throw NSError(domain: "not supported", code: 0)
+    }
+
+    public func lookupSFTPServer(_ error: NSErrorPointer) -> String {
+        error?.pointee = NSError(domain: "not supported", code: 0)
+        return ""
+    }
+
+    public func readSystemSSHHostKey(_ error: NSErrorPointer) -> String {
+        error?.pointee = NSError(domain: "not supported", code: 0)
+        return ""
+    }
+
+    public func tailscaleHostname() -> String {
         ""
     }
 
-    public func uid(byPackageName _: String?, ret0_ _: UnsafeMutablePointer<Int32>?) throws {
-        throw NSError(domain: "not implemented", code: 0)
-    }
-
-    public func useProcFS() -> Bool {
+    public func usePlatformBridge() -> Bool {
         false
     }
 
-    public func writeLog(_ message: String?) {
-        guard let message else {
-            return
-        }
-        tunnel.writeMessage(message)
+    public func createBridge(_: LibboxBridgeOptions?) throws -> any LibboxBridgeSessionProtocol {
+        throw NSError(domain: "not supported", code: 0)
     }
 
     private var nwMonitor: NWPathMonitor? = nil
@@ -492,18 +534,19 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         #endif
     }
 
+    public func serviceStop() throws {
+        runBlocking { [self] in
+            tunnel.stopServiceByCommand()
+        }
+    }
+
     public func serviceReload() throws {
         runBlocking { [self] in
             await tunnel.reloadService()
         }
     }
 
-    public func postServiceClose() {
-        reset()
-        tunnel.postServiceClose()
-    }
-
-    public func getSystemProxyStatus() -> LibboxSystemProxyStatus? {
+    public func getSystemProxyStatus() throws -> LibboxSystemProxyStatus {
         let status = LibboxSystemProxyStatus()
         guard let networkSettings = getNetworkSettings() else {
             return status
@@ -517,6 +560,21 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         status.available = true
         status.enabled = proxySettings.httpEnabled
         return status
+    }
+
+    public func triggerNativeCrash() throws {
+        fatalError("native crash triggered by command server")
+    }
+
+    public func writeDebugMessage(_ message: String?) {
+        guard let message else {
+            return
+        }
+        tunnel.writeMessage(message, level: 5)
+    }
+
+    public func connectSSHAgent(_: UnsafeMutablePointer<Int32>?) throws {
+        throw NSError(domain: "not supported", code: 0)
     }
 
     public func setSystemProxyEnabled(_ isEnabled: Bool) throws {
@@ -575,6 +633,15 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                     break
                 }
             }
+        #endif
+    }
+    public func cancelNotification(_ identifier: String?, typeID _: Int32) {
+        #if !os(tvOS)
+            guard let identifier, !identifier.isEmpty else {
+                return
+            }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
         #endif
     }
 }

@@ -208,6 +208,38 @@ data class ProxyEditorDraft(
     val authStr: String = "",
     val recvWindowConn: String = "",
     val recvWindow: String = "",
+    // additional v1.14.12 protocols
+    val username: String = "",
+    val socksVersion: String = "5",
+    val httpPath: String = "",
+    val anytlsIdleCheckInterval: String = "",
+    val anytlsIdleTimeout: String = "",
+    val anytlsMinIdleSession: String = "",
+    val tuicCongestionControl: String = "bbr",
+    val tuicUdpRelayMode: String = "native",
+    val tuicUdpOverStream: Boolean = false,
+    val tuicZeroRtt: Boolean = false,
+    val tuicHeartbeat: String = "",
+    val shadowTlsVersion: String = "3",
+    val sshUser: String = "",
+    val sshPrivateKey: String = "",
+    val sshPrivateKeyPassphrase: String = "",
+    val sshHostKey: String = "",
+    val sshClientVersion: String = "",
+    val naiveQuic: Boolean = false,
+    val naiveQuicCongestionControl: String = "",
+    val naiveInsecureConcurrency: String = "",
+    val wgAddress: String = "",
+    val wgPrivateKey: String = "",
+    val wgMtu: String = "",
+    val wgListenPort: String = "",
+    val wgPeerAddress: String = "",
+    val wgPeerPort: String = "51820",
+    val wgPeerPublicKey: String = "",
+    val wgPeerPresharedKey: String = "",
+    val wgPeerAllowedIps: String = "0.0.0.0/0,::/0",
+    val wgPeerKeepalive: String = "",
+    val wgPeerReserved: String = "",
     // tls
     val tlsEnabled: Boolean = false,
     val tlsServerName: String = "",
@@ -218,6 +250,9 @@ data class ProxyEditorDraft(
     val realityEnabled: Boolean = false,
     val realityPublicKey: String = "",
     val realityShortId: String = "",
+    val echEnabled: Boolean = false,
+    val echConfig: String = "",
+    val echQueryServerName: String = "",
     // transport
     val transportType: String = "",
     val transportPath: String = "",
@@ -229,10 +264,18 @@ object ProxyProtocolCatalog {
     val supportedTypes: List<String> = listOf(
         "shadowsocks",
         "vmess",
+        "vless",
         "trojan",
         "hysteria",
-        "vless",
         "hysteria2",
+        "anytls",
+        "tuic",
+        "socks",
+        "http",
+        "ssh",
+        "shadowtls",
+        "naive",
+        "wireguard",
     )
 
     val ssMethods: List<String> = listOf(
@@ -592,24 +635,46 @@ object ConfigJSONHelper {
 
     fun proxies(rawJSON: String): List<VisualOutboundItem> {
         val root = parseRoot(rawJSON) ?: return emptyList()
-        val outbounds = root.optJSONArray("outbounds") ?: return emptyList()
         val result = ArrayList<VisualOutboundItem>()
-        for (i in 0 until outbounds.length()) {
-            val obj = outbounds.optJSONObject(i) ?: continue
-            val type = obj.optString("type", "")
-            val lower = type.lowercase()
-            if (lower in groupTypes || lower in builtinOutboundTypes) continue
-            val tag = obj.optString("tag", "")
-            if (tag.isEmpty()) continue
-            result.add(
-                VisualOutboundItem(
-                    tag = tag,
-                    type = type,
-                    server = obj.optString("server", ""),
-                    serverPort = obj.optInt("server_port", 0),
-                    rawObject = obj,
-                ),
-            )
+        val outbounds = root.optJSONArray("outbounds")
+        if (outbounds != null) {
+            for (i in 0 until outbounds.length()) {
+                val obj = outbounds.optJSONObject(i) ?: continue
+                val type = obj.optString("type", "")
+                val lower = type.lowercase()
+                if (lower in groupTypes || lower in builtinOutboundTypes) continue
+                val tag = obj.optString("tag", "")
+                if (tag.isEmpty()) continue
+                result.add(
+                    VisualOutboundItem(
+                        tag = tag,
+                        type = type,
+                        server = obj.optString("server", ""),
+                        serverPort = obj.optInt("server_port", 0),
+                        rawObject = obj,
+                    ),
+                )
+            }
+        }
+        val endpoints = root.optJSONArray("endpoints")
+        if (endpoints != null) {
+            for (i in 0 until endpoints.length()) {
+                val obj = endpoints.optJSONObject(i) ?: continue
+                val type = obj.optString("type", "")
+                if (type.lowercase() != "wireguard") continue
+                val tag = obj.optString("tag", "")
+                if (tag.isEmpty()) continue
+                val firstPeer = obj.optJSONArray("peers")?.optJSONObject(0)
+                result.add(
+                    VisualOutboundItem(
+                        tag = tag,
+                        type = type,
+                        server = firstPeer?.optString("address", "").orEmpty(),
+                        serverPort = firstPeer?.optInt("port", 0) ?: 0,
+                        rawObject = obj,
+                    ),
+                )
+            }
         }
         return result
     }
@@ -728,6 +793,27 @@ object ConfigJSONHelper {
             is JSONObject -> udpRaw.optBoolean("enabled", false)
             else -> false
         }
+        val ech = tls?.optJSONObject("ech")
+        val echConfig = when (val c = ech?.opt("config")) {
+            is JSONArray -> c.toStringList().joinToString("\n")
+            is String -> c
+            else -> ""
+        }
+        val firstPeer = obj.optJSONArray("peers")?.optJSONObject(0)
+        val wgAddr = when (val a = obj.opt("address")) {
+            is JSONArray -> a.toStringList().joinToString(",")
+            is String -> a
+            else -> ""
+        }
+        val wgAllowed = firstPeer?.optJSONArray("allowed_ips")?.toStringList()?.joinToString(",") ?: "0.0.0.0/0,::/0"
+        val wgReserved = firstPeer?.optJSONArray("reserved")?.let { arr ->
+            (0 until arr.length()).map { arr.optInt(it) }.joinToString(",")
+        } ?: ""
+        val sshHostKey = when (val hk = obj.opt("host_key")) {
+            is JSONArray -> hk.toStringList().joinToString(",")
+            is String -> hk
+            else -> ""
+        }
         return ProxyEditorDraft(
             tag = obj.optString("tag", ""),
             type = type,
@@ -756,6 +842,37 @@ object ConfigJSONHelper {
             authStr = obj.optString("auth_str", ""),
             recvWindowConn = obj.optInt("recv_window_conn", 0).takeIf { it > 0 }?.toString() ?: "",
             recvWindow = obj.optInt("recv_window", 0).takeIf { it > 0 }?.toString() ?: "",
+            username = obj.optString("username", ""),
+            socksVersion = obj.optString("version", "5").ifEmpty { "5" },
+            httpPath = obj.optString("path", ""),
+            anytlsIdleCheckInterval = obj.optString("idle_session_check_interval", ""),
+            anytlsIdleTimeout = obj.optString("idle_session_timeout", ""),
+            anytlsMinIdleSession = obj.optInt("min_idle_session", -1).takeIf { it >= 0 }?.toString() ?: "",
+            tuicCongestionControl = obj.optString("congestion_control", "bbr").ifEmpty { "bbr" },
+            tuicUdpRelayMode = obj.optString("udp_relay_mode", "native").ifEmpty { "native" },
+            tuicUdpOverStream = obj.optBoolean("udp_over_stream", false),
+            tuicZeroRtt = obj.optBoolean("zero_rtt_handshake", false),
+            tuicHeartbeat = obj.optString("heartbeat", ""),
+            shadowTlsVersion = obj.opt("version")?.toString()?.takeIf { it.isNotBlank() && type == "shadowtls" } ?: "3",
+            sshUser = obj.optString("user", ""),
+            sshPrivateKey = obj.optString("private_key", ""),
+            sshPrivateKeyPassphrase = obj.optString("private_key_passphrase", ""),
+            sshHostKey = sshHostKey,
+            sshClientVersion = obj.optString("client_version", ""),
+            naiveQuic = obj.optBoolean("quic", false),
+            naiveQuicCongestionControl = obj.optString("quic_congestion_control", ""),
+            naiveInsecureConcurrency = obj.optInt("insecure_concurrency", 0).takeIf { it > 0 }?.toString() ?: "",
+            wgAddress = wgAddr,
+            wgPrivateKey = obj.optString("private_key", ""),
+            wgMtu = obj.optInt("mtu", 0).takeIf { it > 0 }?.toString() ?: "",
+            wgListenPort = obj.optInt("listen_port", 0).takeIf { it > 0 }?.toString() ?: "",
+            wgPeerAddress = firstPeer?.optString("address", "").orEmpty(),
+            wgPeerPort = firstPeer?.optInt("port", 51820)?.takeIf { it > 0 }?.toString() ?: "51820",
+            wgPeerPublicKey = firstPeer?.optString("public_key", "").orEmpty(),
+            wgPeerPresharedKey = firstPeer?.optString("pre_shared_key", "").orEmpty(),
+            wgPeerAllowedIps = wgAllowed,
+            wgPeerKeepalive = firstPeer?.optInt("persistent_keepalive_interval", 0)?.takeIf { it > 0 }?.toString() ?: "",
+            wgPeerReserved = wgReserved,
             tlsEnabled = tls?.optBoolean("enabled", false) ?: false,
             tlsServerName = tls?.optString("server_name", "") ?: "",
             tlsInsecure = tls?.optBoolean("insecure", false) ?: false,
@@ -765,6 +882,9 @@ object ConfigJSONHelper {
             realityEnabled = reality?.optBoolean("enabled", false) ?: false,
             realityPublicKey = reality?.optString("public_key", "") ?: "",
             realityShortId = reality?.optString("short_id", "") ?: "",
+            echEnabled = ech?.optBoolean("enabled", false) ?: false,
+            echConfig = echConfig,
+            echQueryServerName = ech?.optString("query_server_name", "") ?: "",
             transportType = transport?.optString("type", "") ?: "",
             transportPath = transport?.optString("path", "") ?: "",
             transportHost = hostHeader,
@@ -777,8 +897,13 @@ object ConfigJSONHelper {
         val type = draft.type.trim().lowercase().ifEmpty { "shadowsocks" }
         obj.put("tag", draft.tag.trim())
         obj.put("type", type)
-        putOrRemoveString(obj, "server", draft.server)
-        if (draft.serverPort > 0) obj.put("server_port", draft.serverPort) else obj.remove("server_port")
+        if (type == "wireguard") {
+            obj.remove("server")
+            obj.remove("server_port")
+        } else {
+            putOrRemoveString(obj, "server", draft.server)
+            if (draft.serverPort > 0) obj.put("server_port", draft.serverPort) else obj.remove("server_port")
+        }
         putOrRemoveString(obj, "detour", draft.detour)
 
         // Clear protocol-specific keys when switching type so invalid leftovers never fail Libbox.checkConfig
@@ -786,6 +911,12 @@ object ConfigJSONHelper {
             "method", "password", "plugin", "plugin_opts", "network", "udp_over_tcp",
             "uuid", "alter_id", "security", "global_padding", "authenticated_length", "flow", "packet_encoding",
             "server_ports", "hop_interval", "up_mbps", "down_mbps", "obfs", "auth_str", "recv_window_conn", "recv_window",
+            "username", "version", "path",
+            "idle_session_check_interval", "idle_session_timeout", "min_idle_session",
+            "congestion_control", "udp_relay_mode", "udp_over_stream", "zero_rtt_handshake", "heartbeat",
+            "user", "private_key", "private_key_passphrase", "host_key", "client_version",
+            "quic", "quic_congestion_control", "insecure_concurrency",
+            "address", "mtu", "listen_port", "peers",
         )
         val preserved = HashMap<String, Any>()
         protocolKeys.forEach { k -> if (obj.has(k)) preserved[k] = obj.get(k); obj.remove(k) }
@@ -848,6 +979,78 @@ object ConfigJSONHelper {
                     obj.put("obfs", obfsObj)
                 }
             }
+            "anytls" -> {
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "idle_session_check_interval", draft.anytlsIdleCheckInterval)
+                putOrRemoveString(obj, "idle_session_timeout", draft.anytlsIdleTimeout)
+                draft.anytlsMinIdleSession.trim().toIntOrNull()?.takeIf { it >= 0 }?.let { obj.put("min_idle_session", it) }
+            }
+            "tuic" -> {
+                putOrRemoveString(obj, "uuid", draft.uuid)
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "congestion_control", draft.tuicCongestionControl)
+                putOrRemoveString(obj, "udp_relay_mode", draft.tuicUdpRelayMode)
+                if (draft.tuicUdpOverStream) obj.put("udp_over_stream", true)
+                if (draft.tuicZeroRtt) obj.put("zero_rtt_handshake", true)
+                putOrRemoveString(obj, "heartbeat", draft.tuicHeartbeat)
+            }
+            "socks" -> {
+                obj.put("version", draft.socksVersion.trim().ifEmpty { "5" })
+                putOrRemoveString(obj, "username", draft.username)
+                putOrRemoveString(obj, "password", draft.password)
+                if (draft.udpOverTcp) obj.put("udp_over_tcp", true)
+            }
+            "http" -> {
+                putOrRemoveString(obj, "username", draft.username)
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "path", draft.httpPath)
+            }
+            "ssh" -> {
+                putOrRemoveString(obj, "user", draft.sshUser)
+                putOrRemoveString(obj, "password", draft.password)
+                putOrRemoveString(obj, "private_key", draft.sshPrivateKey)
+                putOrRemoveString(obj, "private_key_passphrase", draft.sshPrivateKeyPassphrase)
+                val hostKeys = draft.sshHostKey.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                if (hostKeys.isNotEmpty()) obj.put("host_key", JSONArray(hostKeys))
+                putOrRemoveString(obj, "client_version", draft.sshClientVersion)
+            }
+            "shadowtls" -> {
+                obj.put("version", draft.shadowTlsVersion.trim().toIntOrNull() ?: 3)
+                putOrRemoveString(obj, "password", draft.password)
+            }
+            "naive" -> {
+                putOrRemoveString(obj, "username", draft.username)
+                putOrRemoveString(obj, "password", draft.password)
+                if (draft.naiveQuic) {
+                    obj.put("quic", true)
+                    putOrRemoveString(obj, "quic_congestion_control", draft.naiveQuicCongestionControl)
+                }
+                draft.naiveInsecureConcurrency.trim().toIntOrNull()?.takeIf { it > 0 }?.let { obj.put("insecure_concurrency", it) }
+                if (draft.udpOverTcp) obj.put("udp_over_tcp", true)
+            }
+            "wireguard" -> {
+                val addrs = draft.wgAddress.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                if (addrs.isNotEmpty()) obj.put("address", JSONArray(addrs))
+                putOrRemoveString(obj, "private_key", draft.wgPrivateKey)
+                draft.wgMtu.trim().toIntOrNull()?.takeIf { it >= 576 }?.let { obj.put("mtu", it) }
+                draft.wgListenPort.trim().toIntOrNull()?.takeIf { it in 1..65535 }?.let { obj.put("listen_port", it) }
+                val prevPeers = (preserved["peers"] as? JSONArray)?.let { JSONArray(it.toString()) } ?: JSONArray()
+                val firstPeer = if (prevPeers.length() > 0) prevPeers.optJSONObject(0) ?: JSONObject() else JSONObject()
+                putOrRemoveString(firstPeer, "address", draft.wgPeerAddress)
+                draft.wgPeerPort.trim().toIntOrNull()?.takeIf { it in 1..65535 }?.let { firstPeer.put("port", it) }
+                putOrRemoveString(firstPeer, "public_key", draft.wgPeerPublicKey)
+                putOrRemoveString(firstPeer, "pre_shared_key", draft.wgPeerPresharedKey)
+                val allowed = draft.wgPeerAllowedIps.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                if (allowed.isNotEmpty()) firstPeer.put("allowed_ips", JSONArray(allowed))
+                draft.wgPeerKeepalive.trim().toIntOrNull()?.takeIf { it > 0 }?.let {
+                    firstPeer.put("persistent_keepalive_interval", it)
+                } ?: firstPeer.remove("persistent_keepalive_interval")
+                val resBytes = draft.wgPeerReserved.split(',').mapNotNull { it.trim().toIntOrNull() }
+                if (resBytes.size == 3) firstPeer.put("reserved", JSONArray(resBytes))
+                else if (draft.wgPeerReserved.isBlank()) firstPeer.remove("reserved")
+                if (prevPeers.length() == 0) prevPeers.put(firstPeer) else prevPeers.put(0, firstPeer)
+                obj.put("peers", prevPeers)
+            }
             else -> {
                 // Unknown custom outbound type: keep all previously present protocol fields intact
                 preserved.forEach { (k, v) -> obj.put(k, v) }
@@ -855,7 +1058,7 @@ object ConfigJSONHelper {
         }
 
         // TLS sub-object (lossless merge)
-        val supportsTls = type in setOf("vmess", "vless", "trojan", "hysteria", "hysteria2")
+        val supportsTls = type in setOf("vmess", "vless", "trojan", "hysteria", "hysteria2", "anytls", "tuic", "http", "shadowtls", "naive")
         if (supportsTls) {
             if (draft.tlsEnabled) {
                 val tls = obj.optJSONObject("tls")?.let { JSONObject(it.toString()) } ?: JSONObject()
@@ -880,6 +1083,16 @@ object ConfigJSONHelper {
                     tls.put("reality", reality)
                 } else {
                     tls.remove("reality")
+                }
+                if (draft.echEnabled) {
+                    val ech = tls.optJSONObject("ech")?.let { JSONObject(it.toString()) } ?: JSONObject()
+                    ech.put("enabled", true)
+                    val cfgLines = draft.echConfig.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    if (cfgLines.isNotEmpty()) ech.put("config", JSONArray(cfgLines)) else ech.remove("config")
+                    putOrRemoveString(ech, "query_server_name", draft.echQueryServerName)
+                    tls.put("ech", ech)
+                } else {
+                    tls.remove("ech")
                 }
                 obj.put("tls", tls)
             } else {

@@ -72,7 +72,9 @@ class BoxApplication : Application() {
                     basePath = baseDir.absolutePath
                     workingPath = workingDir.absolutePath
                     tempPath = tempDir.absolutePath
-                    isTVOS = false
+                    fixAndroidStack = true
+                    crashReportSource = "SFA"
+                    logMaxLines = 300
                 }
                 Libbox.setup(opts)
                 libboxInitialized = true

@@ -26,7 +26,7 @@ on:
       sing_box_ref:
         description: "Fallback SagerNet/sing-box git ref if building libbox.aar from source"
         required: false
-        default: "v1.11.0"
+        default: "v1.14.12"
         type: string
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
     env:
       BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
       LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_AAR_URL || secrets.LIBBOX_AAR_URL }}
-      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.11.0' }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.14.12' }}
 
     steps:
       - name: Checkout repository
@@ -82,20 +82,20 @@ jobs:
           path: |
             android/app/libs/libbox.aar
             android/app/libs/libbox-sources.jar
-          key: libbox-android-${{ env.SING_BOX_REF }}-go1.22.7-${{ hashFiles('patches/**') }}
+          key: libbox-android-${{ env.SING_BOX_REF }}-go1.26.0-${{ hashFiles('patches/**') }}
 
       - name: Cache libsingbox_root.so (arm64-v8a helper)
         id: cache-root-bin
         uses: actions/cache@v4
         with:
           path: android/app/src/main/jniLibs/arm64-v8a/libsingbox_root.so
-          key: singbox-root-android-${{ env.SING_BOX_REF }}-go1.22.7-v1-${{ hashFiles('patches/**') }}
+          key: singbox-root-android-${{ env.SING_BOX_REF }}-go1.26.0-v2-${{ hashFiles('patches/**') }}
 
-      - name: Set up Go 1.22 (compatible with sing-box v1.11.0)
+      - name: Set up Go 1.26 (compatible with sing-box v1.14.12)
         if: (steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == '') || steps.cache-root-bin.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22.7"
+          go-version: "1.26.0"
           cache: false
 
       - name: Prepare libbox.aar
@@ -125,7 +125,7 @@ jobs:
               rm -rf /tmp/libbox.archive /tmp/libbox_extract
             fi
           else
-            echo "Building libbox.aar from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.22.7..."
+            echo "Building libbox.aar from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.26.0..."
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
             WORKSPACE_DIR="$(pwd)"
@@ -135,15 +135,15 @@ jobs:
             pushd /tmp/sb-build/sing-box-core
             SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
             if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
-              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
-                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
-                exit 1
+              if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ]; then
+                echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
+                git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
+                git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
+              else
+                echo "::warning::Skipping patches/sing-quic-hy2-port-hop.patch for sing-quic=${SING_QUIC_VER} (targets v0.4.0-beta.4)."
               fi
-              echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
-              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
-              git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
             fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch" ]; then
               if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
@@ -196,14 +196,15 @@ jobs:
             pushd /tmp/sb-build/sing-box-core
             SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
             if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
-              if [ "${SING_QUIC_VER}" != "v0.4.0-beta.4" ]; then
-                echo "::error::sing-quic version mismatch (${SING_QUIC_VER} != v0.4.0-beta.4); cannot apply patches/sing-quic-hy2-port-hop.patch"
-                exit 1
+              if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ]; then
+                echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
+                git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
+                git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
+                go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
+              else
+                echo "::warning::Skipping patches/sing-quic-hy2-port-hop.patch for sing-quic=${SING_QUIC_VER} (targets v0.4.0-beta.4)."
               fi
-              git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sb-build/sing-quic-core
-              git -C /tmp/sb-build/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              git -C /tmp/sb-build/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-              go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sb-build/sing-quic-core"
             fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-selector-interrupt.patch" ]; then
               if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
@@ -233,7 +234,24 @@ jobs:
             exit 1
           fi
           echo "Building ARM64 standalone ELF binary libsingbox_root.so..."
-          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="${CLANG_CC}"             go build               -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_ech,with_utls,with_reality_server,with_acme,with_clash_api"               -trimpath               -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF}' -s -w -buildid="               -o "${OUT_BIN}"               ./cmd/sing-box
+          if [ -f "release/DEFAULT_BUILD_TAGS_OTHERS" ]; then
+            ROOT_TAGS=$(tr -d '\r\n' < release/DEFAULT_BUILD_TAGS_OTHERS)
+          else
+            ROOT_TAGS="with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_cloudflared,with_usbip,with_openvpn,with_openconnect,http2legacy,badlinkname,tfogo_checklinkname0"
+          fi
+          if [ -f "release/LDFLAGS" ]; then
+            BASE_LDFLAGS=$(tr -d '\r\n' < release/LDFLAGS)
+          else
+            BASE_LDFLAGS="-X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0"
+          fi
+          echo "Using root helper build tags: ${ROOT_TAGS}"
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="${CLANG_CC}" \
+            go build \
+              -tags "${ROOT_TAGS}" \
+              -trimpath \
+              -ldflags "${BASE_LDFLAGS} -X 'github.com/sagernet/sing-box/constant.Version=${SING_BOX_REF}' -s -w -buildid=" \
+              -o "${OUT_BIN}" \
+              ./cmd/sing-box
           popd
 
           file "${OUT_BIN}"

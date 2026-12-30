@@ -278,6 +278,18 @@
         }
 
         private func proxyEndpointSummary(_ proxy: VisualOutboundItem) -> String {
+            if proxy.type.lowercased() == "wireguard" {
+                if let peers = proxy.rawObject["peers"] as? [[String: Any]], let first = peers.first {
+                    let addr = (first["address"] as? String) ?? ""
+                    let port = (first["port"] as? Int) ?? (first["port"] as? NSNumber)?.intValue ?? 0
+                    if !addr.isEmpty && port > 0 { return "\(addr):\(port)" }
+                    if !addr.isEmpty { return addr }
+                }
+                if let addrs = proxy.rawObject["address"] as? [String], !addrs.isEmpty {
+                    return addrs.joined(separator: ",")
+                }
+                return "endpoint"
+            }
             if proxy.serverPort > 0 {
                 return "\(proxy.server):\(proxy.serverPort)"
             }
@@ -307,6 +319,7 @@
                 throw NSError(domain: "VisualProxyListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
             }
             let previousOutbounds = store.outbounds
+            let previousEndpoints = store.rootObject["endpoints"]
             let previousRoute = store.rootObject["route"]
             let previousDNS = store.rootObject["dns"]
             do {
@@ -315,6 +328,7 @@
             } catch {
                 store.discardPendingOutboundChanges()
                 store.rootObject["outbounds"] = previousOutbounds
+                if let previousEndpoints { store.rootObject["endpoints"] = previousEndpoints } else { store.rootObject.removeValue(forKey: "endpoints") }
                 if let previousRoute { store.rootObject["route"] = previousRoute } else { store.rootObject.removeValue(forKey: "route") }
                 if let previousDNS { store.rootObject["dns"] = previousDNS } else { store.rootObject.removeValue(forKey: "dns") }
                 reload()
@@ -330,11 +344,13 @@
                 throw NSError(domain: "VisualProxyListView", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Configuration is not loaded yet.")])
             }
             let previousOutbounds = store.outbounds
+            let previousEndpoints = store.rootObject["endpoints"]
             do {
                 store.appendProxies(parsedOutbounds)
                 try await store.save(validateKernel: true)
             } catch {
                 store.rootObject["outbounds"] = previousOutbounds
+                if let previousEndpoints { store.rootObject["endpoints"] = previousEndpoints } else { store.rootObject.removeValue(forKey: "endpoints") }
                 reload()
                 throw error
             }
@@ -397,6 +413,9 @@
                             var list = store.outbounds
                             list.removeAll { ($0["tag"] as? String) == tag }
                             store.outbounds = list
+                            var eps = store.endpoints
+                            eps.removeAll { ($0["tag"] as? String) == tag }
+                            store.endpoints = eps
                         }
                     }
                     try await store.save(validateKernel: true)
@@ -451,7 +470,7 @@
                 } header: {
                     Text("Node Links")
                 } footer: {
-                    Text("Supports ss://, vmess://, vless://, trojan://, hysteria2://, hy2:// (one per line).")
+                    Text("Supports ss://, vmess://, vless://, trojan://, hysteria://, hy2://, anytls://, tuic://, socks5://, http(s)://, ssh://, naive+https://, naive+quic://, wg://, wireguard://, or WireGuard .conf.")
                 }
 
                 let result = previewResult
@@ -462,6 +481,13 @@
                             let type = (node["type"] as? String) ?? "-"
                             let server = (node["server"] as? String) ?? ""
                             let endpointText: String = {
+                                if type.lowercased() == "wireguard",
+                                   let peers = node["peers"] as? [[String: Any]], let first = peers.first
+                                {
+                                    let addr = (first["address"] as? String) ?? ""
+                                    let port = (first["port"] as? Int) ?? (first["port"] as? NSNumber)?.intValue ?? 0
+                                    return port > 0 ? "\(addr):\(port)" : addr
+                                }
                                 if let port = node["server_port"] as? Int, port > 0 {
                                     return "\(server):\(port)"
                                 }
@@ -564,10 +590,18 @@
         private static let standardProtocols = [
             "shadowsocks",
             "vmess",
+            "vless",
             "trojan",
             "hysteria",
-            "vless",
             "hysteria2",
+            "anytls",
+            "tuic",
+            "socks",
+            "http",
+            "ssh",
+            "shadowtls",
+            "naive",
+            "wireguard",
         ]
 
         private static let shadowsocksMethods = [
@@ -621,6 +655,40 @@
         @State private var hy2ServerPorts = ""
         @State private var hy2HopInterval = ""
 
+        // Additional v1.14.12 protocols
+        @State private var username = ""
+        @State private var socksVersion = "5"
+        @State private var httpPath = ""
+        @State private var udpOverTCP = false
+        @State private var anytlsIdleCheckInterval = ""
+        @State private var anytlsIdleTimeout = ""
+        @State private var anytlsMinIdleSession = ""
+        @State private var tuicCongestionControl = "bbr"
+        @State private var tuicUDPRelayMode = "native"
+        @State private var tuicUDPOverStream = false
+        @State private var tuicZeroRTT = false
+        @State private var tuicHeartbeat = ""
+        @State private var shadowTLSVersion = "3"
+        @State private var sshUser = ""
+        @State private var sshPrivateKey = ""
+        @State private var sshPrivateKeyPassphrase = ""
+        @State private var sshHostKey = ""
+        @State private var sshClientVersion = ""
+        @State private var naiveQUIC = false
+        @State private var naiveQUICCongestionControl = ""
+        @State private var naiveInsecureConcurrency = ""
+        @State private var wgAddress = ""
+        @State private var wgPrivateKey = ""
+        @State private var wgMTU = ""
+        @State private var wgListenPort = ""
+        @State private var wgPeerAddress = ""
+        @State private var wgPeerPort = "51820"
+        @State private var wgPeerPublicKey = ""
+        @State private var wgPeerPresharedKey = ""
+        @State private var wgPeerAllowedIPs = "0.0.0.0/0,::/0"
+        @State private var wgPeerKeepalive = ""
+        @State private var wgPeerReserved = ""
+
         // TLS
         @State private var tlsExpanded = false
         @State private var tlsEnabled = false
@@ -632,6 +700,9 @@
         @State private var realityEnabled = false
         @State private var realityPublicKey = ""
         @State private var realityShortID = ""
+        @State private var echEnabled = false
+        @State private var echConfig = ""
+        @State private var echQueryServerName = ""
 
         // Transport
         @State private var transportExpanded = false
@@ -704,26 +775,28 @@
                 }
 
                 Section {
-                    FormRowField(title: String(localized: "Address")) {
-                        TextField(String(localized: "Address"), text: $server, prompt: Text("example.com"))
-                            .multilineTextAlignment(.trailing)
-                            .autocorrectionDisabledCompat(true)
-                            #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                .keyboardType(.URL)
-                            #endif
-                    }
+                    if type.lowercased() != "wireguard" {
+                        FormRowField(title: String(localized: "Address")) {
+                            TextField(String(localized: "Address"), text: $server, prompt: Text("example.com"))
+                                .multilineTextAlignment(.trailing)
+                                .autocorrectionDisabledCompat(true)
+                                #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    .keyboardType(.URL)
+                                #endif
+                        }
 
-                    FormRowField(title: String(localized: "Port")) {
-                        TextField(
-                            String(localized: "Port"),
-                            text: $serverPortText,
-                            prompt: Text(isHy2PortHoppingActive ? String(localized: "Optional (using Server Ports)") : "443")
-                        )
-                        .multilineTextAlignment(.trailing)
-                        #if os(iOS)
-                            .keyboardType(.numberPad)
-                        #endif
+                        FormRowField(title: String(localized: "Port")) {
+                            TextField(
+                                String(localized: "Port"),
+                                text: $serverPortText,
+                                prompt: Text(isHy2PortHoppingActive ? String(localized: "Optional (using Server Ports)") : "443")
+                            )
+                            .multilineTextAlignment(.trailing)
+                            #if os(iOS)
+                                .keyboardType(.numberPad)
+                            #endif
+                        }
                     }
 
                     protocolSpecificFields
@@ -732,6 +805,8 @@
                 } footer: {
                     if type.lowercased() == "hysteria2" {
                         Text(String(localized: "Port hopping: enter comma-separated ports or ranges (e.g. 20000:50000 or 20000-50000). When Server Ports is set, single Port is omitted and Hop Interval defaults to 30s."))
+                    } else if type.lowercased() == "wireguard" {
+                        Text(String(localized: "Stored under top-level endpoints for sing-box v1.14. Additional peers in JSON are preserved losslessly."))
                     }
                 }
 
@@ -786,6 +861,25 @@
                                 }
                                 FormRowField(title: "Short ID") {
                                     TextField("short_id", text: $realityShortID)
+                                        .multilineTextAlignment(.trailing)
+                                        .autocorrectionDisabledCompat(true)
+                                        #if os(iOS)
+                                            .textInputAutocapitalization(.never)
+                                        #endif
+                                }
+                            }
+                            Toggle("ECH", isOn: $echEnabled)
+                            if echEnabled {
+                                FormRowField(title: "ECH Query SNI") {
+                                    TextField("query_server_name", text: $echQueryServerName)
+                                        .multilineTextAlignment(.trailing)
+                                        .autocorrectionDisabledCompat(true)
+                                        #if os(iOS)
+                                            .textInputAutocapitalization(.never)
+                                        #endif
+                                }
+                                FormRowField(title: "ECH Config") {
+                                    TextField("Base64 / PEM (optional)", text: $echConfig)
                                         .multilineTextAlignment(.trailing)
                                         .autocorrectionDisabledCompat(true)
                                         #if os(iOS)
@@ -1139,6 +1233,232 @@
                     }
                 }
 
+            case "anytls":
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Password"), text: $password, prompt: Text("Required"))
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                        #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                        #endif
+                }
+                FormRowField(title: "Idle Check") {
+                    TextField("30s", text: $anytlsIdleCheckInterval)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Idle Timeout") {
+                    TextField("30s", text: $anytlsIdleTimeout)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Min Idle Session") {
+                    TextField("0", text: $anytlsMinIdleSession)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+
+            case "tuic":
+                FormRowField(title: "UUID") {
+                    TextField("UUID", text: $uuid, prompt: Text("Required"))
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Password"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                Picker("Congestion Control", selection: $tuicCongestionControl) {
+                    Text("bbr").tag("bbr")
+                    Text("cubic").tag("cubic")
+                    Text("new_reno").tag("new_reno")
+                }
+                Picker("UDP Relay Mode", selection: $tuicUDPRelayMode) {
+                    Text("native").tag("native")
+                    Text("quic").tag("quic")
+                }
+                Toggle("UDP over Stream", isOn: $tuicUDPOverStream)
+                Toggle("Zero RTT Handshake", isOn: $tuicZeroRTT)
+                FormRowField(title: "Heartbeat") {
+                    TextField("10s", text: $tuicHeartbeat)
+                        .multilineTextAlignment(.trailing)
+                }
+
+            case "socks":
+                Picker("Version", selection: $socksVersion) {
+                    Text("5").tag("5")
+                    Text("4a").tag("4a")
+                    Text("4").tag("4")
+                }
+                FormRowField(title: String(localized: "Username")) {
+                    TextField(String(localized: "Optional"), text: $username)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Optional"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                Toggle("UDP over TCP", isOn: $udpOverTCP)
+
+            case "http":
+                FormRowField(title: String(localized: "Username")) {
+                    TextField(String(localized: "Optional"), text: $username)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Optional"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Path")) {
+                    TextField("/", text: $httpPath)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+
+            case "ssh":
+                FormRowField(title: "User") {
+                    TextField("root", text: $sshUser)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Optional"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Private Key") {
+                    TextField(String(localized: "Optional"), text: $sshPrivateKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Passphrase") {
+                    TextField(String(localized: "Optional"), text: $sshPrivateKeyPassphrase)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Host Key") {
+                    TextField("comma-separated", text: $sshHostKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Client Version") {
+                    TextField("SSH-2.0-...", text: $sshClientVersion)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+
+            case "shadowtls":
+                Picker("Version", selection: $shadowTLSVersion) {
+                    Text("3").tag("3")
+                    Text("2").tag("2")
+                    Text("1").tag("1")
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Password"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+
+            case "naive":
+                FormRowField(title: String(localized: "Username")) {
+                    TextField(String(localized: "Optional"), text: $username)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: String(localized: "Password")) {
+                    TextField(String(localized: "Optional"), text: $password)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                Toggle("QUIC", isOn: $naiveQUIC)
+                if naiveQUIC {
+                    FormRowField(title: "QUIC Congestion") {
+                        TextField("bbr / bbr2 / cubic / reno", text: $naiveQUICCongestionControl)
+                            .multilineTextAlignment(.trailing)
+                            .autocorrectionDisabledCompat(true)
+                    }
+                }
+                FormRowField(title: "Concurrency") {
+                    TextField("0", text: $naiveInsecureConcurrency)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+                Toggle("UDP over TCP", isOn: $udpOverTCP)
+
+            case "wireguard":
+                FormRowField(title: "Local Address") {
+                    TextField("172.16.0.2/32", text: $wgAddress)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Private Key") {
+                    TextField("Required", text: $wgPrivateKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "MTU") {
+                    TextField("1408", text: $wgMTU)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+                FormRowField(title: "Listen Port") {
+                    TextField("Optional", text: $wgListenPort)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+                FormRowField(title: "Peer Address") {
+                    TextField("example.com", text: $wgPeerAddress)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Peer Port") {
+                    TextField("51820", text: $wgPeerPort)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+                FormRowField(title: "Peer Public Key") {
+                    TextField("Required", text: $wgPeerPublicKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Pre-Shared Key") {
+                    TextField("Optional", text: $wgPeerPresharedKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Allowed IPs") {
+                    TextField("0.0.0.0/0,::/0", text: $wgPeerAllowedIPs)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+                FormRowField(title: "Keepalive (s)") {
+                    TextField("Optional", text: $wgPeerKeepalive)
+                        .multilineTextAlignment(.trailing)
+                        #if os(iOS)
+                            .keyboardType(.numberPad)
+                        #endif
+                }
+                FormRowField(title: "Reserved") {
+                    TextField("0,0,0", text: $wgPeerReserved)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabledCompat(true)
+                }
+
             default:
                 Text(String(localized: "Use Raw JSON below to inspect or edit extra fields for this protocol."))
                     .font(.caption)
@@ -1229,6 +1549,78 @@
                 hy2ObfsPassword = ""
             }
 
+            // Additional v1.14.12 protocols
+            username = (dict["username"] as? String) ?? ""
+            socksVersion = (dict["version"] as? String) ?? ((dict["version"] as? NSNumber)?.stringValue ?? (parsedType.lowercased() == "shadowtls" ? "3" : "5"))
+            httpPath = (dict["path"] as? String) ?? ""
+            if let uot = dict["udp_over_tcp"] as? Bool {
+                udpOverTCP = uot
+            } else if let uotObj = dict["udp_over_tcp"] as? [String: Any] {
+                udpOverTCP = (uotObj["enabled"] as? Bool) ?? false
+            } else {
+                udpOverTCP = false
+            }
+            anytlsIdleCheckInterval = (dict["idle_session_check_interval"] as? String) ?? ""
+            anytlsIdleTimeout = (dict["idle_session_timeout"] as? String) ?? ""
+            anytlsMinIdleSession = (dict["min_idle_session"] as? Int).map { "\($0)" } ?? ((dict["min_idle_session"] as? NSNumber)?.stringValue ?? "")
+            tuicCongestionControl = (dict["congestion_control"] as? String) ?? "bbr"
+            tuicUDPRelayMode = (dict["udp_relay_mode"] as? String) ?? "native"
+            tuicUDPOverStream = (dict["udp_over_stream"] as? Bool) ?? false
+            tuicZeroRTT = (dict["zero_rtt_handshake"] as? Bool) ?? false
+            tuicHeartbeat = (dict["heartbeat"] as? String) ?? ""
+            shadowTLSVersion = (dict["version"] as? Int).map { "\($0)" } ?? ((dict["version"] as? String) ?? "3")
+            sshUser = (dict["user"] as? String) ?? ""
+            sshPrivateKey = (dict["private_key"] as? String) ?? ""
+            sshPrivateKeyPassphrase = (dict["private_key_passphrase"] as? String) ?? ""
+            if let hk = dict["host_key"] as? [String] {
+                sshHostKey = hk.joined(separator: ",")
+            } else if let hk = dict["host_key"] as? String {
+                sshHostKey = hk
+            } else {
+                sshHostKey = ""
+            }
+            sshClientVersion = (dict["client_version"] as? String) ?? ""
+            naiveQUIC = (dict["quic"] as? Bool) ?? false
+            naiveQUICCongestionControl = (dict["quic_congestion_control"] as? String) ?? ""
+            naiveInsecureConcurrency = (dict["insecure_concurrency"] as? Int).map { "\($0)" } ?? ((dict["insecure_concurrency"] as? NSNumber)?.stringValue ?? "")
+            if let addrs = dict["address"] as? [String] {
+                wgAddress = addrs.joined(separator: ",")
+            } else if let addr = dict["address"] as? String {
+                wgAddress = addr
+            } else {
+                wgAddress = ""
+            }
+            wgPrivateKey = (dict["private_key"] as? String) ?? ""
+            wgMTU = (dict["mtu"] as? Int).map { "\($0)" } ?? ((dict["mtu"] as? NSNumber)?.stringValue ?? "")
+            wgListenPort = (dict["listen_port"] as? Int).map { "\($0)" } ?? ((dict["listen_port"] as? NSNumber)?.stringValue ?? "")
+            if let peers = dict["peers"] as? [[String: Any]], let first = peers.first {
+                wgPeerAddress = (first["address"] as? String) ?? ""
+                wgPeerPort = (first["port"] as? Int).map { "\($0)" } ?? ((first["port"] as? NSNumber)?.stringValue ?? "51820")
+                wgPeerPublicKey = (first["public_key"] as? String) ?? ""
+                wgPeerPresharedKey = (first["pre_shared_key"] as? String) ?? ""
+                if let allowed = first["allowed_ips"] as? [String] {
+                    wgPeerAllowedIPs = allowed.joined(separator: ",")
+                } else {
+                    wgPeerAllowedIPs = "0.0.0.0/0,::/0"
+                }
+                wgPeerKeepalive = (first["persistent_keepalive_interval"] as? Int).map { "\($0)" } ?? ((first["persistent_keepalive_interval"] as? NSNumber)?.stringValue ?? "")
+                if let res = first["reserved"] as? [Int] {
+                    wgPeerReserved = res.map { "\($0)" }.joined(separator: ",")
+                } else if let res = first["reserved"] as? [NSNumber] {
+                    wgPeerReserved = res.map { "\($0.intValue)" }.joined(separator: ",")
+                } else {
+                    wgPeerReserved = ""
+                }
+            } else {
+                wgPeerAddress = ""
+                wgPeerPort = "51820"
+                wgPeerPublicKey = ""
+                wgPeerPresharedKey = ""
+                wgPeerAllowedIPs = "0.0.0.0/0,::/0"
+                wgPeerKeepalive = ""
+                wgPeerReserved = ""
+            }
+
             // TLS
             if let tls = dict["tls"] as? [String: Any] {
                 tlsEnabled = (tls["enabled"] as? Bool) ?? false
@@ -1257,6 +1649,21 @@
                     realityPublicKey = ""
                     realityShortID = ""
                 }
+                if let ech = tls["ech"] as? [String: Any] {
+                    echEnabled = (ech["enabled"] as? Bool) ?? false
+                    if let cfg = ech["config"] as? [String] {
+                        echConfig = cfg.joined(separator: "\n")
+                    } else if let cfg = ech["config"] as? String {
+                        echConfig = cfg
+                    } else {
+                        echConfig = ""
+                    }
+                    echQueryServerName = (ech["query_server_name"] as? String) ?? ""
+                } else {
+                    echEnabled = false
+                    echConfig = ""
+                    echQueryServerName = ""
+                }
             } else {
                 tlsEnabled = false
                 tlsServerName = ""
@@ -1267,6 +1674,9 @@
                 realityEnabled = false
                 realityPublicKey = ""
                 realityShortID = ""
+                echEnabled = false
+                echConfig = ""
+                echQueryServerName = ""
             }
 
             // Transport
@@ -1357,7 +1767,12 @@
                     "protocol", "auth", "auth_str", "up", "down", "up_mbps", "down_mbps", "obfs",
                     "recv_window_conn", "recv_window", "disable_mtu_discovery", "brutal_debug", "masquerade",
                     "server_ports", "hop_interval",
-                    "udp_over_tcp", "network", "version", "username",
+                    "udp_over_tcp", "network", "version", "username", "path",
+                    "idle_session_check_interval", "idle_session_timeout", "min_idle_session",
+                    "congestion_control", "udp_relay_mode", "udp_over_stream", "zero_rtt_handshake", "heartbeat",
+                    "user", "private_key", "private_key_path", "private_key_passphrase", "host_key", "host_key_algorithms", "client_version",
+                    "quic", "quic_congestion_control", "insecure_concurrency",
+                    "address", "mtu", "listen_port", "peers",
                 ]
                 for key in protocolKeys {
                     obj.removeValue(forKey: key)
@@ -1366,17 +1781,22 @@
 
             obj["tag"] = tag.trimmingCharacters(in: .whitespacesAndNewlines)
             obj["type"] = lowerType
-            let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedServer.isEmpty {
+            if lowerType == "wireguard" {
                 obj.removeValue(forKey: "server")
-            } else {
-                obj["server"] = trimmedServer
-            }
-            let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let parsedPort = Int(trimmedPort), parsedPort > 0 {
-                obj["server_port"] = parsedPort
-            } else {
                 obj.removeValue(forKey: "server_port")
+            } else {
+                let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedServer.isEmpty {
+                    obj.removeValue(forKey: "server")
+                } else {
+                    obj["server"] = trimmedServer
+                }
+                let trimmedPort = serverPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parsedPort = Int(trimmedPort), parsedPort > 0 {
+                    obj["server_port"] = parsedPort
+                } else {
+                    obj.removeValue(forKey: "server_port")
+                }
             }
             setOptionalString(&obj, key: "detour", value: detour)
 
@@ -1453,6 +1873,108 @@
                     obj.removeValue(forKey: "obfs")
                 }
 
+            case "anytls":
+                obj["password"] = password
+                setOptionalString(&obj, key: "idle_session_check_interval", value: anytlsIdleCheckInterval)
+                setOptionalString(&obj, key: "idle_session_timeout", value: anytlsIdleTimeout)
+                if let minIdle = Int(anytlsMinIdleSession.trimmingCharacters(in: .whitespacesAndNewlines)), minIdle >= 0 {
+                    obj["min_idle_session"] = minIdle
+                } else {
+                    obj.removeValue(forKey: "min_idle_session")
+                }
+
+            case "tuic":
+                obj["uuid"] = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+                obj["password"] = password
+                setOptionalString(&obj, key: "congestion_control", value: tuicCongestionControl)
+                setOptionalString(&obj, key: "udp_relay_mode", value: tuicUDPRelayMode)
+                if tuicUDPOverStream { obj["udp_over_stream"] = true } else { obj.removeValue(forKey: "udp_over_stream") }
+                if tuicZeroRTT { obj["zero_rtt_handshake"] = true } else { obj.removeValue(forKey: "zero_rtt_handshake") }
+                setOptionalString(&obj, key: "heartbeat", value: tuicHeartbeat)
+
+            case "socks":
+                obj["version"] = socksVersion.isEmpty ? "5" : socksVersion
+                setOptionalString(&obj, key: "username", value: username)
+                setOptionalString(&obj, key: "password", value: password)
+                if udpOverTCP { obj["udp_over_tcp"] = true } else { obj.removeValue(forKey: "udp_over_tcp") }
+
+            case "http":
+                setOptionalString(&obj, key: "username", value: username)
+                setOptionalString(&obj, key: "password", value: password)
+                setOptionalString(&obj, key: "path", value: httpPath)
+
+            case "ssh":
+                setOptionalString(&obj, key: "user", value: sshUser)
+                setOptionalString(&obj, key: "password", value: password)
+                setOptionalString(&obj, key: "private_key", value: sshPrivateKey)
+                setOptionalString(&obj, key: "private_key_passphrase", value: sshPrivateKeyPassphrase)
+                let hkList = Self.splitCommaList(sshHostKey)
+                if hkList.isEmpty { obj.removeValue(forKey: "host_key") } else { obj["host_key"] = hkList }
+                setOptionalString(&obj, key: "client_version", value: sshClientVersion)
+
+            case "shadowtls":
+                obj["version"] = Int(shadowTLSVersion) ?? 3
+                setOptionalString(&obj, key: "password", value: password)
+
+            case "naive":
+                setOptionalString(&obj, key: "username", value: username)
+                setOptionalString(&obj, key: "password", value: password)
+                if naiveQUIC {
+                    obj["quic"] = true
+                    setOptionalString(&obj, key: "quic_congestion_control", value: naiveQUICCongestionControl)
+                } else {
+                    obj.removeValue(forKey: "quic")
+                    obj.removeValue(forKey: "quic_congestion_control")
+                }
+                if let ic = Int(naiveInsecureConcurrency.trimmingCharacters(in: .whitespacesAndNewlines)), ic > 0 {
+                    obj["insecure_concurrency"] = ic
+                } else {
+                    obj.removeValue(forKey: "insecure_concurrency")
+                }
+                if udpOverTCP { obj["udp_over_tcp"] = true } else { obj.removeValue(forKey: "udp_over_tcp") }
+
+            case "wireguard":
+                let addrs = Self.splitCommaList(wgAddress)
+                if !addrs.isEmpty { obj["address"] = addrs }
+                setOptionalString(&obj, key: "private_key", value: wgPrivateKey)
+                if let mtu = Int(wgMTU.trimmingCharacters(in: .whitespacesAndNewlines)), mtu >= 576 {
+                    obj["mtu"] = mtu
+                } else {
+                    obj.removeValue(forKey: "mtu")
+                }
+                if let lp = Int(wgListenPort.trimmingCharacters(in: .whitespacesAndNewlines)), (1 ... 65535).contains(lp) {
+                    obj["listen_port"] = lp
+                } else {
+                    obj.removeValue(forKey: "listen_port")
+                }
+                var existingPeers = (obj["peers"] as? [[String: Any]]) ?? []
+                var firstPeer = existingPeers.first ?? [:]
+                setOptionalString(&firstPeer, key: "address", value: wgPeerAddress)
+                if let pPort = Int(wgPeerPort.trimmingCharacters(in: .whitespacesAndNewlines)), (1 ... 65535).contains(pPort) {
+                    firstPeer["port"] = pPort
+                }
+                setOptionalString(&firstPeer, key: "public_key", value: wgPeerPublicKey)
+                setOptionalString(&firstPeer, key: "pre_shared_key", value: wgPeerPresharedKey)
+                let allowed = Self.splitCommaList(wgPeerAllowedIPs)
+                if !allowed.isEmpty { firstPeer["allowed_ips"] = allowed }
+                if let ka = Int(wgPeerKeepalive.trimmingCharacters(in: .whitespacesAndNewlines)), ka > 0 {
+                    firstPeer["persistent_keepalive_interval"] = ka
+                } else {
+                    firstPeer.removeValue(forKey: "persistent_keepalive_interval")
+                }
+                let reservedInts = Self.splitCommaList(wgPeerReserved).compactMap { Int($0) }
+                if reservedInts.count == 3 {
+                    firstPeer["reserved"] = reservedInts
+                } else if wgPeerReserved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    firstPeer.removeValue(forKey: "reserved")
+                }
+                if existingPeers.isEmpty {
+                    existingPeers = [firstPeer]
+                } else {
+                    existingPeers[0] = firstPeer
+                }
+                obj["peers"] = existingPeers
+
             default:
                 break
             }
@@ -1489,6 +2011,16 @@
                     tls["reality"] = reality
                 } else {
                     tls.removeValue(forKey: "reality")
+                }
+                if echEnabled {
+                    var ech = (tls["ech"] as? [String: Any]) ?? [:]
+                    ech["enabled"] = true
+                    let lines = echConfig.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if lines.isEmpty { ech.removeValue(forKey: "config") } else { ech["config"] = lines }
+                    setOptionalString(&ech, key: "query_server_name", value: echQueryServerName)
+                    tls["ech"] = ech
+                } else {
+                    tls.removeValue(forKey: "ech")
                 }
                 obj["tls"] = tls
             } else if var existingTLS = obj["tls"] as? [String: Any] {
@@ -1846,7 +2378,7 @@
                 return
             }
             let hasHy2ServerPorts = lowerType == "hysteria2" && !hy2PortsResult.ports.isEmpty
-            if Self.standardProtocols.contains(lowerType) {
+            if Self.standardProtocols.contains(lowerType) && lowerType != "wireguard" {
                 let trimmedServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmedServer.isEmpty else {
                     alert = Alert(errorMessage: String(localized: "Server address cannot be empty."))
