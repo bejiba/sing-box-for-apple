@@ -115,7 +115,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     @Volatile
     private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
 
+    @Volatile
     private var interfaceListener: InterfaceUpdateListener? = null
+    @Volatile
+    private var hasReportedDefaultInterface: Boolean = false
     private var currentActiveProfileId: Long = -1L
     @Volatile
     private var currentBaseKernelJSON: String? = null
@@ -817,8 +820,19 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         interfaceListener = listener
+        hasReportedDefaultInterface = false
+        val initialNetwork = PhysicalNetworkSelector.selectAuthoritativeNetwork(
+            cm = connectivityManager,
+            bestUnderlyingNetwork = bestUnderlyingNetwork,
+            preferredSubIdOverride = latestActiveDataSubId,
+        ).network
+        if (initialNetwork != null && notifyInterfaceUpdate(initialNetwork)) {
+            hasReportedDefaultInterface = true
+        }
         startPhysicalNetworkMonitor()
-        scheduleUpstreamReconcile(immediate = true)
+        if (!hasReportedDefaultInterface) {
+            scheduleUpstreamReconcile(immediate = true)
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
@@ -928,9 +942,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     private fun scheduleUpstreamReconcile(excluding: Network? = null, immediate: Boolean = false) {
+        val runImmediate = immediate || !hasReportedDefaultInterface
         upstreamDebounceJob?.cancel()
         upstreamDebounceJob = serviceScope.launch {
-            if (!immediate) delay(350L)
+            if (!runImmediate) delay(350L)
             val selection = PhysicalNetworkSelector.selectAuthoritativeNetwork(
                 cm = connectivityManager,
                 bestUnderlyingNetwork = bestUnderlyingNetwork,
@@ -939,8 +954,11 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             )
             val network = selection.network
             if (network != null) {
-                notifyInterfaceUpdate(network)
+                if (notifyInterfaceUpdate(network)) {
+                    hasReportedDefaultInterface = true
+                }
             } else {
+                hasReportedDefaultInterface = false
                 interfaceListener?.updateDefaultInterface("", -1, false, false)
             }
         }
@@ -948,6 +966,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun unregisterDefaultInterfaceCallback() {
         monitorGeneration.incrementAndGet()
+        hasReportedDefaultInterface = false
         upstreamDebounceJob?.cancel()
         upstreamDebounceJob = null
         defaultNetworkCallback?.let { cb ->
@@ -998,13 +1017,13 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return flags
     }
 
-    private fun notifyInterfaceUpdate(network: Network, knownProps: LinkProperties? = null) {
-        val caps = connectivityManager.getNetworkCapabilities(network) ?: return
+    private fun notifyInterfaceUpdate(network: Network, knownProps: LinkProperties? = null): Boolean {
+        val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-        ) return
-        val props = knownProps ?: connectivityManager.getLinkProperties(network) ?: return
-        val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: return
+        ) return false
+        val props = knownProps ?: connectivityManager.getLinkProperties(network) ?: return false
+        val ifaceName = props.interfaceName?.takeIf { it.isNotEmpty() } ?: return false
         val prevUpstream = lastUpstreamIface
         val upstreamChanged = !prevUpstream.isNullOrEmpty() && prevUpstream != ifaceName
 
@@ -1019,6 +1038,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             } else false
             listener.updateDefaultInterface(ifaceName, index, isExpensive, isConstrained)
+            hasReportedDefaultInterface = true
             if (upstreamChanged) {
                 lastUpstreamIface = ifaceName
                 runCatching {
@@ -1028,7 +1048,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             } else if (prevUpstream.isNullOrEmpty()) {
                 lastUpstreamIface = ifaceName
             }
-            return
+            return true
         }
 
         // Single-core ROOT_DIRECT_TPROXY upstream switch handling
@@ -1046,6 +1066,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         } else if (prevUpstream.isNullOrEmpty()) {
             lastUpstreamIface = ifaceName
         }
+        return false
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -1128,7 +1149,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             }
             list.add(
                 NetworkInterface().apply {
-                    index = iface.index
+                    index = resolveInterfaceIndex(iface.name, iface)
                     mtu = iface.mtu.takeIf { it > 0 } ?: 1500
                     name = iface.name
                     addresses = StringListIterator(addrs)
