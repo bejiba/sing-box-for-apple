@@ -14,10 +14,32 @@ android {
         applicationId = "com.zsheep.box"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.11.0"
+        val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        versionCode = ciRunNumber
+        versionName = if (ciRunNumber > 1) "1.11.0+$ciRunNumber" else "1.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("repoDebug") {
+            val customPath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            if (customPath != null) {
+                storeFile = file(customPath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
+            } else {
+                val repoKeystore = file("debug.keystore")
+                check(repoKeystore.exists()) {
+                    "Missing bundled signing keystore at ${repoKeystore.absolutePath}"
+                }
+                storeFile = repoKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
@@ -28,10 +50,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("repoDebug")
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("repoDebug")
         }
     }
 
