@@ -125,7 +125,7 @@ public final class SubnetPolicyCoordinator {
                 return
             }
 
-            var pendingUpdates: [(group: SubnetGroupConfig, result: SubnetEvaluationResult, target: String)] = []
+            var pendingUpdates: [(group: SubnetGroupConfig, result: SubnetMatchResult, target: String)] = []
             for group in self.groups {
                 let result = SubnetMatcher.evaluate(group: group, snapshot: snapshot)
                 let target = result.selectedOutbound
