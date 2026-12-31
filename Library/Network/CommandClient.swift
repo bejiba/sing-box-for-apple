@@ -93,7 +93,6 @@ public class CommandClient: ObservableObject {
         } else if connectionType == .connections {
             if clearState {
                 activeConnectionCount = 0
-                rawConnections?.close()
                 rawConnections = nil
                 connections = nil
             }
@@ -407,7 +406,6 @@ public class CommandClient: ObservableObject {
                 if commandClient.connectionType == .log {
                     commandClient.logList = []
                 } else if commandClient.connectionType == .connections {
-                    commandClient.rawConnections?.close()
                     commandClient.rawConnections = newConnections()
                     commandClient.resetProxySpeedTracking(clearSpeed: false)
                 }
