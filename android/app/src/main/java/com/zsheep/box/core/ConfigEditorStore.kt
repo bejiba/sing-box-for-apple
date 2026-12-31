@@ -8,7 +8,7 @@ import com.zsheep.box.model.ConfigJSONHelper
 import com.zsheep.box.model.toStringList
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyStore
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.checkConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -55,7 +55,7 @@ class ConfigEditorStore(
             } else {
                 rawJSON
             }
-            Libbox.checkConfig(prepared)
+            checkConfig(prepared)
         }
     }
 

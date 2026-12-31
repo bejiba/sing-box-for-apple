@@ -28,7 +28,7 @@ on:
       sing_box_ref:
         description: "Fallback SagerNet/sing-box git ref if building Libbox.xcframework from source"
         required: false
-        default: "v1.14.12"
+        default: "v1.15.0-beta.7"
         type: string
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
       XCODEPROJ_NAME: sing-box
       BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
       LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_XCFRAMEWORK_URL || secrets.LIBBOX_XCFRAMEWORK_URL }}
-      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.14.12' }}
+      SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.15.0-beta.7' }}
 
     steps:
       - name: Checkout repository
@@ -73,13 +73,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Libbox.xcframework
-          key: libbox-macos-${{ env.SING_BOX_REF }}-lib_apple-go1.26.0-slim-${{ hashFiles('.swift-version', 'patches/**') }}
+          key: libbox-macos-${{ env.SING_BOX_REF }}-singffi-go1.26.12-slim-${{ hashFiles('.swift-version', 'patches/**') }}
 
-      - name: Set up Go 1.26 (compatible with sing-box v1.14.12)
+      - name: Set up Go 1.26.12 (compatible with sing-box v1.15.0-beta.7)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
 
       - name: Prepare Libbox.xcframework
@@ -111,7 +111,7 @@ jobs:
             mv "$FOUND" ./Libbox.xcframework
             rm -rf /tmp/libbox.archive /tmp/libbox_extract
           else
-            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.26.0..."
+            echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.26.12 and sing-ffi v2..."
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
             WORKSPACE_DIR="$(pwd)"
@@ -140,11 +140,12 @@ jobs:
               fi
             fi
             python3 -c 'import textwrap; exec(textwrap.dedent(r"""
-              import glob, os, re
-              DROP_TAGS = {"with_usbip", "with_openvpn", "with_openconnect", "with_cloudflared", "with_naive_outbound"}
-              pat = "|".join(sorted(DROP_TAGS))
-              drop_re = re.compile(rf"^\s*\"({pat})\",?\s*$")
-              append_re = re.compile(rf"\btags\s*=\s*append\(\s*tags\s*,\s*\"({pat})\"\s*\)")
+              import glob, json, os
+              DROP_TAGS = {
+                  "with_usbip", "with_openvpn", "with_openconnect",
+                  "with_cloudflared", "with_naive_outbound",
+                  "with_netbird", "with_ikev2", "with_sstp",
+              }
               for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
                   if not os.path.isfile(path):
                       continue
@@ -154,36 +155,32 @@ jobs:
                   if filtered != tags:
                       open(path, "w", encoding="utf-8").write(",".join(filtered) + "\n")
                       print(f"Updated {path}: removed {sorted(set(tags) - set(filtered))}")
-              for path in sorted(glob.glob("cmd/internal/build_libbox/*.go")):
-                  lines = open(path, "r", encoding="utf-8").read().splitlines(True)
-                  new_lines, changed = [], False
-                  for line in lines:
-                      if "filterTags(" in line or "==" in line or "!=" in line or line.lstrip().startswith(("if ", "case ", "func ")):
-                          new_lines.append(line)
-                          continue
-                      if drop_re.match(line) or append_re.search(line):
-                          print("Removed excluded tag line from build_libbox")
-                          changed = True
-                          continue
-                      updated = line
-                      for tag in sorted(DROP_TAGS):
-                          if f",{tag}" in updated or f"{tag}," in updated:
-                              updated = re.sub(rf"(?<=[\",]){tag},|,{tag}(?=[\",])", "", updated)
-                          if f"\"{tag}\"" in updated:
-                              updated = re.sub(rf"\"{tag}\",\s*|,\s*\"{tag}\"", "", updated)
-                      if updated != line:
-                          print("Removed excluded tags from build_libbox tag list")
-                          changed = True
-                      new_lines.append(updated)
-                  if changed:
-                      open(path, "w", encoding="utf-8").write("".join(new_lines))
+              ffi_path = "experimental/libbox/ffi.json"
+              if os.path.isfile(ffi_path):
+                  cfg = json.load(open(ffi_path, "r", encoding="utf-8"))
+                  build = cfg.get("build", {})
+                  if isinstance(build.get("tags"), list):
+                      orig = build["tags"]
+                      build["tags"] = [t for t in orig if t not in DROP_TAGS]
+                      removed = sorted(set(orig) - set(build["tags"]))
+                      print(f"Updated {ffi_path} build.tags: removed {removed}")
+                  for plat in cfg.get("platforms", []):
+                      if plat.get("type") == "apple":
+                          plat["targets"] = ["macos/arm64"]
+                      for key in ("tags_append", "tags_remove"):
+                          if isinstance(plat.get(key), list):
+                              plat[key] = [t for t in plat[key] if t not in DROP_TAGS]
+                  json.dump(cfg, open(ffi_path, "w", encoding="utf-8"), indent=2)
+                  print(f"Updated {ffi_path}: narrowed apple targets to macos/arm64")
             """))'
             echo "Remaining occurrences of excluded tags:"
-            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound)" cmd/internal/build_libbox release/ || echo "None"
-            make lib_install
-            make lib_apple
+            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp)" experimental/libbox/ffi.json release/ || echo "None"
+            go tool sing-ffi build experimental/libbox/ffi.json \
+              --set "VERSION=${SING_BOX_REF}" \
+              --set "OUT=/tmp/sing-box-core/build/ffi" \
+              --platform apple
             popd
-            FOUND=$(find /tmp/sing-box-core -maxdepth 4 -type d -name "Libbox.xcframework" | head -n 1)
+            FOUND=$(find /tmp/sing-box-core -maxdepth 5 -type d -name "Libbox.xcframework" | head -n 1)
             if [ -z "$FOUND" ]; then
               echo "::error::Failed to locate built Libbox.xcframework"
               exit 1

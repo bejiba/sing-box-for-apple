@@ -336,7 +336,7 @@ public struct ProfileView: View {
                 environments.selectedProfileUpdate.send()
                 if environments.extensionProfile?.status.isConnected == true {
                     do {
-                        try LibboxNewStandaloneCommandClient()?.serviceReload()
+                        try newStandaloneCommandClient()?.serviceReload()
                     } catch {
                         await MainActor.run {
                             alert = Alert(error)
@@ -365,7 +365,7 @@ public struct ProfileView: View {
         }
     #endif
 
-    private func createImportProfileDialog(_ profile: LibboxProfileContent) {
+    private func createImportProfileDialog(_ profile: ProfileContent) {
         alert = Alert(
             title: Text("Import Profile"),
             message: Text("Are you sure to import profile \(profile.name)?"),
@@ -384,7 +384,7 @@ public struct ProfileView: View {
         )
     }
 
-    private func createImportRemoteProfileDialog(_ newValue: LibboxImportRemoteProfile) {
+    private func createImportRemoteProfileDialog(_ newValue: ImportRemoteProfile) {
         importRemoteProfileRequest = .init(name: newValue.name, url: newValue.url)
         alert = Alert(
             title: Text("Import Remote Profile"),
@@ -634,7 +634,7 @@ public struct ProfileView: View {
 
         private var shareLinkView0: some View {
             QRCodeViewUI(
-                content: LibboxGenerateRemoteProfileImportLink(profile.name, profile.remoteURL ?? ""),
+                content: generateRemoteProfileImportLink(profile.name, profile.remoteURL ?? ""),
                 errorCorrection: .low,
                 foregroundColor: foregroundColor,
                 backgroundColor: CGColor(gray: 1.0, alpha: 0.0)

@@ -9,7 +9,7 @@ import com.zsheep.box.data.db.ProfileType
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyStore
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.checkConfig
 
 class ProfileUpdateWorker(
     appContext: Context,
@@ -45,7 +45,7 @@ class ProfileUpdateWorker(
                     profileId = profile.id,
                     store = subnetStore,
                 ).kernelJSON
-                Libbox.checkConfig(kernelJSON)
+                checkConfig(kernelJSON)
                 if (extracted.extractedGroups.isNotEmpty()) {
                     subnetStore.saveGroups(extracted.extractedGroups, profile.id)
                 }

@@ -4,25 +4,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public extension Profile {
-    func toContent() throws -> LibboxProfileContent {
-        let content = LibboxProfileContent()
-        content.name = name
-        content.type = Int32(type.rawValue)
-        content.config = try read()
+    func toContent() throws -> ProfileContent {
+        let remotePath: String
         if type != .local {
             guard let remoteURL else {
                 throw NSError(domain: "Profile", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing remote URL"])
             }
-            content.remotePath = remoteURL
+            remotePath = remoteURL
+        } else {
+            remotePath = ""
         }
-        if type == .remote {
-            content.autoUpdate = autoUpdate
-            content.autoUpdateInterval = autoUpdateInterval
-            if let lastUpdated {
-                content.lastUpdated = Int64(lastUpdated.timeIntervalSince1970)
-            }
-        }
-        return content
+        return ProfileContent(
+            name: name,
+            type: Int32(type.rawValue),
+            config: try read(),
+            remotePath: remotePath,
+            autoUpdate: type == .remote ? autoUpdate : false,
+            autoUpdateInterval: type == .remote ? autoUpdateInterval : 0,
+            lastUpdated: type == .remote ? Int64(lastUpdated?.timeIntervalSince1970 ?? 0) : 0
+        )
     }
 }
 
@@ -44,22 +44,14 @@ private func sanitizeShareFileName(_ raw: String, fallback: String) -> String {
     return base.isEmpty ? fallback : base
 }
 
-public extension LibboxProfileContent {
-    static func from(_ data: Data) throws -> LibboxProfileContent {
-        var error: NSError?
-        let content = LibboxDecodeProfileContent(data, &error)
-        if let error {
-            throw error
-        }
-        guard let content else {
-            throw NSError(domain: "LibboxProfileContent", code: 1, userInfo: [NSLocalizedDescriptionKey: "Empty profile content"])
-        }
-        return content
+public extension ProfileContent {
+    static func from(_ data: Data) throws -> ProfileContent {
+        try decodeProfileContent(data)
     }
 
     func importProfile() async throws {
         guard let profileType = ProfileType(rawValue: Int(type)) else {
-            throw NSError(domain: "LibboxProfileContent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported profile type: \(type)"])
+            throw NSError(domain: "ProfileContent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unsupported profile type: \(type)"])
         }
         let nextProfileID = try await ProfileManager.nextID()
         let profileConfigDirectory = FilePath.sharedDirectory.appendingPathComponent("configs", isDirectory: true)
@@ -82,9 +74,7 @@ public extension LibboxProfileContent {
         try FileManager.default.createDirectory(at: shareDirectory, withIntermediateDirectories: true)
         let safeName = sanitizeShareFileName("\(name).bpf", fallback: "profile.bpf")
         let shareFile = shareDirectory.appendingPathComponent(safeName)
-        guard let encoded = encode() else {
-            throw NSError(domain: "LibboxProfileContent", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode profile content"])
-        }
+        let encoded = encodeProfileContent(self)
         try encoded.write(to: shareFile)
         return shareFile
     }
@@ -103,8 +93,8 @@ public extension String {
 
 @available(iOS 16.0, macOS 13.0, *)
 public struct TypedProfile: Transferable, Codable {
-    public let content: LibboxProfileContent
-    public init(_ content: LibboxProfileContent) {
+    public let content: ProfileContent
+    public init(_ content: ProfileContent) {
         self.content = content
     }
 
@@ -123,11 +113,8 @@ public struct TypedProfile: Transferable, Codable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        guard let encoded = content.encode() else {
-            throw EncodingError.invalidValue(content, EncodingError.Context(codingPath: encoder.codingPath, debugDescription: "Failed to encode profile content"))
-        }
         var container = encoder.singleValueContainer()
-        try container.encode(encoded)
+        try container.encode(encodeProfileContent(content))
     }
 }
 

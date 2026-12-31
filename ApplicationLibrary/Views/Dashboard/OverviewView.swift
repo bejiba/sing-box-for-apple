@@ -98,12 +98,12 @@ public struct OverviewView: View {
     }
 
     private nonisolated func serviceReload() async throws {
-        try LibboxNewStandaloneCommandClient()!.serviceReload()
+        try newStandaloneCommandClient()!.serviceReload()
     }
 
     private nonisolated func setSystemProxyEnabled(_ isEnabled: Bool) async {
         do {
-            try LibboxNewStandaloneCommandClient()!.setSystemProxyEnabled(isEnabled)
+            try newStandaloneCommandClient()!.setSystemProxyEnabled(isEnabled)
             await SharedPreferences.systemProxyEnabled.set(isEnabled)
         } catch {
             await MainActor.run {

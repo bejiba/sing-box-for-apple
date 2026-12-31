@@ -122,7 +122,7 @@ public enum SubnetConfigPreprocessor {
         return ExtractionResult(sanitizedJSON: output, extractedGroups: extracted, warnings: warnings)
     }
 
-    /// Prepares the exact JSON passed to `LibboxNewService`.
+    /// Prepares the exact JSON passed to `startOrReloadService`.
     /// Strips any stray non-standard subnet fields AND injects all enabled
     /// `SubnetGroupConfig` definitions from `SubnetPolicyStore` as strict native `selector`s.
     public static func prepareConfigForKernel(
@@ -479,7 +479,7 @@ public enum SubnetConfigPreprocessor {
             dns["servers"] = migratedServers
             root["dns"] = dns
             if convertedCount > 0 {
-                warnings.append("Migrated \(convertedCount) legacy DNS server(s) to sing-box v1.14 format.")
+                warnings.append("Migrated \(convertedCount) legacy DNS server(s) to sing-box v1.15 format.")
             }
         }
         return mutated

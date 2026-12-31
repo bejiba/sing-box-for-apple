@@ -2,7 +2,7 @@ package com.zsheep.box.subnet
 
 import android.content.Context
 import com.zsheep.box.hotspot.ClashApiClient
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newStandaloneCommandClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -127,14 +127,16 @@ class SubnetPolicyCoordinator(
                 continue
             }
 
-            val client = Libbox.newStandaloneCommandClient()
+            val client = newStandaloneCommandClient()
             if (client == null) {
                 logger?.invoke("(subnet) command client unavailable for '${group.tag}'")
                 continue
             }
             try {
-                client.selectOutbound(group.tag, target)
-                runCatching { client.closeConnections() }
+                client.use {
+                    it.selectOutbound(group.tag, target)
+                    runCatching { it.closeConnections() }
+                }
                 synchronized(lock) {
                     lastAppliedSelection[group.tag] = target
                 }

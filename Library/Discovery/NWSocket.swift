@@ -13,7 +13,7 @@ public class NWSocket {
 
     public func read() throws -> Data {
         let lengthChunk = try receiveExact(length: 2)
-        let length = Int(LibboxDecodeLengthChunk(lengthChunk))
+        let length = Int(decodeLengthChunk(lengthChunk))
         guard length > 0, length <= Self.maxMessageLength else {
             throw NSError(
                 domain: "NWSocket",
@@ -51,7 +51,7 @@ public class NWSocket {
         }
         let semaphore = DispatchSemaphore(value: 0)
         var result: Error?
-        connection.send(content: LibboxEncodeChunkedMessage(data), isComplete: false, completion: .contentProcessed { error in
+        connection.send(content: encodeChunkedMessage(data), isComplete: false, completion: .contentProcessed { error in
             result = error
             semaphore.signal()
         })
@@ -65,7 +65,7 @@ public class NWSocket {
         guard let data else {
             return
         }
-        connection.send(content: LibboxEncodeChunkedMessage(data), completion: .idempotent)
+        connection.send(content: encodeChunkedMessage(data), completion: .idempotent)
     }
 
     public func cancel() {

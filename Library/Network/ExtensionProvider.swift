@@ -4,7 +4,7 @@ import NetworkExtension
 
 open class ExtensionProvider: NEPacketTunnelProvider {
     public var username: String? = nil
-    private var commandServer: LibboxCommandServer?
+    private var commandServer: CommandServer?
     private var serviceStarted = false
     private var systemProxyAvailable = false
     private var systemProxyEnabled = false
@@ -19,33 +19,43 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let cappedLogLines = max(1, min(configuredLogLines, 500))
         let ignoreMemoryLimit = await SharedPreferences.ignoreMemoryLimit.get()
 
-        let setupOptions = LibboxSetupOptions()
-        setupOptions.basePath = FilePath.sharedDirectory.relativePath
-        setupOptions.workingPath = FilePath.workingDirectory.relativePath
-        setupOptions.tempPath = FilePath.cacheDirectory.relativePath
-        setupOptions.fixAndroidStack = false
-        setupOptions.logMaxLines = Int(cappedLogLines)
         #if DEBUG
-            setupOptions.debug = true
+            let isDebug = true
+        #else
+            let isDebug = false
         #endif
         #if os(tvOS)
-            setupOptions.crashReportSource = "SFT-Extension"
+            let crashReportSource = "SFT-Extension"
+            let oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(50 * 1024 * 1024)
         #elseif os(macOS)
-            setupOptions.crashReportSource = "SFM-Extension"
+            let crashReportSource = "SFM-Extension"
+            let oomMemoryLimit: Int64 = 0
         #else
-            setupOptions.crashReportSource = "SFI-Extension"
+            let crashReportSource = "SFI-Extension"
+            // Leave 0 on iOS so setup() applies DefaultAppleNetworkExtensionMemoryLimit + SetGCPercent(50).
+            let oomMemoryLimit: Int64 = 0
         #endif
-        setupOptions.oomKillerEnabled = !ignoreMemoryLimit
-        setupOptions.oomKillerDisabled = ignoreMemoryLimit
-        #if os(iOS)
-            // Leave 0 on iOS so LibboxSetup applies DefaultAppleNetworkExtensionMemoryLimit + SetGCPercent(50).
-            setupOptions.oomMemoryLimit = 0
-        #elseif os(tvOS)
-            setupOptions.oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(50 * 1024 * 1024)
-        #endif
-        var error: NSError?
-        LibboxSetup(setupOptions, &error)
-        if let error {
+        let setupOptions = SetupOptions(
+            basePath: FilePath.sharedDirectory.relativePath,
+            workingPath: FilePath.workingDirectory.relativePath,
+            tempPath: FilePath.cacheDirectory.relativePath,
+            fixAndroidStack: false,
+            commandServerListenPort: 0,
+            commandServerSecret: "",
+            logMaxLines: Int(cappedLogLines),
+            debug: isDebug,
+            crashReportSource: crashReportSource,
+            appVersion: Bundle.main.versionNumber,
+            appMarketingVersion: Bundle.main.version,
+            oomKillerEnabled: !ignoreMemoryLimit,
+            oomKillerDisabled: ignoreMemoryLimit,
+            oomMemoryLimit: oomMemoryLimit,
+            powerReportEnabled: false,
+            platformMetadata: "{}"
+        )
+        do {
+            try setup(setupOptions)
+        } catch {
             writeFatalError("(packet-tunnel) error: setup service: \(error.localizedDescription)")
             return
         }
@@ -57,10 +67,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             writeFatalError("(packet-tunnel): failed to create platform interface")
             return
         }
-        error = nil
-        guard let server = LibboxNewCommandServer(platformInterface, platformInterface, &error) else {
-            let reason = error?.localizedDescription ?? "unknown error"
-            writeFatalError("(packet-tunnel): failed to create command server: \(reason)")
+        let server: CommandServer
+        do {
+            server = try newCommandServer(platformInterface, platformInterface)
+        } catch {
+            writeFatalError("(packet-tunnel): failed to create command server: \(error.localizedDescription)")
             return
         }
         commandServer = server
@@ -76,7 +87,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 
     func writeMessage(_ message: String, level: Int32 = 4) {
         if let commandServer {
-            commandServer.writeMessage(level, message: message)
+            commandServer.writeMessage(level, message)
         } else {
             NSLog("%@", message)
         }
@@ -123,9 +134,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         for warning in prepared.warnings {
             writeMessage("(subnet) warning: \(warning)", level: 3)
         }
-        let overrideOptions = LibboxOverrideOptions()
+        let overrideOptions = OverrideOptions(autoRedirect: false, includePackage: [], excludePackage: [])
         do {
-            try commandServer.startOrReloadService(prepared.kernelJSON, options: overrideOptions)
+            try commandServer.startOrReloadService(prepared.kernelJSON, overrideOptions)
         } catch {
             writeFatalError("(packet-tunnel) error: start service: \(error.localizedDescription)")
             return

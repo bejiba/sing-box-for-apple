@@ -88,7 +88,7 @@ public struct SubnetGroupConfig: Codable, Identifiable, Equatable, Hashable {
     }
 
     /// Ordered, deduplicated, non-empty candidate outbounds that MUST be pre-installed
-    /// into the native sing-box `selector` outbound before `LibboxNewService` starts.
+    /// into the native sing-box `selector` outbound before `startOrReloadService` runs.
     public var allCandidateOutbounds: [String] {
         var seen = Set<String>()
         var result: [String] = []

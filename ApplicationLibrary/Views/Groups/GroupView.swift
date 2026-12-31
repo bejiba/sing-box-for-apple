@@ -197,7 +197,7 @@ public struct GroupView: View {
 
     private nonisolated func doURLTest(tag: String) async {
         do {
-            try await LibboxNewStandaloneCommandClient()!.urlTest(tag)
+            try newStandaloneCommandClient()!.urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = Alert(error)
@@ -207,7 +207,7 @@ public struct GroupView: View {
 
     private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
         do {
-            try await LibboxNewStandaloneCommandClient()!.setGroupExpand(tag, isExpand: isExpand)
+            try newStandaloneCommandClient()!.setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
                 alert = Alert(error)

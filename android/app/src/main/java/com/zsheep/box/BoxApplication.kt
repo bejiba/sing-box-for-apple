@@ -12,8 +12,9 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.service.ProfileUpdateWorker
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.setup
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -72,18 +73,30 @@ class BoxApplication : Application() {
                 val baseDir = File(app.filesDir, "libbox").apply { mkdirs() }
                 val workingDir = File(app.filesDir, "working").apply { mkdirs() }
                 val tempDir = File(app.cacheDir, "tmp").apply { mkdirs() }
-                val opts = SetupOptions().apply {
-                    basePath = baseDir.absolutePath
-                    workingPath = workingDir.absolutePath
-                    tempPath = tempDir.absolutePath
-                    fixAndroidStack = true
-                    crashReportSource = "SFA"
-                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong()
-                    oomKillerEnabled = !ignoreMemoryLimit
-                    oomKillerDisabled = ignoreMemoryLimit
-                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else DEFAULT_OOM_MEMORY_LIMIT_BYTES
-                }
-                Libbox.setup(opts)
+                val opts = SetupOptions(
+                    basePath = baseDir.absolutePath,
+                    workingPath = workingDir.absolutePath,
+                    tempPath = tempDir.absolutePath,
+                    fixAndroidStack = true,
+                    commandServerListenPort = 0,
+                    commandServerSecret = "",
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000),
+                    debug = BuildConfig.DEBUG,
+                    crashReportSource = "SFA",
+                    appVersion = BuildConfig.VERSION_CODE.toString(),
+                    appMarketingVersion = BuildConfig.VERSION_NAME,
+                    oomKillerEnabled = !ignoreMemoryLimit,
+                    oomKillerDisabled = ignoreMemoryLimit,
+                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else DEFAULT_OOM_MEMORY_LIMIT_BYTES,
+                    powerReportEnabled = false,
+                    platformMetadata = JSONObject().apply {
+                        put("os", "Android " + Build.VERSION.RELEASE)
+                        put("sdk", Build.VERSION.SDK_INT)
+                        put("manufacturer", Build.MANUFACTURER)
+                        put("model", Build.MODEL)
+                    }.toString(),
+                )
+                setup(opts)
                 libboxInitialized = true
             }
         }

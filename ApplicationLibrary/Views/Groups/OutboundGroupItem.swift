@@ -12,7 +12,7 @@ public struct OutboundGroupItem: Codable, Equatable {
 
 public extension OutboundGroupItem {
     var displayType: String {
-        LibboxProxyDisplayType(type)
+        proxyDisplayType(type)
     }
 
     var delayString: String {

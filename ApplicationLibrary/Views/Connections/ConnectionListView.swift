@@ -55,7 +55,7 @@ public struct ConnectionListView: View {
 
                     Button("Close All Connections", role: .destructive) {
                         do {
-                            guard let client = LibboxNewStandaloneCommandClient() else {
+                            guard let client = newStandaloneCommandClient() else {
                                 return
                             }
                             try client.closeConnections()
@@ -127,7 +127,7 @@ public struct ConnectionListView: View {
         }
     }
 
-    private func convertConnections(_ goConnections: [LibboxConnection]) -> [Connection] {
+    private func convertConnections(_ goConnections: [Libbox.Connection]) -> [Connection] {
         var connections = [Connection]()
         for goConnection in goConnections {
             if goConnection.outboundType == "dns" {
@@ -138,7 +138,7 @@ public struct ConnectionListView: View {
                 closedAt = Date(timeIntervalSince1970: Double(goConnection.closedAt) / 1000)
             }
             connections.append(Connection(
-                id: goConnection.id_,
+                id: goConnection.id,
                 inbound: goConnection.inbound,
                 inboundType: goConnection.inboundType,
                 ipVersion: goConnection.ipVersion,
@@ -146,7 +146,7 @@ public struct ConnectionListView: View {
                 source: goConnection.source,
                 destination: goConnection.destination,
                 domain: goConnection.domain,
-                displayDestination: goConnection.displayDestination(),
+                displayDestination: goConnection.displayDestination,
                 protocolName: goConnection.protocol,
                 user: goConnection.user,
                 fromOutbound: goConnection.fromOutbound,
@@ -159,7 +159,7 @@ public struct ConnectionListView: View {
                 rule: goConnection.rule,
                 outbound: goConnection.outbound,
                 outboundType: goConnection.outboundType,
-                chain: goConnection.chain()?.toArray() ?? []
+                chain: goConnection.chain
             ))
         }
         return connections

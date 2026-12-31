@@ -1180,8 +1180,8 @@ private fun ProxyEditorModal(
                 } else if (draft.type == "wireguard") {
                     SectionFooter(
                         l10n(
-                            "Stored under top-level endpoints for sing-box v1.14. Additional peers in JSON are preserved losslessly.",
-                            "WireGuard 将保存在顶层 endpoints 数组中以适配 sing-box v1.14，多余 peer 字段会无损保留。",
+                            "Stored under top-level endpoints for sing-box v1.15. Additional peers in JSON are preserved losslessly.",
+                            "WireGuard 将保存在顶层 endpoints 数组中以适配 sing-box v1.15，多余 peer 字段会无损保留。",
                         ),
                     )
                 }

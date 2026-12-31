@@ -5,17 +5,28 @@ import com.zsheep.box.data.prefs.ConnectionSort
 import com.zsheep.box.data.prefs.ConnectionStateFilter
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.hotspot.ClashApiClient
+import io.nekohasekai.libbox.CommandClashMode
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.CommandConnections
+import io.nekohasekai.libbox.CommandGroup
+import io.nekohasekai.libbox.CommandLog
+import io.nekohasekai.libbox.CommandStatus
 import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.ConnectionSortByDate
+import io.nekohasekai.libbox.ConnectionSortByTraffic
+import io.nekohasekai.libbox.ConnectionSortByTrafficTotal
+import io.nekohasekai.libbox.ConnectionStateActive
+import io.nekohasekai.libbox.ConnectionStateAll
+import io.nekohasekai.libbox.ConnectionStateClosed
 import io.nekohasekai.libbox.Connections
-import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.LogIterator
-import io.nekohasekai.libbox.OutboundGroupItemIterator
-import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.LogEntry
+import io.nekohasekai.libbox.OutboundGroup
+import io.nekohasekai.libbox.OutboundGroupItem
 import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.newCommandClient
+import io.nekohasekai.libbox.newConnections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -185,9 +196,14 @@ class BoxCommandClient(
         reconnectJob?.cancel()
         reconnectJob = null
         if (forceReconnect) {
-            runCatching { commandClient?.disconnect() }
+            val prevClient = commandClient
             commandClient = null
             _isConnected.value = false
+            if (prevClient != null) {
+                scope.launch {
+                    prevClient.use { runCatching { it.disconnect() } }
+                }
+            }
         }
         connectJob?.cancel()
         connectJob = scope.launch {
@@ -199,22 +215,22 @@ class BoxCommandClient(
                 runSingleCorePollingLoop()
                 return@launch
             }
-            val options = CommandClientOptions().apply {
-                addCommand(
+            val options = CommandClientOptions(
+                commands = listOf(
                     when (type) {
-                        BoxCommandType.STATUS -> Libbox.CommandStatus
-                        BoxCommandType.GROUPS -> Libbox.CommandGroup
-                        BoxCommandType.LOG -> Libbox.CommandLog
-                        BoxCommandType.CLASH_MODE -> Libbox.CommandClashMode
-                        BoxCommandType.CONNECTIONS -> Libbox.CommandConnections
+                        BoxCommandType.STATUS -> CommandStatus
+                        BoxCommandType.GROUPS -> CommandGroup
+                        BoxCommandType.LOG -> CommandLog
+                        BoxCommandType.CLASH_MODE -> CommandClashMode
+                        BoxCommandType.CONNECTIONS -> CommandConnections
                     },
-                )
-                statusInterval = 2L * 1_000_000_000L
-            }
-            val client = Libbox.newCommandClient(HandlerImpl(), options) ?: return@launch
+                ),
+                statusInterval = 2L * 1_000_000_000L,
+            )
+            val client = newCommandClient(HandlerImpl(), options) ?: return@launch
             for (i in 0 until 16) {
                 if (!currentCoroutineContext().isActive || manualDisconnect) {
-                    runCatching { client.disconnect() }
+                    client.use { runCatching { it.disconnect() } }
                     return@launch
                 }
                 delay((100L + i * 50L).coerceAtMost(500L))
@@ -228,7 +244,7 @@ class BoxCommandClient(
                     }
                 }
             }
-            runCatching { client.disconnect() }
+            client.use { runCatching { it.disconnect() } }
             scheduleReconnectIfNeeded()
         }
     }
@@ -251,8 +267,13 @@ class BoxCommandClient(
         reconnectJob = null
         connectJob?.cancel()
         connectJob = null
-        runCatching { commandClient?.disconnect() }
+        val prevClient = commandClient
         commandClient = null
+        if (prevClient != null) {
+            scope.launch {
+                prevClient.use { runCatching { it.disconnect() } }
+            }
+        }
         _isConnected.value = false
         if (type == BoxCommandType.STATUS) {
             if (clearState) {
@@ -266,6 +287,7 @@ class BoxCommandClient(
                 _activeConnectionCount.value = 0
                 _connections.value = null
                 synchronized(connectionsLock) {
+                    runCatching { rawConnections?.close() }
                     rawConnections = null
                     rawClashConnections = null
                 }
@@ -532,52 +554,50 @@ class BoxCommandClient(
     }
 
     private fun convertFilteredConnections(message: Connections): List<ConnectionItemModel> {
-        message.filterState(connectionStateFilter.value)
-        when (connectionSort) {
-            ConnectionSort.BY_DATE -> message.sortByDate()
-            ConnectionSort.BY_TRAFFIC -> message.sortByTraffic()
-            ConnectionSort.BY_TRAFFIC_TOTAL -> message.sortByTrafficTotal()
+        val state = when (connectionStateFilter) {
+            ConnectionStateFilter.ALL -> ConnectionStateAll
+            ConnectionStateFilter.ACTIVE -> ConnectionStateActive
+            ConnectionStateFilter.CLOSED -> ConnectionStateClosed
         }
-        val iterator = message.iterator() ?: return emptyList()
-        val list = ArrayList<ConnectionItemModel>()
-        val seenIds = HashSet<String>()
-        while (iterator.hasNext()) {
-            val conn = iterator.next() ?: continue
+        val order = when (connectionSort) {
+            ConnectionSort.BY_DATE -> ConnectionSortByDate
+            ConnectionSort.BY_TRAFFIC -> ConnectionSortByTraffic
+            ConnectionSort.BY_TRAFFIC_TOTAL -> ConnectionSortByTrafficTotal
+        }
+        val page = message.query(state, order, "", 0)
+        val list = ArrayList<ConnectionItemModel>(page.items.size)
+        val seenIds = HashSet<String>(page.items.size)
+        for (conn in page.items) {
             if (conn.outboundType.equals("dns", ignoreCase = true)) continue
-            val rawId = conn.id?.trim().orEmpty()
+            val rawId = conn.id.trim()
             val stableId = rawId.ifEmpty {
-                "conn:${conn.network.orEmpty()}:${conn.source.orEmpty()}:${conn.destination.orEmpty()}:${conn.createdAt}"
+                "conn:${conn.network}:${conn.source}:${conn.destination}:${conn.createdAt}"
             }
             if (!seenIds.add(stableId)) continue
-            val chainList = ArrayList<String>()
-            val chainIter = conn.chain()
-            while (chainIter != null && chainIter.hasNext()) {
-                chainIter.next()?.let { chainList.add(it) }
-            }
             list.add(
                 ConnectionItemModel(
                     id = stableId,
-                    inbound = conn.inbound ?: "",
-                    inboundType = conn.inboundType ?: "",
+                    inbound = conn.inbound,
+                    inboundType = conn.inboundType,
                     ipVersion = conn.ipVersion,
-                    network = conn.network ?: "",
-                    source = conn.source ?: "",
-                    destination = conn.destination ?: "",
-                    domain = conn.domain ?: "",
-                    displayDestination = conn.displayDestination() ?: conn.destination ?: "",
-                    protocol = conn.protocol ?: "",
-                    user = conn.user ?: "",
-                    fromOutbound = conn.fromOutbound ?: "",
+                    network = conn.network,
+                    source = conn.source,
+                    destination = conn.destination,
+                    domain = conn.domain,
+                    displayDestination = conn.displayDestination.ifEmpty { conn.destination },
+                    protocol = conn.protocol,
+                    user = conn.user,
+                    fromOutbound = conn.fromOutbound,
                     createdAtMs = conn.createdAt,
                     closedAtMs = if (conn.closedAt > 0L) conn.closedAt else null,
                     uploadSpeed = conn.uplink,
                     downloadSpeed = conn.downlink,
                     uploadTotal = conn.uplinkTotal,
                     downloadTotal = conn.downlinkTotal,
-                    rule = conn.rule ?: "",
-                    outbound = conn.outbound ?: "",
-                    outboundType = conn.outboundType ?: "",
-                    chain = chainList,
+                    rule = conn.rule,
+                    outbound = conn.outbound,
+                    outboundType = conn.outboundType,
+                    chain = conn.chain,
                 ),
             )
         }
@@ -595,22 +615,20 @@ class BoxCommandClient(
     }
 
     private fun processConnections(message: Connections) {
-        message.filterState(ConnectionStateFilter.ALL.value)
-        val iter = message.iterator()
+        val page = message.query(ConnectionStateAll, ConnectionSortByDate, "", 0)
         var activeNonDns = 0
         val samples = ArrayList<ProxyConnectionSample>()
         val dnsItems = ArrayList<ObservedDnsInput>()
 
-        while (iter != null && iter.hasNext()) {
-            val conn = iter.next() ?: continue
-            val outType = (conn.outboundType ?: "").trim().lowercase()
-            val outName = (conn.outbound ?: "").trim().lowercase()
+        for (conn in page.items) {
+            val outType = conn.outboundType.trim().lowercase()
+            val outName = conn.outbound.trim().lowercase()
             if (conn.closedAt == 0L) {
                 if (outType != "dns") activeNonDns++
                 if (ProxySpeedTracker.isProxyOutbound(outType, outName)) {
                     samples.add(
                         ProxyConnectionSample(
-                            id = conn.id ?: "",
+                            id = conn.id,
                             uplinkTotal = maxOf(0L, conn.uplinkTotal),
                             downlinkTotal = maxOf(0L, conn.downlinkTotal),
                             createdAtMs = conn.createdAt,
@@ -618,14 +636,14 @@ class BoxCommandClient(
                     )
                 }
             }
-            val domain = (conn.domain ?: "").trim()
+            val domain = conn.domain.trim()
             if (domain.isNotEmpty()) {
                 dnsItems.add(
                     ObservedDnsInput(
                         domain = domain,
-                        target = ProxySpeedTracker.extractTargetAddress(conn.destination ?: ""),
-                        outbound = conn.outbound?.ifEmpty { conn.outboundType } ?: "",
-                        rule = conn.rule ?: "",
+                        target = ProxySpeedTracker.extractTargetAddress(conn.destination),
+                        outbound = conn.outbound.ifEmpty { conn.outboundType },
+                        rule = conn.rule,
                         timestampMs = if (conn.createdAt > 0L) conn.createdAt else System.currentTimeMillis(),
                     ),
                 )
@@ -650,7 +668,8 @@ class BoxCommandClient(
                     _logList.value = emptyList()
                 } else if (type == BoxCommandType.CONNECTIONS) {
                     synchronized(connectionsLock) {
-                        rawConnections = Libbox.newConnections()
+                        runCatching { rawConnections?.close() }
+                        rawConnections = newConnections()
                     }
                     speedTracker.reset(clearSpeed = false)
                 }
@@ -660,7 +679,7 @@ class BoxCommandClient(
             }
         }
 
-        override fun disconnected(message: String?) {
+        override fun disconnected(message: String) {
             runCatching {
                 commandClient = null
                 _isConnected.value = false
@@ -684,14 +703,9 @@ class BoxCommandClient(
             _logList.value = emptyList()
         }
 
-        override fun writeLogs(messageList: LogIterator?) {
-            if (messageList == null) return
+        override fun writeLogs(messageList: List<LogEntry>) {
             runCatching {
-                val incoming = ArrayList<String>()
-                while (messageList.hasNext()) {
-                    val entry = messageList.next() ?: continue
-                    entry.message?.takeIf { it.isNotEmpty() }?.let { incoming.add(it) }
-                }
+                val incoming = messageList.mapNotNull { entry -> entry.message.takeIf { it.isNotEmpty() } }
                 if (incoming.isEmpty()) return@runCatching
                 val merged = (_logList.value + incoming)
                 _logList.value = if (merged.size > logMaxLines) {
@@ -704,12 +718,8 @@ class BoxCommandClient(
             }
         }
 
-        override fun writeStatus(message: StatusMessage?) {
+        override fun writeStatus(message: StatusMessage) {
             runCatching {
-                if (message == null) {
-                    _status.value = null
-                    return@runCatching
-                }
                 _status.value = StatusSnapshot(
                     memoryBytes = message.memory,
                     goroutines = message.goroutines,
@@ -726,27 +736,20 @@ class BoxCommandClient(
             }
         }
 
-        override fun writeGroups(groups: OutboundGroupIterator?) {
-            if (groups == null) return
+        override fun writeGroups(groups: List<OutboundGroup>) {
             runCatching {
-                val next = ArrayList<OutboundGroupModel>()
-                while (groups.hasNext()) {
-                    val g = groups.next() ?: continue
-                    val items = ArrayList<OutboundGroupItemModel>()
-                    val itemIter = g.items
-                    while (itemIter != null && itemIter.hasNext()) {
-                        val item = itemIter.next() ?: continue
-                        items.add(
-                            OutboundGroupItemModel(
-                                tag = item.tag ?: "",
-                                type = item.type ?: "",
-                                urlTestTimeMs = item.urlTestTime * 1000L,
-                                urlTestDelay = item.urlTestDelay,
-                            ),
+                val next = ArrayList<OutboundGroupModel>(groups.size)
+                for (g in groups) {
+                    val items = g.items.map { item ->
+                        OutboundGroupItemModel(
+                            tag = item.tag,
+                            type = item.type,
+                            urlTestTimeMs = item.urlTestTime * 1000L,
+                            urlTestDelay = item.urlTestDelay,
                         )
                     }
-                    val rawTag = g.tag ?: ""
-                    val rawSelected = g.selected ?: ""
+                    val rawTag = g.tag
+                    val rawSelected = g.selected
                     val pending = recentSelections[rawTag]
                     val effectiveSelected = if (pending != null) {
                         val (pendingTag, expireAt) = pending
@@ -762,7 +765,7 @@ class BoxCommandClient(
                     next.add(
                         OutboundGroupModel(
                             tag = rawTag,
-                            type = g.type ?: "",
+                            type = g.type,
                             selected = effectiveSelected,
                             selectable = g.selectable,
                             isExpand = g.isExpand,
@@ -776,35 +779,32 @@ class BoxCommandClient(
             }
         }
 
-        override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+        override fun writeOutbounds(message: List<OutboundGroupItem>) = Unit
 
-        override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {
+        override fun initializeClashMode(modeList: List<String>, currentMode: String) {
             runCatching {
-                val modes = ArrayList<String>()
-                while (modeList != null && modeList.hasNext()) {
-                    modeList.next()?.let { modes.add(it) }
-                }
-                _clashModeList.value = modes
-                _clashMode.value = currentMode ?: ""
+                _clashModeList.value = modeList
+                _clashMode.value = currentMode
             }.onFailure { t ->
                 android.util.Log.w("BoxCommandClient", "initializeClashMode error: ${t.message}", t)
             }
         }
 
-        override fun updateClashMode(newMode: String?) {
-            if (newMode != null) _clashMode.value = newMode
+        override fun updateClashMode(newMode: String) {
+            _clashMode.value = newMode
         }
 
         override fun writeConnectionEvents(events: ConnectionEvents?) {
-            if (events == null) return
-            runCatching {
-                synchronized(connectionsLock) {
-                    val container = rawConnections ?: Libbox.newConnections().also { rawConnections = it }
-                    container.applyEvents(events)
-                    processConnections(container)
+            events?.use { pending ->
+                runCatching {
+                    synchronized(connectionsLock) {
+                        val container = rawConnections ?: newConnections().also { rawConnections = it }
+                        container.applyEvents(pending)
+                        processConnections(container)
+                    }
+                }.onFailure { t ->
+                    android.util.Log.w("BoxCommandClient", "writeConnectionEvents error: ${t.message}", t)
                 }
-            }.onFailure { t ->
-                android.util.Log.w("BoxCommandClient", "writeConnectionEvents error: ${t.message}", t)
             }
         }
     }

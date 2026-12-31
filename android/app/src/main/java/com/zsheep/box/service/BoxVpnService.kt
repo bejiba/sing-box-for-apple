@@ -35,6 +35,7 @@ import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.zsheep.box.BoxApplication
+import com.zsheep.box.BuildConfig
 import com.zsheep.box.MainActivity
 import com.zsheep.box.R
 import com.zsheep.box.data.db.ProfileRepository
@@ -50,28 +51,34 @@ import com.zsheep.box.subnet.PhysicalNetworkSelector
 import com.zsheep.box.subnet.SubnetConfigPreprocessor
 import com.zsheep.box.subnet.SubnetPolicyCoordinator
 import com.zsheep.box.subnet.SubnetPolicyStore
+import io.nekohasekai.libbox.AutoRedirectHandlerRef
+import io.nekohasekai.libbox.AutoRedirectSession
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
-import io.nekohasekai.libbox.ExchangeContext
-import io.nekohasekai.libbox.Func
-import io.nekohasekai.libbox.InterfaceUpdateListener
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.InterfaceTypeCellular
+import io.nekohasekai.libbox.InterfaceTypeEthernet
+import io.nekohasekai.libbox.InterfaceTypeOther
+import io.nekohasekai.libbox.InterfaceTypeWIFI
+import io.nekohasekai.libbox.InterfaceUpdateListenerRef
+import io.nekohasekai.libbox.LocalDNSExchangeResult
+import io.nekohasekai.libbox.LocalDNSLookupResult
 import io.nekohasekai.libbox.LocalDNSTransport
-import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.NeighborUpdateListenerRef
 import io.nekohasekai.libbox.NetworkInterface
-import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.ShellSession
-import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import io.nekohasekai.libbox.newCommandServer
+import io.nekohasekai.libbox.newStandaloneCommandClient
+import io.nekohasekai.libbox.reloadSetupOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,8 +87,11 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.File
 import java.math.BigInteger
 import java.net.Inet4Address
@@ -90,12 +100,10 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.UnknownHostException
 import java.util.Collections
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -136,7 +144,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private val localDnsTransportImpl = AndroidLocalDNSTransport()
 
     @Volatile
-    private var interfaceListener: InterfaceUpdateListener? = null
+    private var interfaceListener: InterfaceUpdateListenerRef? = null
     @Volatile
     private var hasReportedDefaultInterface: Boolean = false
     private var currentActiveProfileId: Long = -1L
@@ -248,7 +256,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         if (singleCoreModeActive) {
             hotspotManager.truncateHelperLog()
         } else {
-            runCatching { Libbox.newStandaloneCommandClient()?.clearLogs() }
+            runCatching { newStandaloneCommandClient()?.use { it.clearLogs() } }
         }
     }
 
@@ -370,22 +378,34 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         val workingDir = File(filesDir, "working").apply { mkdirs() }
         val tempDir = File(cacheDir, "tmp").apply { mkdirs() }
         runCatching {
-            Libbox.reloadSetupOptions(
-                SetupOptions().apply {
-                    basePath = baseDir.absolutePath
-                    workingPath = workingDir.absolutePath
-                    tempPath = tempDir.absolutePath
-                    fixAndroidStack = true
-                    crashReportSource = "SFA"
-                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong()
-                    oomKillerEnabled = !ignoreMemoryLimit
-                    oomKillerDisabled = ignoreMemoryLimit
-                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else BoxApplication.DEFAULT_OOM_MEMORY_LIMIT_BYTES
-                },
+            reloadSetupOptions(
+                SetupOptions(
+                    basePath = baseDir.absolutePath,
+                    workingPath = workingDir.absolutePath,
+                    tempPath = tempDir.absolutePath,
+                    fixAndroidStack = true,
+                    commandServerListenPort = 0,
+                    commandServerSecret = "",
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000),
+                    debug = BuildConfig.DEBUG,
+                    crashReportSource = "SFA",
+                    appVersion = BuildConfig.VERSION_CODE.toString(),
+                    appMarketingVersion = BuildConfig.VERSION_NAME,
+                    oomKillerEnabled = !ignoreMemoryLimit,
+                    oomKillerDisabled = ignoreMemoryLimit,
+                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else BoxApplication.DEFAULT_OOM_MEMORY_LIMIT_BYTES,
+                    powerReportEnabled = false,
+                    platformMetadata = JSONObject().apply {
+                        put("os", "Android " + Build.VERSION.RELEASE)
+                        put("sdk", Build.VERSION.SDK_INT)
+                        put("manufacturer", Build.MANUFACTURER)
+                        put("model", Build.MODEL)
+                    }.toString(),
+                ),
             )
         }
 
-        val server = Libbox.newCommandServer(this, this)
+        val server = newCommandServer(this, this)
             ?: throw IllegalStateException("Failed to initialize libbox command server.")
         commandServer = server
         server.start()
@@ -424,7 +444,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             server.writeMessage(LOG_LEVEL_INFO, "(hotspot) injected inbound(s): ${hsPrep.injectedInboundTags.joinToString(", ")}")
         }
 
-        server.startOrReloadService(hsPrep.kernelJSON, OverrideOptions())
+        server.startOrReloadService(hsPrep.kernelJSON, OverrideOptions(false, emptyList(), emptyList()))
         serviceStarted = true
 
         subnetCoordinator = SubnetPolicyCoordinator(
@@ -556,7 +576,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private inner class AndroidLocalDNSTransport : LocalDNSTransport {
         override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
-        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+        override suspend fun lookup(network: String, domain: String): LocalDNSLookupResult {
             val physicalNet = PhysicalNetworkSelector.selectAuthoritativeNetwork(
                 cm = connectivityManager,
                 bestUnderlyingNetwork = bestUnderlyingNetwork,
@@ -567,8 +587,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 physicalNet.getAllByName(domain)
             } catch (e: UnknownHostException) {
                 // DNS RCODE 3 = NXDOMAIN
-                ctx.errorCode(3)
-                return
+                return LocalDNSLookupResult(addresses = emptyList(), rcode = 3, errno = 0)
             }
 
             val netLower = network.lowercase()
@@ -580,79 +599,87 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
                 if (matches) addr.hostAddress?.substringBefore('%') else null
             }
-            ctx.success(filtered.joinToString("\n"))
+            return LocalDNSLookupResult(addresses = filtered, rcode = 0, errno = 0)
         }
 
-        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+        override suspend fun exchange(message: ByteArray): LocalDNSExchangeResult {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                throw UnsupportedOperationException("raw DNS exchange requires Android 10+")
+            }
             val physicalNet = PhysicalNetworkSelector.selectAuthoritativeNetwork(
                 cm = connectivityManager,
                 bestUnderlyingNetwork = bestUnderlyingNetwork,
                 preferredSubIdOverride = latestActiveDataSubId,
             ).network ?: throw UnknownHostException("no available physical network")
 
-            val signal = CancellationSignal()
-            val latch = CountDownLatch(1)
-            val settled = AtomicBoolean(false)
-            val failure = AtomicReference<Throwable?>(null)
-            ctx.onCancel(
-                object : Func {
-                    override fun invoke() {
-                        settled.set(true)
-                        signal.cancel()
-                        latch.countDown()
-                    }
-                },
-            )
+            return withTimeoutOrNull(5_000L) {
+                suspendCancellableCoroutine { continuation ->
+                    val signal = CancellationSignal()
+                    continuation.invokeOnCancellation { signal.cancel() }
 
-            try {
-                DnsResolver.getInstance().rawQuery(
-                    physicalNet,
-                    message,
-                    DnsResolver.FLAG_NO_CACHE_LOOKUP,
-                    localDnsExecutor,
-                    signal,
-                    object : DnsResolver.Callback<ByteArray> {
-                        override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            if (settled.compareAndSet(false, true)) {
-                                runCatching { ctx.rawSuccess(answer) }
-                                    .onFailure { failure.compareAndSet(null, it) }
-                            }
-                            latch.countDown()
-                        }
-
-                        override fun onError(error: DnsResolver.DnsException) {
-                            if (settled.compareAndSet(false, true)) {
-                                when (val cause = error.cause) {
-                                    is ErrnoException -> {
-                                        runCatching { ctx.errnoCode(cause.errno) }
-                                            .onFailure { failure.compareAndSet(null, it) }
-                                    }
-                                    else -> {
-                                        // Non-errno DnsException (e.g. ERROR_PARSE / ERROR_SYSTEM):
-                                        // signal SERVFAIL (2) cleanly rather than leaking raw Android exception.
-                                        runCatching { ctx.errorCode(2) }
-                                            .onFailure { failure.compareAndSet(null, error) }
+                    try {
+                        DnsResolver.getInstance().rawQuery(
+                            physicalNet,
+                            message,
+                            DnsResolver.FLAG_NO_CACHE_LOOKUP,
+                            localDnsExecutor,
+                            signal,
+                            object : DnsResolver.Callback<ByteArray> {
+                                override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                    if (!continuation.isActive) return
+                                    if (rcode == 0) {
+                                        continuation.resume(
+                                            LocalDNSExchangeResult(
+                                                message = answer,
+                                                rcode = 0,
+                                                errno = 0,
+                                            ),
+                                        )
+                                    } else {
+                                        continuation.resume(
+                                            LocalDNSExchangeResult(
+                                                message = answer,
+                                                rcode = rcode,
+                                                errno = 0,
+                                            ),
+                                        )
                                     }
                                 }
-                            }
-                            latch.countDown()
-                        }
-                    },
-                )
-            } catch (t: Throwable) {
-                settled.set(true)
-                failure.compareAndSet(null, t)
-                latch.countDown()
-            }
 
-            val completed = latch.await(5L, TimeUnit.SECONDS)
-            if (!completed && !signal.isCanceled) {
-                settled.set(true)
-                signal.cancel()
-                throw UnknownHostException("local DNS query timed out")
-            }
-            if (signal.isCanceled) return
-            failure.get()?.let { throw it }
+                                override fun onError(error: DnsResolver.DnsException) {
+                                    if (!continuation.isActive) return
+                                    when (val cause = error.cause) {
+                                        is ErrnoException -> {
+                                            continuation.resume(
+                                                LocalDNSExchangeResult(
+                                                    message = ByteArray(0),
+                                                    rcode = 0,
+                                                    errno = cause.errno,
+                                                ),
+                                            )
+                                        }
+                                        else -> {
+                                            // Non-errno DnsException (e.g. ERROR_PARSE / ERROR_SYSTEM):
+                                            // signal SERVFAIL (2) cleanly rather than leaking raw Android exception.
+                                            continuation.resume(
+                                                LocalDNSExchangeResult(
+                                                    message = ByteArray(0),
+                                                    rcode = 2,
+                                                    errno = 0,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
+                    }
+                }
+            } ?: throw UnknownHostException("local DNS query timed out")
         }
     }
 
@@ -679,24 +706,19 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         val tunV6Prefixes = ArrayList<Pair<String, Int>>()
         val dnsServerIps = ArrayList<String>()
 
-        val v4Addrs = options.inet4Address
-        while (v4Addrs != null && v4Addrs.hasNext()) {
-            val prefix = v4Addrs.next() ?: continue
-            tunV4Prefixes.add(prefix.address() to prefix.prefix())
-            builder.addAddress(prefix.address(), prefix.prefix())
+        for (prefix in options.inet4Address) {
+            tunV4Prefixes.add(prefix.address to prefix.prefix)
+            builder.addAddress(prefix.address, prefix.prefix)
         }
-        val v6Addrs = options.inet6Address
-        while (v6Addrs != null && v6Addrs.hasNext()) {
-            val prefix = v6Addrs.next() ?: continue
-            tunV6Prefixes.add(prefix.address() to prefix.prefix())
-            builder.addAddress(prefix.address(), prefix.prefix())
+        for (prefix in options.inet6Address) {
+            tunV6Prefixes.add(prefix.address to prefix.prefix)
+            builder.addAddress(prefix.address, prefix.prefix)
         }
 
         if (options.autoRoute) {
             runCatching {
-                val dnsIter = options.dnsServerAddress
-                while (dnsIter != null && dnsIter.hasNext()) {
-                    val server = dnsIter.next()?.trim().orEmpty()
+                for (rawServer in options.dnsServerAddress) {
+                    val server = rawServer.trim()
                     if (server.isNotEmpty()) {
                         dnsServerIps.add(server)
                         builder.addDnsServer(server)
@@ -711,30 +733,10 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 hsConfig.mode == HotspotShareMode.SYSTEM_COMPAT &&
                 hsConfig.systemCompatZeroRoute &&
                 !excludeDefault
-            val explicitV4Routes = ArrayList<Pair<String, Int>>()
-            val v4Routes = options.inet4RouteAddress
-            while (v4Routes != null && v4Routes.hasNext()) {
-                val prefix = v4Routes.next() ?: continue
-                explicitV4Routes.add(prefix.address() to prefix.prefix())
-            }
-            val explicitV6Routes = ArrayList<Pair<String, Int>>()
-            val v6Routes = options.inet6RouteAddress
-            while (v6Routes != null && v6Routes.hasNext()) {
-                val prefix = v6Routes.next() ?: continue
-                explicitV6Routes.add(prefix.address() to prefix.prefix())
-            }
-            val rangeV4Routes = ArrayList<Pair<String, Int>>()
-            val range4 = options.inet4RouteRange
-            while (range4 != null && range4.hasNext()) {
-                val prefix = range4.next() ?: continue
-                rangeV4Routes.add(prefix.address() to prefix.prefix())
-            }
-            val rangeV6Routes = ArrayList<Pair<String, Int>>()
-            val range6 = options.inet6RouteRange
-            while (range6 != null && range6.hasNext()) {
-                val prefix = range6.next() ?: continue
-                rangeV6Routes.add(prefix.address() to prefix.prefix())
-            }
+            val explicitV4Routes = options.inet4RouteAddress.map { it.address to it.prefix }
+            val explicitV6Routes = options.inet6RouteAddress.map { it.address to it.prefix }
+            val rangeV4Routes = options.inet4RouteRange.map { it.address to it.prefix }
+            val rangeV6Routes = options.inet6RouteRange.map { it.address to it.prefix }
 
             // Resolve IPv4 and IPv6 routes independently so specifying explicit routes for one
             // address family never drops the other family's routes.
@@ -796,26 +798,22 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 runCatching { builder.addRoute("0.0.0.0", 32) }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val excl4 = options.inet4RouteExcludeAddress
-                while (excl4 != null && excl4.hasNext()) {
-                    val prefix = excl4.next() ?: continue
+                for (prefix in options.inet4RouteExcludeAddress) {
                     runCatching {
                         builder.excludeRoute(
                             android.net.IpPrefix(
-                                InetAddress.getByName(prefix.address()),
-                                prefix.prefix(),
+                                InetAddress.getByName(prefix.address),
+                                prefix.prefix,
                             ),
                         )
                     }
                 }
-                val excl6 = options.inet6RouteExcludeAddress
-                while (excl6 != null && excl6.hasNext()) {
-                    val prefix = excl6.next() ?: continue
+                for (prefix in options.inet6RouteExcludeAddress) {
                     runCatching {
                         builder.excludeRoute(
                             android.net.IpPrefix(
-                                InetAddress.getByName(prefix.address()),
-                                prefix.prefix(),
+                                InetAddress.getByName(prefix.address),
+                                prefix.prefix,
                             ),
                         )
                     }
@@ -863,16 +861,11 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             applyPerAppProxyRules(builder, options)
         }
 
-        if (options.isHTTPProxyEnabled && prefs.isSystemProxyEnabled()) {
-            val host = options.httpProxyServer ?: "127.0.0.1"
+        if (options.httpProxyEnabled && prefs.isSystemProxyEnabled()) {
+            val host = options.httpProxyServer.ifEmpty { "127.0.0.1" }
             val port = options.httpProxyServerPort
             if (port > 0) {
-                val bypassList = ArrayList<String>()
-                val bypassIter = options.httpProxyBypassDomain
-                while (bypassIter != null && bypassIter.hasNext()) {
-                    bypassIter.next()?.let { bypassList.add(it) }
-                }
-                builder.setHttpProxy(ProxyInfo.buildDirectProxy(host, port, bypassList))
+                builder.setHttpProxy(ProxyInfo.buildDirectProxy(host, port, options.httpProxyBypassDomain))
             }
         }
 
@@ -894,10 +887,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         // binds explicitly to the physical network. Excluding packageName breaks
         // sing-tun's "system" stack on Android because replies from its unprotected
         // 172.19.0.1 TCP listener get steered off tun0 by netd UID policy routing.
-        val includeIter = options.includePackage
         val profileIncludes = LinkedHashSet<String>()
-        while (includeIter != null && includeIter.hasNext()) {
-            val pkg = includeIter.next() ?: continue
+        for (pkg in options.includePackage) {
             if (pkg != packageName) {
                 profileIncludes.add(pkg)
             }
@@ -910,10 +901,8 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             return
         }
 
-        val excludeIter = options.excludePackage
         var hasProfileExclude = false
-        while (excludeIter != null && excludeIter.hasNext()) {
-            val pkg = excludeIter.next() ?: continue
+        for (pkg in options.excludePackage) {
             if (pkg != packageName) {
                 runCatching { builder.addDisallowedApplication(pkg) }
                 hasProfileExclude = true
@@ -947,26 +936,42 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         destinationAddress: String,
         destinationPort: Int,
     ): ConnectionOwner {
-        val owner = ConnectionOwner()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return owner
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return ConnectionOwner(
+                userId = -1,
+                userName = "",
+                processPath = "",
+                processPaths = emptyList(),
+                androidPackageNames = emptyList(),
+            )
+        }
         val uid = runCatching {
             val src = InetSocketAddress(sourceAddress, sourcePort)
             val dst = InetSocketAddress(destinationAddress, destinationPort)
             connectivityManager.getConnectionOwnerUid(ipProtocol, src, dst)
         }.getOrDefault(Process.INVALID_UID)
         if (uid != Process.INVALID_UID) {
-            owner.userId = uid
             val pkgs = runCatching { packageManager.getPackagesForUid(uid)?.toList().orEmpty() }
                 .getOrDefault(emptyList())
-            if (pkgs.isNotEmpty()) {
-                owner.setAndroidPackageNames(StringListIterator(pkgs))
-                owner.processPath = pkgs.first()
-            }
+            val firstPkg = pkgs.firstOrNull().orEmpty()
+            return ConnectionOwner(
+                userId = uid,
+                userName = firstPkg,
+                processPath = firstPkg,
+                processPaths = emptyList(),
+                androidPackageNames = pkgs,
+            )
         }
-        return owner
+        return ConnectionOwner(
+            userId = -1,
+            userName = "",
+            processPath = "",
+            processPaths = emptyList(),
+            androidPackageNames = emptyList(),
+        )
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
         interfaceListener = listener
         hasReportedDefaultInterface = false
         lastReportedInterfaceKey = null
@@ -984,7 +989,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
         unregisterDefaultInterfaceCallback()
         interfaceListener = null
     }
@@ -1245,7 +1250,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 runCatching {
                     commandServer?.writeMessage(LOG_LEVEL_INFO, "(network) upstream changed: $prevUpstream -> $ifaceName; closing stale connections")
                 }
-                runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+                runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
             } else if (prevUpstream.isNullOrEmpty()) {
                 lastUpstreamIface = ifaceName
             }
@@ -1270,7 +1275,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         return false
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator {
+    override fun getInterfaces(): List<NetworkInterface> {
         val list = ArrayList<NetworkInterface>()
         val seenNames = HashSet<String>()
 
@@ -1305,26 +1310,28 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
             val dnsList = props.dnsServers.mapNotNull { it.hostAddress?.substringBefore('%') }
             val netType = when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
-                else -> Libbox.InterfaceTypeOther
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
+                else -> InterfaceTypeOther
             }
             val resolvedMtu = props.mtu.takeIf { it > 0 }
                 ?: runCatching { sysIf?.mtu ?: 0 }.getOrDefault(0).takeIf { it > 0 }
                 ?: 1500
 
             list.add(
-                NetworkInterface().apply {
-                    index = resolveInterfaceIndex(ifaceName, sysIf)
-                    mtu = resolvedMtu
-                    name = ifaceName
-                    addresses = StringListIterator(addrs)
-                    flags = buildInterfaceFlags(sysIf)
-                    type = netType
-                    dnsServer = StringListIterator(dnsList)
-                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                },
+                NetworkInterface(
+                    index = resolveInterfaceIndex(ifaceName, sysIf),
+                    mtu = resolvedMtu,
+                    name = ifaceName,
+                    addresses = addrs,
+                    flags = buildInterfaceFlags(sysIf),
+                    type = netType,
+                    dnsServer = dnsList,
+                    dnsSearchDomain = emptyList(),
+                    gateway = emptyList(),
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                ),
             )
         }
 
@@ -1345,26 +1352,28 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 }
                 if (addrs.isEmpty()) continue
                 val netType = when {
-                    n.startsWith("wlan") -> Libbox.InterfaceTypeWIFI
-                    n.startsWith("rmnet") || n.startsWith("ccmni") -> Libbox.InterfaceTypeCellular
-                    n.startsWith("eth") -> Libbox.InterfaceTypeEthernet
-                    else -> Libbox.InterfaceTypeOther
+                    n.startsWith("wlan") -> InterfaceTypeWIFI
+                    n.startsWith("rmnet") || n.startsWith("ccmni") -> InterfaceTypeCellular
+                    n.startsWith("eth") -> InterfaceTypeEthernet
+                    else -> InterfaceTypeOther
                 }
                 list.add(
-                    NetworkInterface().apply {
-                        index = resolveInterfaceIndex(n, iface)
-                        mtu = iface.mtu.takeIf { it > 0 } ?: 1500
-                        name = n
-                        addresses = StringListIterator(addrs)
-                        flags = buildInterfaceFlags(iface)
-                        type = netType
-                        dnsServer = StringListIterator(emptyList())
-                        metered = false
-                    },
+                    NetworkInterface(
+                        index = resolveInterfaceIndex(n, iface),
+                        mtu = iface.mtu.takeIf { it > 0 } ?: 1500,
+                        name = n,
+                        addresses = addrs,
+                        flags = buildInterfaceFlags(iface),
+                        type = netType,
+                        dnsServer = emptyList(),
+                        dnsSearchDomain = emptyList(),
+                        gateway = emptyList(),
+                        metered = false,
+                    ),
                 )
             }
         }
-        return InterfaceListIterator(list)
+        return list
     }
 
     private fun isExcludedVirtualInterface(name: String): Boolean =
@@ -1393,7 +1402,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     override fun clearDNSCache() = Unit
 
     @Suppress("DEPRECATION")
-    override fun readWIFIState(): WIFIState? {
+    override fun readWIFIState(): WIFIState {
         val info: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val activeWifiInfo = runCatching {
                 val active = connectivityManager.activeNetwork
@@ -1403,24 +1412,24 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         } else {
             applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo
         }
-        if (info == null) return null
+        if (info == null) return WIFIState("", "")
         val ssid = info.ssid?.removeSurrounding("\"")?.takeIf { it.isNotEmpty() && !it.equals("<unknown ssid>", true) }
-            ?: return null
+            ?: return WIFIState("", "")
         val bssid = info.bssid ?: ""
         return WIFIState(ssid, bssid)
     }
 
     override fun sendNotification(notification: io.nekohasekai.libbox.Notification) {
-        val title = notification.title ?: getString(R.string.app_name)
-        val body = notification.body ?: ""
+        val title = notification.title.ifEmpty { getString(R.string.app_name) }
+        val body = notification.body
         commandServer?.writeMessage(LOG_LEVEL_INFO, "(notification) $title: $body")
     }
 
     override fun cancelNotification(identifier: String, typeID: Int) = Unit
 
-    override fun startNeighborMonitor(listener: NeighborUpdateListener) = Unit
+    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) = Unit
 
-    override fun closeNeighborMonitor(listener: NeighborUpdateListener) = Unit
+    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) = Unit
 
     override fun registerMyInterface(name: String) = Unit
 
@@ -1431,9 +1440,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun openShellSession(
-        user: PlatformUser?,
+        user: PlatformUser,
         command: String,
-        environ: StringIterator?,
+        environ: List<String>,
         term: String,
         rows: Int,
         cols: Int,
@@ -1453,11 +1462,17 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         throw UnsupportedOperationException("not supported")
     }
 
-    override fun tailscaleHostname(): String = ""
+    override fun deviceHostname(): String = ""
 
     override fun usePlatformBridge(): Boolean = false
 
-    override fun createBridge(options: BridgeOptions?): BridgeSession {
+    override fun createBridge(options: BridgeOptions): BridgeSession {
+        throw UnsupportedOperationException("not supported")
+    }
+
+    override fun usePlatformAutoRedirect(): Boolean = false
+
+    override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession {
         throw UnsupportedOperationException("not supported")
     }
 
@@ -1472,13 +1487,13 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     }
 
     override fun getSystemProxyStatus(): SystemProxyStatus =
-        SystemProxyStatus().apply {
-            available = true
-            enabled = prefs.isSystemProxyEnabled()
-        }
+        SystemProxyStatus(
+            available = true,
+            enabled = prefs.isSystemProxyEnabled(),
+        )
 
-    override fun setSystemProxyEnabled(isEnabled: Boolean) {
-        prefs.setSystemProxyEnabled(isEnabled)
+    override fun setSystemProxyEnabled(enabled: Boolean) {
+        prefs.setSystemProxyEnabled(enabled)
     }
 
     override fun triggerNativeCrash() {
@@ -1498,19 +1513,6 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private fun writeServiceError(message: String) {
         runCatching { commandServer?.setError(message) }
         VpnController.writeServiceError(this, message)
-    }
-
-    private class StringListIterator(private val items: List<String>) : StringIterator {
-        private var idx = 0
-        override fun hasNext(): Boolean = idx < items.size
-        override fun next(): String = if (idx < items.size) items[idx++] else ""
-        override fun len(): Int = (items.size - idx).coerceAtLeast(0)
-    }
-
-    private class InterfaceListIterator(private val items: List<NetworkInterface>) : NetworkInterfaceIterator {
-        private var idx = 0
-        override fun hasNext(): Boolean = idx < items.size
-        override fun next(): NetworkInterface = items[idx++]
     }
 
     companion object {

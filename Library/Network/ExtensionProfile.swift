@@ -143,7 +143,7 @@ public class ExtensionProfile: ObservableObject {
             try await manager.saveToPreferences()
         }
         do {
-            try LibboxNewStandaloneCommandClient()?.serviceClose()
+            try newStandaloneCommandClient()?.serviceClose()
         } catch {}
         manager.connection.stopVPNTunnel()
     }

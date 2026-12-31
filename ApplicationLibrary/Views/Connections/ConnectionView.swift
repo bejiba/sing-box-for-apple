@@ -15,7 +15,7 @@ public struct ConnectionView: View {
     }
 
     public func formatInterval(_ createdAt: Date, _ closedAt: Date) -> String {
-        LibboxFormatDuration(Int64((closedAt.timeIntervalSince1970 - createdAt.timeIntervalSince1970) * 1000))
+        formatDuration(Int64((closedAt.timeIntervalSince1970 - createdAt.timeIntervalSince1970) * 1000))
     }
 
     @State private var alert: Alert?
@@ -41,8 +41,8 @@ public struct ConnectionView: View {
                         HStack {
                             if let closedAt = connection.closedAt {
                                 VStack(alignment: .leading) {
-                                    Text("↑ \(LibboxFormatBytes(connection.uploadTotal))")
-                                    Text("↓ \(LibboxFormatBytes(connection.downloadTotal))")
+                                    Text("↑ \(formatBytes(connection.uploadTotal))")
+                                    Text("↓ \(formatBytes(connection.downloadTotal))")
                                 }
                                 .font(.caption2)
                                 VStack(alignment: .leading) {
@@ -56,13 +56,13 @@ public struct ConnectionView: View {
                                 }
                             } else {
                                 VStack(alignment: .leading) {
-                                    Text("↑ \(LibboxFormatBytes(connection.upload))/s")
-                                    Text("↓ \(LibboxFormatBytes(connection.download))/s")
+                                    Text("↑ \(formatBytes(connection.upload))/s")
+                                    Text("↓ \(formatBytes(connection.download))/s")
                                 }
                                 .font(.caption2)
                                 VStack(alignment: .leading) {
-                                    Text(LibboxFormatBytes(connection.uploadTotal))
-                                    Text(LibboxFormatBytes(connection.downloadTotal))
+                                    Text(formatBytes(connection.uploadTotal))
+                                    Text(formatBytes(connection.downloadTotal))
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing) {
@@ -111,7 +111,7 @@ public struct ConnectionView: View {
 
     private nonisolated func closeConnection() async {
         do {
-            try LibboxNewStandaloneCommandClient()!.closeConnection(connection.id)
+            try newStandaloneCommandClient()?.closeConnection(connection.id)
         } catch {
             await MainActor.run {
                 alert = Alert(error)

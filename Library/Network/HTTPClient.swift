@@ -9,25 +9,24 @@ public class HTTPClient {
         userAgent += " (Build "
         userAgent += Bundle.main.versionNumber
         userAgent += "; sing-box "
-        userAgent += LibboxVersion()
+        userAgent += version()
         userAgent += ")"
         return userAgent
     }
 
-    private let client: any LibboxHTTPClientProtocol
+    private let client: HTTPClientRef
 
     public init() {
-        client = LibboxNewHTTPClient()!
+        client = newHTTPClient()!
         client.modernTLS()
     }
 
     public func getString(_ url: String?) throws -> String {
         let request = client.newRequest()!
         request.setUserAgent(HTTPClient.userAgent)
-        try request.setURL(url)
-        let response = try request.execute()
-        let content = try response.getContent()
-        return content.value
+        try request.setURL(url ?? "")
+        let response = try request.execute()!
+        return try response.getContent()
     }
 
     deinit {

@@ -413,7 +413,7 @@ object SubnetConfigPreprocessor {
             dns.put("servers", migratedServers)
             root.put("dns", dns)
             if (convertedCount > 0) {
-                warnings.add("Migrated $convertedCount legacy DNS server(s) to sing-box v1.14 format.")
+                warnings.add("Migrated $convertedCount legacy DNS server(s) to sing-box v1.15 format.")
             }
         }
         return mutated

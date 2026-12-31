@@ -8,8 +8,8 @@ struct MainView: View {
     @EnvironmentObject private var environments: ExtensionEnvironments
 
     @State private var selection = NavigationPage.dashboard
-    @State private var importProfile: LibboxProfileContent?
-    @State private var importRemoteProfile: LibboxImportRemoteProfile?
+    @State private var importProfile: ProfileContent?
+    @State private var importRemoteProfile: ImportRemoteProfile?
     @State private var showImportProfileSheet = false
     @State private var alert: Alert?
 
@@ -63,9 +63,9 @@ struct MainView: View {
 
     private func openURL(url: URL) {
         if url.host == "import-remote-profile" {
-            var error: NSError?
-            importRemoteProfile = LibboxParseRemoteProfileImportLink(url.absoluteString, &error)
-            if let error {
+            do {
+                importRemoteProfile = try parseRemoteProfileImportLink(url.absoluteString)
+            } catch {
                 alert = Alert(error)
                 return
             }

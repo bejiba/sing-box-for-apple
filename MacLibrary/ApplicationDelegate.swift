@@ -7,17 +7,32 @@ import Library
 open class ApplicationDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_: Notification) {
         NSLog("Here I stand")
-        let options = LibboxSetupOptions()
-        options.basePath = FilePath.sharedDirectory.relativePath
-        options.workingPath = FilePath.workingDirectory.relativePath
-        options.tempPath = FilePath.cacheDirectory.relativePath
-        options.fixAndroidStack = false
-        options.crashReportSource = "SFM"
-        var error: NSError?
-        LibboxSetup(options, &error)
-        error = nil
-        LibboxSetLocale(Locale.current.identifier, &error)
-        if let error {
+        let options = SetupOptions(
+            basePath: FilePath.sharedDirectory.relativePath,
+            workingPath: FilePath.workingDirectory.relativePath,
+            tempPath: FilePath.cacheDirectory.relativePath,
+            fixAndroidStack: false,
+            commandServerListenPort: 0,
+            commandServerSecret: "",
+            logMaxLines: 0,
+            debug: false,
+            crashReportSource: "SFM",
+            appVersion: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
+            appMarketingVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            oomKillerEnabled: false,
+            oomKillerDisabled: false,
+            oomMemoryLimit: 0,
+            powerReportEnabled: false,
+            platformMetadata: "{}"
+        )
+        do {
+            try setup(options)
+        } catch {
+            NSLog("setup service error: \(error.localizedDescription)")
+        }
+        do {
+            try setLocale(Locale.current.identifier)
+        } catch {
             NSLog("set locale error: \(error.localizedDescription)")
         }
         let event = NSAppleEventManager.shared().currentAppleEvent

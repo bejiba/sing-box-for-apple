@@ -168,7 +168,7 @@ public struct ActiveDashboardView: View {
 
     private nonisolated func doReloadSystemProxy() async {
         do {
-            guard let client = LibboxNewStandaloneCommandClient() else {
+            guard let client = newStandaloneCommandClient() else {
                 return
             }
             let status = try client.getSystemProxyStatus()

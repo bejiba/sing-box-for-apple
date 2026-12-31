@@ -22,7 +22,7 @@ public struct MenuLabel: View {
             HStack {
                 if extensionProfile.status.isConnectedStrict, let message = commandClient.status {
                     Image("MenuIcon")
-                    Text(" ↑ \(LibboxFormatBytes(message.uplink))/s  ↓ \(LibboxFormatBytes(message.downlink))/s")
+                    Text(" ↑ \(formatBytes(message.uplink))/s  ↓ \(formatBytes(message.downlink))/s")
                 } else {
                     Image("MenuIcon")
                 }

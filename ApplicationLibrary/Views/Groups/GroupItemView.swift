@@ -70,7 +70,7 @@ public struct GroupItemView: View {
 
     private nonisolated func selectOutbound() async {
         do {
-            try await LibboxNewStandaloneCommandClient()!.selectOutbound(group.tag, outboundTag: item.tag)
+            try newStandaloneCommandClient()!.selectOutbound(group.tag, item.tag)
             var newGroup = await group
             newGroup.selected = item.tag
             await MainActor.run { [newGroup] in

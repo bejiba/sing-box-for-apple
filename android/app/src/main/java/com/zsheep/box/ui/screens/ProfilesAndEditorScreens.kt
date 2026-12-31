@@ -98,7 +98,7 @@ import com.zsheep.box.ui.components.SurgeTopBar
 import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
 import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.checkConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -639,7 +639,7 @@ fun NewProfileScreen(
                                             profileId = nextId,
                                             store = subnetStore,
                                         ).kernelJSON
-                                        Libbox.checkConfig(kernelJSON)
+                                        checkConfig(kernelJSON)
                                         res
                                     }
                                     val file = repo.configFileFor(nextId)
@@ -854,7 +854,7 @@ fun EditProfileScreen(
                                         val extracted = withContext(Dispatchers.IO) {
                                             val ex = SubnetConfigPreprocessor.extractAndNormalize(downloaded, p.id, subnetStore, persist = false)
                                             val kj = SubnetConfigPreprocessor.prepareConfigForKernel(ex.sanitizedJSON, p.id, subnetStore).kernelJSON
-                                            Libbox.checkConfig(kj)
+                                            checkConfig(kj)
                                             if (ex.extractedGroups.isNotEmpty()) subnetStore.saveGroups(ex.extractedGroups, p.id)
                                             p.writeContent(ex.sanitizedJSON)
                                             ex

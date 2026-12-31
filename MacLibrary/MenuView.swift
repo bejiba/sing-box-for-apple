@@ -31,7 +31,7 @@ public struct MenuView: View {
                         }
                     }
                 } else if let profile {
-                    Text(LibboxVersion()).foregroundColor(.secondary)
+                    Text(Libbox.version()).foregroundColor(.secondary)
                     StatusSwitch(profile)
                 } else {
                     Text("NetworkExtension not installed")
@@ -201,7 +201,7 @@ public struct MenuView: View {
         }
 
         private nonisolated func serviceReload() async throws {
-            try LibboxNewStandaloneCommandClient()!.serviceReload()
+            try newStandaloneCommandClient()!.serviceReload()
         }
     }
 }

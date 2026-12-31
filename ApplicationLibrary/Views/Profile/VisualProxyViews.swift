@@ -655,7 +655,7 @@
         @State private var hy2ServerPorts = ""
         @State private var hy2HopInterval = ""
 
-        // Additional v1.14.12 protocols
+        // Additional v1.15.0-beta.7 protocols
         @State private var username = ""
         @State private var socksVersion = "5"
         @State private var httpPath = ""
@@ -806,7 +806,7 @@
                     if type.lowercased() == "hysteria2" {
                         Text(String(localized: "Port hopping: enter comma-separated ports or ranges (e.g. 20000:50000 or 20000-50000). When Server Ports is set, single Port is omitted and Hop Interval defaults to 30s."))
                     } else if type.lowercased() == "wireguard" {
-                        Text(String(localized: "Stored under top-level endpoints for sing-box v1.14. Additional peers in JSON are preserved losslessly."))
+                        Text(String(localized: "Stored under top-level endpoints for sing-box v1.15. Additional peers in JSON are preserved losslessly."))
                     }
                 }
 
@@ -1549,7 +1549,7 @@
                 hy2ObfsPassword = ""
             }
 
-            // Additional v1.14.12 protocols
+            // Additional v1.15.0-beta.7 protocols
             username = (dict["username"] as? String) ?? ""
             socksVersion = (dict["version"] as? String) ?? ((dict["version"] as? NSNumber)?.stringValue ?? (parsedType.lowercased() == "shadowtls" ? "3" : "5"))
             httpPath = (dict["path"] as? String) ?? ""

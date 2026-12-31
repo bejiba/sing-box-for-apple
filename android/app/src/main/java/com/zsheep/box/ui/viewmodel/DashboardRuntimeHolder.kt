@@ -13,7 +13,7 @@ import com.zsheep.box.service.BoxCommandType
 import com.zsheep.box.service.VpnConnectionState
 import com.zsheep.box.service.VpnController
 import com.zsheep.box.subnet.SubnetPolicyStore
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newStandaloneCommandClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -171,10 +171,10 @@ class DashboardRuntimeHolder(context: Context) {
                 }
                 return@launch
             }
-            runCatching { Libbox.newStandaloneCommandClient()?.setClashMode(mode) }
+            runCatching { newStandaloneCommandClient()?.use { it.setClashMode(mode) } }
                 .onSuccess { result ->
                     if (result != null) {
-                        runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+                        runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
                     }
                 }
         }
@@ -190,11 +190,11 @@ class DashboardRuntimeHolder(context: Context) {
                 return@launch
             }
             runCatching {
-                Libbox.newStandaloneCommandClient()?.selectOutbound(groupTag, outboundTag)
+                newStandaloneCommandClient()?.use { it.selectOutbound(groupTag, outboundTag) }
             }.onSuccess { result ->
                 if (result != null) {
                     // Close active sockets explicitly after group switch so the new node takes effect immediately.
-                    runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+                    runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
                     groupsClient.markGroupSelected(groupTag, outboundTag)
                 }
             }
@@ -207,7 +207,7 @@ class DashboardRuntimeHolder(context: Context) {
                 ClashApiClient.urlTestGroup(groupTag)
                 return@launch
             }
-            runCatching { Libbox.newStandaloneCommandClient()?.urlTest(groupTag) }
+            runCatching { newStandaloneCommandClient()?.use { it.urlTest(groupTag) } }
         }
     }
 
@@ -217,7 +217,7 @@ class DashboardRuntimeHolder(context: Context) {
                 ClashApiClient.closeConnection(connectionId)
                 return@launch
             }
-            runCatching { Libbox.newStandaloneCommandClient()?.closeConnection(connectionId) }
+            runCatching { newStandaloneCommandClient()?.use { it.closeConnection(connectionId) } }
         }
     }
 
@@ -227,7 +227,7 @@ class DashboardRuntimeHolder(context: Context) {
                 ClashApiClient.closeAllConnections()
                 return@launch
             }
-            runCatching { Libbox.newStandaloneCommandClient()?.closeConnections() }
+            runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
         }
     }
 

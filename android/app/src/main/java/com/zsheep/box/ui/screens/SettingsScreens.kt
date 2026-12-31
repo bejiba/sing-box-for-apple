@@ -91,7 +91,8 @@ import com.zsheep.box.ui.components.SurgeTopBar
 import com.zsheep.box.ui.components.l10n
 import com.zsheep.box.ui.theme.SurgeTheme
 import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.formatBytes as libboxFormatBytes
+import io.nekohasekai.libbox.version as libboxVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1005,7 +1006,7 @@ fun CoreScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
-    val version = remember { runCatching { Libbox.version() }.getOrDefault("1.14.12") }
+    val version = remember { runCatching { libboxVersion() }.getOrDefault("1.15.0-beta.7") }
     var workingSize by remember { mutableStateOf("...") }
     var refreshKey by remember { mutableStateOf(0) }
     var resetFeedback by remember { mutableStateOf<String?>(null) }
@@ -1017,7 +1018,7 @@ fun CoreScreen(onBack: () -> Unit) {
             val workingDir = File(app.filesDir, "working")
             val tempDir = File(app.cacheDir, "tmp")
             val totalBytes = directoryByteSize(workingDir) + directoryByteSize(tempDir)
-            runCatching { Libbox.formatBytes(totalBytes) }.getOrDefault("$totalBytes B")
+            runCatching { libboxFormatBytes(totalBytes) }.getOrDefault("$totalBytes B")
         }
     }
 

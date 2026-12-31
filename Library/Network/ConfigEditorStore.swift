@@ -66,18 +66,14 @@ public final class ConfigEditorStore: ObservableObject {
         } else {
             prepared = rawJSON
         }
-        var error: NSError?
-        LibboxCheckConfig(prepared, &error)
-        if let error {
-            throw error
-        }
+        try checkConfig(prepared)
     }
 
     public nonisolated static func reloadRunningServiceIfNeeded(profileID: Int64) async {
         let selectedID = await SharedPreferences.selectedProfileID.get()
         guard selectedID == profileID else { return }
         await Task.detached(priority: .utility) {
-            try? LibboxNewStandaloneCommandClient()?.serviceReload()
+            try? newStandaloneCommandClient()?.serviceReload()
         }.value
     }
 
@@ -921,7 +917,7 @@ public final class ConfigEditorStore: ObservableObject {
         }
     }
 
-    /// Resolves built-in policy choices (`DIRECT` / `REJECT`) to valid sing-box v1.14.12 outbounds,
+    /// Resolves built-in policy choices (`DIRECT` / `REJECT`) to valid sing-box v1.15.0-beta.7 outbounds,
     /// auto-creating missing `direct` / `block` built-in outbound definitions so the kernel never errors.
     public func resolveOutboundTag(forPolicyChoice choice: String) -> String {
         let upper = choice.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

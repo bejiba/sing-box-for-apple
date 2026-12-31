@@ -230,12 +230,12 @@
         private var metricsRow: some View {
             let msg = isConnected ? statusClient.status : nil
             let hasTraffic = msg?.trafficAvailable ?? false
-            let memoryText = msg.map { LibboxFormatMemoryBytes($0.memory) } ?? "0 B"
+            let memoryText = msg.map { formatMemoryBytes($0.memory) } ?? "0 B"
             let goroutinesText = msg.map { "\($0.goroutines)" } ?? "0"
-            let proxyUploadSpeedText = isConnected ? "\(LibboxFormatBytes(connectionsClient.proxyUplinkSpeed))/s" : "0 B/s"
-            let proxyDownloadSpeedText = isConnected ? "\(LibboxFormatBytes(connectionsClient.proxyDownlinkSpeed))/s" : "0 B/s"
-            let uplinkText = (hasTraffic ? msg.map { LibboxFormatBytes($0.uplinkTotal) } : nil) ?? "0 B"
-            let downlinkText = (hasTraffic ? msg.map { LibboxFormatBytes($0.downlinkTotal) } : nil) ?? "0 B"
+            let proxyUploadSpeedText = isConnected ? "\(formatBytes(connectionsClient.proxyUplinkSpeed))/s" : "0 B/s"
+            let proxyDownloadSpeedText = isConnected ? "\(formatBytes(connectionsClient.proxyDownlinkSpeed))/s" : "0 B/s"
+            let uplinkText = (hasTraffic ? msg.map { formatBytes($0.uplinkTotal) } : nil) ?? "0 B"
+            let downlinkText = (hasTraffic ? msg.map { formatBytes($0.downlinkTotal) } : nil) ?? "0 B"
 
             return HStack(spacing: 8) {
                 metricCard(
@@ -564,7 +564,7 @@
             }
             Task {
                 do {
-                    try LibboxNewStandaloneCommandClient()?.setClashMode(resolved)
+                    try newStandaloneCommandClient()?.setClashMode(resolved)
                 } catch {
                     await MainActor.run {
                         alert = Alert(error)
@@ -578,7 +578,7 @@
             environments.selectedProfileUpdate.send()
             if profile.status.isConnected {
                 do {
-                    try LibboxNewStandaloneCommandClient()?.serviceReload()
+                    try newStandaloneCommandClient()?.serviceReload()
                 } catch {
                     alert = Alert(error)
                 }
@@ -759,7 +759,7 @@
             isFlushing = true
             defer { isFlushing = false }
             do {
-                try LibboxNewStandaloneCommandClient()?.serviceReload()
+                try newStandaloneCommandClient()?.serviceReload()
                 connectionsClient.clearObservedDNSCache()
                 statusBanner = String(localized: "Core reloaded and DNS cache cleared.")
             } catch {

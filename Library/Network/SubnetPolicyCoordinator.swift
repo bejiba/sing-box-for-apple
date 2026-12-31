@@ -130,13 +130,13 @@ public final class SubnetPolicyCoordinator {
                     continue
                 }
 
-                guard let client = LibboxNewStandaloneCommandClient() else {
+                guard let client = newStandaloneCommandClient() else {
                     self.log("(subnet) command client unavailable for '\(group.tag)'")
                     continue
                 }
 
                 do {
-                    try client.selectOutbound(group.tag, outboundTag: target)
+                    try client.selectOutbound(group.tag, target)
                     self.lastAppliedSelection[group.tag] = target
                     let reason: String
                     if let idx = result.matchedRuleIndex, let rule = result.matchedRule {

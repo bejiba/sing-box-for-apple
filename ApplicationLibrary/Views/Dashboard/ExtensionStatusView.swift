@@ -44,16 +44,16 @@ public struct ExtensionStatusView: View {
                         }
                     } else if let message = commandClient.status, message.trafficAvailable {
                         StatusItem(String(localized: "Status")) {
-                            StatusLine(String(localized: "Memory"), LibboxFormatMemoryBytes(message.memory))
+                            StatusLine(String(localized: "Memory"), formatMemoryBytes(message.memory))
                             StatusLine(String(localized: "Outbound"), "\(message.connectionsOut)")
                         }
                         StatusItem(String(localized: "Traffic")) {
-                            StatusLine(String(localized: "Uplink"), "\(LibboxFormatBytes(message.uplink))/s")
-                            StatusLine(String(localized: "Downlink"), "\(LibboxFormatBytes(message.downlink))/s")
+                            StatusLine(String(localized: "Uplink"), "\(formatBytes(message.uplink))/s")
+                            StatusLine(String(localized: "Downlink"), "\(formatBytes(message.downlink))/s")
                         }
                         StatusItem(String(localized: "Traffic Total")) {
-                            StatusLine(String(localized: "Uplink"), LibboxFormatBytes(message.uplinkTotal))
-                            StatusLine(String(localized: "Downlink"), LibboxFormatBytes(message.downlinkTotal))
+                            StatusLine(String(localized: "Uplink"), formatBytes(message.uplinkTotal))
+                            StatusLine(String(localized: "Downlink"), formatBytes(message.downlinkTotal))
                         }
                     } else {
                         StatusItem(String(localized: "Status")) {

@@ -323,7 +323,7 @@
         private func reloadService() {
             Task {
                 do {
-                    try LibboxNewStandaloneCommandClient()?.serviceReload()
+                    try newStandaloneCommandClient()?.serviceReload()
                     await MainActor.run {
                         message = String(localized: "Profile reloaded successfully.")
                     }

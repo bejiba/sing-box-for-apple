@@ -208,7 +208,7 @@ data class ProxyEditorDraft(
     val authStr: String = "",
     val recvWindowConn: String = "",
     val recvWindow: String = "",
-    // additional v1.14.12 protocols
+    // additional protocols (note: naive is excluded from default CI slim builds)
     val username: String = "",
     val socksVersion: String = "5",
     val httpPath: String = "",
@@ -906,7 +906,7 @@ object ConfigJSONHelper {
         }
         putOrRemoveString(obj, "detour", draft.detour)
 
-        // Clear protocol-specific keys when switching type so invalid leftovers never fail Libbox.checkConfig
+        // Clear protocol-specific keys when switching type so invalid leftovers never fail checkConfig
         val protocolKeys = listOf(
             "method", "password", "plugin", "plugin_opts", "network", "udp_over_tcp",
             "uuid", "alter_id", "security", "global_padding", "authenticated_length", "flow", "packet_encoding",

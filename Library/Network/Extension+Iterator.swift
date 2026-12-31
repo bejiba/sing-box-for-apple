@@ -1,12 +1,3 @@
 import Foundation
-import Libbox
 
-public extension LibboxStringIteratorProtocol {
-    func toArray() -> [String] {
-        var array: [String] = []
-        while hasNext() {
-            array.append(next())
-        }
-        return array
-    }
-}
+// sing-ffi v2 bridges Go string slices directly to Swift [String]; iterator extensions are no longer required.

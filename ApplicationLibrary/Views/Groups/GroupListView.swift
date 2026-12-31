@@ -198,13 +198,11 @@ public struct GroupListView: View {
         }
     }
 
-    private func setGroups(_ goGroups: [LibboxOutboundGroup]) {
+    private func setGroups(_ goGroups: [Libbox.OutboundGroup]) {
         var nextGroups = [OutboundGroup]()
         for goGroup in goGroups {
             var items = [OutboundGroupItem]()
-            let itemIterator = goGroup.getItems()!
-            while itemIterator.hasNext() {
-                let goItem = itemIterator.next()!
+            for goItem in goGroup.items {
                 items.append(OutboundGroupItem(
                     tag: goItem.tag,
                     type: goItem.type,
@@ -265,7 +263,7 @@ public struct GroupListView: View {
 
     private nonisolated func triggerURLTest(tag: String) async {
         do {
-            try await LibboxNewStandaloneCommandClient()?.urlTest(tag)
+            try newStandaloneCommandClient()?.urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = Alert(error)
@@ -542,7 +540,7 @@ private struct GroupFloatingCardOverlay: View {
         let tag = group.tag
         Task {
             do {
-                try await LibboxNewStandaloneCommandClient()?.urlTest(tag)
+                try newStandaloneCommandClient()?.urlTest(tag)
             } catch {
                 await MainActor.run {
                     onError(error)

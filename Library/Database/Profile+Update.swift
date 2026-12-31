@@ -12,11 +12,7 @@ public extension Profile {
             rawJSON: remoteContent,
             profileID: id
         )
-        var error: NSError?
-        LibboxCheckConfig(extracted.sanitizedJSON, &error)
-        if let error {
-            throw error
-        }
+        try checkConfig(extracted.sanitizedJSON)
         try write(extracted.sanitizedJSON)
         lastUpdated = Date()
         try await ProfileManager.update(self)

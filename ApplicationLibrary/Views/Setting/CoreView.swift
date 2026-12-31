@@ -52,10 +52,10 @@ public struct CoreView: View {
     private nonisolated func loadSettings() async {
         if ApplicationLibrary.inPreview {
             version = "<redacted>"
-            dataSize = LibboxFormatBytes(1000 * 1000 * 10)
+            dataSize = formatBytes(1000 * 1000 * 10)
             isLoading = false
         } else {
-            version = LibboxVersion()
+            version = Libbox.version()
             dataSize = "Loading..."
             isLoading = false
             await loadSettingsBackground()

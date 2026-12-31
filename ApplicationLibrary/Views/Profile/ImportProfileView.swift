@@ -13,7 +13,7 @@
         @State private var selected = false
         @State private var alert: Alert?
         @State private var connection: NWSocket?
-        @State private var profiles: [LibboxProfilePreview]?
+        @State private var profiles: [Libbox.ProfilePreview]?
         @State private var isImporting = false
         private let callback: () async -> Void
 
@@ -103,45 +103,18 @@
                 guard let messageTypeByte = message.first else {
                     throw NSError(domain: "ImportProfileView", code: 1, userInfo: [NSLocalizedDescriptionKey: "Received empty message from peer."])
                 }
-                var error: NSError?
-                switch Int64(messageTypeByte) {
-                case LibboxMessageTypeError:
-                    let message = LibboxDecodeErrorMessage(message, &error)
-                    if let error {
-                        throw error
-                    }
-                    if let message {
-                        throw NSError(domain: "ImportProfileView", code: 2, userInfo: [NSLocalizedDescriptionKey: "remote error: \(message.message)"])
-                    }
-                case LibboxMessageTypeProfileList:
-                    let decoder = LibboxProfileDecoder()
-                    try decoder.decode(message)
-                    guard let iterator = decoder.iterator() else {
-                        throw NSError(domain: "ImportProfileView", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to read profile list."])
-                    }
-                    var profiles = [LibboxProfilePreview]()
-                    while iterator.hasNext() {
-                        guard let profile = iterator.next() else {
-                            break
-                        }
-                        if profile.type == LibboxProfileTypeiCloud {
-                            // not supported on tvOS
-                            continue
-                        }
-                        profiles.append(profile)
-                    }
+                switch Int(messageTypeByte) {
+                case MessageTypeError:
+                    let decoded = try decodeErrorMessage(message)
+                    throw NSError(domain: "ImportProfileView", code: 2, userInfo: [NSLocalizedDescriptionKey: "remote error: \(decoded.message)"])
+                case MessageTypeProfileList:
+                    let profiles = try decodeProfiles(message).filter { $0.type != ProfileTypeiCloud }
                     await MainActor.run { [self, profiles] in
                         self.profiles = profiles
                         isImporting = false
                     }
-                case LibboxMessageTypeProfileContent:
-                    let content = LibboxDecodeProfileContent(message, &error)
-                    if let error {
-                        throw error
-                    }
-                    guard let content else {
-                        throw NSError(domain: "ImportProfileView", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to decode profile content."])
-                    }
+                case MessageTypeProfileContent:
+                    let content = try decodeProfileContent(message)
                     try await importProfile(content)
                 default:
                     throw NSError(domain: "ImportProfileView", code: 5, userInfo: [NSLocalizedDescriptionKey: "unknown message type \(messageTypeByte)"])
@@ -153,10 +126,9 @@
             guard let connection else {
                 return
             }
-            let request = LibboxProfileContentRequest()
-            request.profileID = profileID
+            let request = ProfileContentRequest(profileID: profileID)
             do {
-                try connection.write(request.encode())
+                try connection.write(encodeProfileContentRequest(request))
                 isImporting = true
             } catch {
                 alert = Alert(error)
@@ -164,14 +136,14 @@
             }
         }
 
-        private nonisolated func importProfile(_ content: LibboxProfileContent) async throws {
+        private nonisolated func importProfile(_ content: ProfileContent) async throws {
             var type: ProfileType = .local
             switch content.type {
-            case LibboxProfileTypeLocal:
+            case ProfileTypeLocal:
                 type = .local
-            case LibboxProfileTypeiCloud:
+            case ProfileTypeiCloud:
                 type = .icloud
-            case LibboxProfileTypeRemote:
+            case ProfileTypeRemote:
                 type = .remote
             default:
                 break

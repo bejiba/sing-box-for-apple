@@ -26,6 +26,6 @@ public struct OutboundGroup: Codable, Identifiable, Equatable {
 
 public extension OutboundGroup {
     var displayType: String {
-        LibboxProxyDisplayType(type)
+        proxyDisplayType(type)
     }
 }
