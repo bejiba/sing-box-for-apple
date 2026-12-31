@@ -114,7 +114,7 @@ public struct MenuView: View {
         }
 
         @State private var isLoading = true
-        @State private var profileList: [ProfilePreview] = []
+        @State private var profileList: [Library.ProfilePreview] = []
         @State private var selectedProfileID: Int64 = 0
         @State private var reasserting = false
         @State private var alert: Alert?
@@ -169,7 +169,7 @@ public struct MenuView: View {
                 isLoading = false
             }
             do {
-                profileList = try await ProfileManager.list().map { ProfilePreview($0) }
+                profileList = try await ProfileManager.list().map { Library.ProfilePreview($0) }
             } catch {
                 alert = Alert(error)
                 return

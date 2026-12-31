@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 public struct ClashModeView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var commandClient = CommandClient(.clashMode)
+    @StateObject private var commandClient = Library.CommandClient(.clashMode)
     @State private var clashMode = ""
     @State private var alert: Alert?
 

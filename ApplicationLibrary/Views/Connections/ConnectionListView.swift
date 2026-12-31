@@ -7,7 +7,7 @@ public struct ConnectionListView: View {
     private let initialStateFilter: ConnectionStateFilter?
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLoading = true
-    @StateObject private var commandClient: CommandClient
+    @StateObject private var commandClient: Library.CommandClient
     @State private var connections: [Connection] = []
     @State private var selection: ConnectionListPage = .active
     @State private var searchText = ""
@@ -15,7 +15,7 @@ public struct ConnectionListView: View {
 
     public init(initialStateFilter: ConnectionStateFilter? = nil) {
         self.initialStateFilter = initialStateFilter
-        _commandClient = StateObject(wrappedValue: CommandClient(.connections, initialStateFilter: initialStateFilter))
+        _commandClient = StateObject(wrappedValue: Library.CommandClient(.connections, initialStateFilter: initialStateFilter))
     }
     public var body: some View {
         VStack {

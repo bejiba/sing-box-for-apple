@@ -17,7 +17,7 @@ public struct ProfileView: View {
     @State private var isUpdating = false
 
     @State private var alert: Alert?
-    @State private var profileList: [ProfilePreview] = []
+    @State private var profileList: [Library.ProfilePreview] = []
     @State private var selectedProfileID: Int64 = -1
     @State private var metadataEditProfile: Profile?
     @State private var metadataEditPresented = false
@@ -38,7 +38,7 @@ public struct ProfileView: View {
 
     public init() {}
 
-    private var selectedProfile: ProfilePreview? {
+    private var selectedProfile: Library.ProfilePreview? {
         profileList.first(where: { $0.id == selectedProfileID }) ?? profileList.first
     }
 
@@ -263,7 +263,7 @@ public struct ProfileView: View {
 
     #if os(iOS)
         @ViewBuilder
-        private func iOSProfileRow(_ item: ProfilePreview) -> some View {
+        private func iOSProfileRow(_ item: Library.ProfilePreview) -> some View {
             Button {
                 selectProfile(item.id)
             } label: {
@@ -346,7 +346,7 @@ public struct ProfileView: View {
             }
         }
 
-        private func lastEditedText(for item: ProfilePreview) -> String {
+        private func lastEditedText(for item: Library.ProfilePreview) -> String {
             let date: Date
             if let lastUpdated = item.lastUpdated {
                 date = lastUpdated
@@ -399,8 +399,8 @@ public struct ProfileView: View {
     private func doReload() async {
         if ApplicationLibrary.inPreview {
             profileList = [
-                ProfilePreview(Profile(id: 0, name: "profile local", type: .local, path: "")),
-                ProfilePreview(Profile(id: 1, name: "profile remote", type: .remote, path: "", lastUpdated: Date(timeIntervalSince1970: 0))),
+                Library.ProfilePreview(Profile(id: 0, name: "profile local", type: .local, path: "")),
+                Library.ProfilePreview(Profile(id: 1, name: "profile remote", type: .remote, path: "", lastUpdated: Date(timeIntervalSince1970: 0))),
             ]
             selectedProfileID = 0
             isLoading = false
@@ -409,7 +409,7 @@ public struct ProfileView: View {
                 isLoading = false
             }
             do {
-                let list = try await ProfileManager.list().map { ProfilePreview($0) }
+                let list = try await ProfileManager.list().map { Library.ProfilePreview($0) }
                 var currentID = await SharedPreferences.selectedProfileID.get()
                 if !list.isEmpty && !list.contains(where: { $0.id == currentID }) {
                     currentID = list[0].id
@@ -487,10 +487,10 @@ public struct ProfileView: View {
     @MainActor
     public struct ProfileItem: View {
         private let parent: ProfileView
-        @State private var profile: ProfilePreview
+        @State private var profile: Library.ProfilePreview
         @State private var shareLinkPresented = false
 
-        public init(_ parent: ProfileView, _ profile: ProfilePreview) {
+        public init(_ parent: ProfileView, _ profile: Library.ProfilePreview) {
             self.parent = parent
             _profile = State(initialValue: profile)
         }
@@ -533,7 +533,7 @@ public struct ProfileView: View {
                                 parent.isUpdating = true
                                 Task {
                                     await parent.updateProfile(profile.origin)
-                                    profile = ProfilePreview(profile.origin)
+                                    profile = Library.ProfilePreview(profile.origin)
                                 }
                             } label: {
                                 Label("Update", systemImage: "arrow.clockwise")
@@ -565,7 +565,7 @@ public struct ProfileView: View {
                                         parent.isUpdating = true
                                         Task {
                                             await parent.updateProfile(profile.origin)
-                                            profile = ProfilePreview(profile.origin)
+                                            profile = Library.ProfilePreview(profile.origin)
                                         }
                                     } label: {
                                         Image(systemName: "arrow.clockwise")

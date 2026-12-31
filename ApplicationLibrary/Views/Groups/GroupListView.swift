@@ -11,7 +11,7 @@ import SwiftUI
 public struct GroupListView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLoading = true
-    @StateObject private var commandClient = CommandClient(.groups)
+    @StateObject private var commandClient = Library.CommandClient(.groups)
     @State private var groups: [OutboundGroup] = []
     @State private var subnetTags: Set<String> = []
     @State private var groupIcons: [String: String] = [:]

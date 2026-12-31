@@ -10,7 +10,7 @@ public struct ActiveDashboardView: View {
     @EnvironmentObject private var environments: ExtensionEnvironments
     @EnvironmentObject private var profile: ExtensionProfile
     @State private var isLoading = true
-    @State private var profileList: [ProfilePreview] = []
+    @State private var profileList: [Library.ProfilePreview] = []
     @State private var selectedProfileID: Int64 = 0
     @State private var alert: Alert?
     @State private var selection = DashboardPage.overview
@@ -136,8 +136,8 @@ public struct ActiveDashboardView: View {
         }
         if ApplicationLibrary.inPreview {
             profileList = [
-                ProfilePreview(Profile(id: 0, name: "profile local", type: .local, path: "")),
-                ProfilePreview(Profile(id: 1, name: "profile remote", type: .remote, path: "", lastUpdated: Date(timeIntervalSince1970: 0))),
+                Library.ProfilePreview(Profile(id: 0, name: "profile local", type: .local, path: "")),
+                Library.ProfilePreview(Profile(id: 1, name: "profile remote", type: .remote, path: "", lastUpdated: Date(timeIntervalSince1970: 0))),
             ]
             systemProxyAvailable = true
             systemProxyEnabled = true
@@ -145,7 +145,7 @@ public struct ActiveDashboardView: View {
 
         } else {
             do {
-                profileList = try await ProfileManager.list().map { ProfilePreview($0) }
+                profileList = try await ProfileManager.list().map { Library.ProfilePreview($0) }
                 if profileList.isEmpty {
                     return
                 }

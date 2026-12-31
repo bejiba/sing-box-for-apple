@@ -11,14 +11,14 @@
         @EnvironmentObject private var environments: ExtensionEnvironments
         @EnvironmentObject private var profile: ExtensionProfile
 
-        @Binding private var profileList: [ProfilePreview]
+        @Binding private var profileList: [Library.ProfilePreview]
         @Binding private var selectedProfileID: Int64
         @Binding private var systemProxyAvailable: Bool
         @Binding private var systemProxyEnabled: Bool
 
-        @StateObject private var statusClient = CommandClient(.status)
-        @StateObject private var clashModeClient = CommandClient(.clashMode)
-        @StateObject private var connectionsClient = CommandClient(.connections, initialStateFilter: .active)
+        @StateObject private var statusClient = Library.CommandClient(.status)
+        @StateObject private var clashModeClient = Library.CommandClient(.clashMode)
+        @StateObject private var connectionsClient = Library.CommandClient(.connections, initialStateFilter: .active)
 
         @State private var activeModeKey: String = "rule"
         @State private var rulesCount: Int = 0
@@ -28,7 +28,7 @@
         @State private var alert: Alert?
 
         public init(
-            profileList: Binding<[ProfilePreview]>,
+            profileList: Binding<[Library.ProfilePreview]>,
             selectedProfileID: Binding<Int64>,
             systemProxyAvailable: Binding<Bool>,
             systemProxyEnabled: Binding<Bool>
@@ -608,7 +608,7 @@
     @MainActor
     private struct DNSCacheView: View {
         @EnvironmentObject private var profile: ExtensionProfile
-        @ObservedObject var connectionsClient: CommandClient
+        @ObservedObject var connectionsClient: Library.CommandClient
         let isConnected: Bool
 
         @State private var searchText = ""

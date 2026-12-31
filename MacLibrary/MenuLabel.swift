@@ -16,7 +16,7 @@ public struct MenuLabel: View {
     private struct MenuLabel0: View {
         @EnvironmentObject private var environments: ExtensionEnvirnments
         @EnvironmentObject private var extensionProfile: ExtensionProfile
-        @StateObject private var commandClient = CommandClient(.status)
+        @StateObject private var commandClient = Library.CommandClient(.status)
 
         var body: some View {
             HStack {
