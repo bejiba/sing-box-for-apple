@@ -80,7 +80,7 @@ class BoxApplication : Application() {
                     fixAndroidStack = true,
                     commandServerListenPort = 0,
                     commandServerSecret = "",
-                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000),
+                    logMaxLines = prefs.getMaxLogLines().coerceIn(1, 2000).toLong(),
                     debug = BuildConfig.DEBUG,
                     crashReportSource = "SFA",
                     appVersion = BuildConfig.VERSION_CODE.toString(),

@@ -65,8 +65,8 @@ jobs:
         id: cache-libbox
         uses: actions/cache@v4
         with:
-          path: Libbox.xcframework
-          key: libbox-ios-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.26.12-singffi-slim-${{ hashFiles('.swift-version', 'patches/**') }}
+          path: Frameworks/Libbox
+          key: libbox-ios-pkg-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.26.12-singffi-slim-${{ hashFiles('.swift-version', 'patches/**') }}
 
       - name: Set up Go 1.26.12 (compatible with sing-box v1.15.0-beta.7)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
@@ -75,18 +75,20 @@ jobs:
           go-version: "1.26.12"
           cache: false
 
-      - name: Prepare Libbox.xcframework
+      - name: Prepare Frameworks/Libbox
         if: steps.cache-libbox.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          if [ -d "Libbox.xcframework" ]; then
-            echo "Libbox.xcframework already present in workspace."
+          if [ -f "Frameworks/Libbox/Package.swift" ] && [ -d "Frameworks/Libbox/CLibbox.xcframework" ]; then
+            echo "Frameworks/Libbox already present in workspace."
             exit 0
           fi
 
+          mkdir -p Frameworks
           if [ -n "${LIBBOX_URL:-}" ]; then
-            echo "Downloading Libbox.xcframework from configured URL..."
+            echo "Downloading Libbox package from configured URL..."
             curl -fSL "$LIBBOX_URL" -o /tmp/libbox.archive
+            rm -rf /tmp/libbox_extract
             mkdir -p /tmp/libbox_extract
             case "$LIBBOX_URL" in
               *.tar.gz|*.tgz)
@@ -96,12 +98,14 @@ jobs:
                 unzip -q /tmp/libbox.archive -d /tmp/libbox_extract
                 ;;
             esac
-            FOUND=$(find /tmp/libbox_extract -maxdepth 4 -type d -name "Libbox.xcframework" | head -n 1)
-            if [ -z "$FOUND" ]; then
-              echo "::error::Archive did not contain Libbox.xcframework"
+            FOUND_PKG=$(find /tmp/libbox_extract -maxdepth 4 -type f -name "Package.swift" -exec dirname {} \; | head -n 1)
+            if [ -z "$FOUND_PKG" ]; then
+              echo "::error::Archive did not contain a sing-ffi v2 Libbox Swift Package (Package.swift + CLibbox.xcframework)"
+              find /tmp/libbox_extract -maxdepth 4
               exit 1
             fi
-            mv "$FOUND" ./Libbox.xcframework
+            rm -rf Frameworks/Libbox
+            mv "$FOUND_PKG" Frameworks/Libbox
             rm -rf /tmp/libbox.archive /tmp/libbox_extract
           else
             echo "No LIBBOX_XCFRAMEWORK_URL supplied; building Libbox.xcframework from SagerNet/sing-box (${SING_BOX_REF}) with Go 1.26.12 and sing-ffi v2..."
@@ -173,17 +177,19 @@ jobs:
               --set "OUT=/tmp/sing-box-core/build/ffi" \
               --platform apple
             popd
-            FOUND=$(find /tmp/sing-box-core -maxdepth 5 -type d -name "Libbox.xcframework" | head -n 1)
-            if [ -z "$FOUND" ]; then
-              echo "::error::Failed to locate built Libbox.xcframework"
+            BUILT_PKG="/tmp/sing-box-core/build/ffi/Libbox"
+            if [ ! -f "${BUILT_PKG}/Package.swift" ] || [ ! -d "${BUILT_PKG}/CLibbox.xcframework" ]; then
+              echo "::error::Failed to locate built sing-ffi v2 Libbox package at ${BUILT_PKG}"
+              find /tmp/sing-box-core/build -maxdepth 4 || true
               exit 1
             fi
-            cp -R "$FOUND" ./Libbox.xcframework
+            rm -rf Frameworks/Libbox
+            cp -R "${BUILT_PKG}" Frameworks/Libbox
             rm -rf /tmp/sing-box-core /tmp/sing-quic-core
           fi
 
-          echo "Libbox.xcframework ready:"
-          ls -la Libbox.xcframework
+          echo "Frameworks/Libbox ready:"
+          ls -la Frameworks/Libbox
 
       - name: Install ldid
         run: |
