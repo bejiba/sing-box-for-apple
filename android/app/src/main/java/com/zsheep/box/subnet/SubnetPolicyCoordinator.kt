@@ -97,7 +97,7 @@ class SubnetPolicyCoordinator(
             currentGroups = groups
         }
 
-        val pendingLibboxUpdates = ArrayList<Triple<SubnetGroupConfig, SubnetEvaluationResult, String>>()
+        val pendingLibboxUpdates = ArrayList<Triple<SubnetGroupConfig, SubnetMatchResult, String>>()
         for (group in currentGroups) {
             val result = SubnetMatcher.evaluate(group, snapshot)
             val target = result.selectedOutbound
@@ -135,7 +135,7 @@ class SubnetPolicyCoordinator(
             val client = newStandaloneCommandClient()
             if (client == null) {
                 logger?.invoke("(subnet) command client unavailable for ${pendingLibboxUpdates.size} group(s)")
-                return@withContext
+                return
             }
             client.use { c ->
                 var appliedAny = false

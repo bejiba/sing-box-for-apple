@@ -17,17 +17,19 @@ if [ ! -f "Frameworks/Libbox/Package.swift" ] || [ ! -d "Frameworks/Libbox/CLibb
   pushd /tmp/sing-box-core >/dev/null
   SING_TUN_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-tun || true)
   if [ -f "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" ] && [ -n "${SING_TUN_VER}" ]; then
-    SING_TUN_REF="${SING_TUN_VER}"
-    if [[ "${SING_TUN_VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]{14}-([0-9a-f]+)$ ]]; then
-      SING_TUN_REF="${BASH_REMATCH[1]}"
-    fi
-    git clone https://github.com/sagernet/sing-tun.git /tmp/sing-tun-core
-    git -C /tmp/sing-tun-core checkout "${SING_TUN_REF}"
-    if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" 2>/dev/null; then
-      git -C /tmp/sing-tun-core apply "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"
-      go mod edit -replace "github.com/sagernet/sing-tun=/tmp/sing-tun-core"
+    SING_TUN_DIR=$(go mod download -json github.com/sagernet/sing-tun | python3 -c 'import json,sys; print(json.load(sys.stdin).get("Dir", ""))')
+    if [ -n "${SING_TUN_DIR}" ] && [ -d "${SING_TUN_DIR}" ]; then
+      cp -R "${SING_TUN_DIR}" /tmp/sing-tun-core
+      chmod -R u+w /tmp/sing-tun-core
+      git -C /tmp/sing-tun-core init -q
+      if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" 2>/dev/null; then
+        git -C /tmp/sing-tun-core apply "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"
+        go mod edit -replace "github.com/sagernet/sing-tun=/tmp/sing-tun-core"
+      else
+        echo "Warning: skipping patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}." >&2
+      fi
     else
-      echo "Warning: skipping patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}." >&2
+      echo "Warning: could not locate module directory for sing-tun=${SING_TUN_VER}; skipping patch." >&2
     fi
   fi
   if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
