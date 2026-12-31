@@ -5,10 +5,8 @@ import SwiftUI
 public struct ExtensionStatusView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var commandClient = Library.CommandClient(.status)
-    @State private var columnCount: Int = 4
+    @State private var columnCount: Int = 3
     @State private var alert: Alert?
-
-    private let infoFont = Font.system(.caption, design: .monospaced)
 
     public init() {}
     public var body: some View {
@@ -38,10 +36,6 @@ public struct ExtensionStatusView: View {
                             StatusLine(String(localized: "Uplink"), "...")
                             StatusLine(String(localized: "Downlink"), "...")
                         }
-                        StatusItem(String(localized: "Proxy Traffic Total")) {
-                            StatusLine(String(localized: "Proxy Uplink"), "...")
-                            StatusLine(String(localized: "Proxy Downlink"), "...")
-                        }
                     } else if let message = commandClient.status, message.trafficAvailable {
                         StatusItem(String(localized: "Status")) {
                             StatusLine(String(localized: "Memory"), formatMemoryBytes(message.memory))
@@ -67,10 +61,6 @@ public struct ExtensionStatusView: View {
                         StatusItem(String(localized: "Traffic Total")) {
                             StatusLine(String(localized: "Uplink"), "...")
                             StatusLine(String(localized: "Downlink"), "...")
-                        }
-                        StatusItem(String(localized: "Proxy Traffic Total")) {
-                            StatusLine(String(localized: "Proxy Uplink"), "...")
-                            StatusLine(String(localized: "Proxy Downlink"), "...")
                         }
                     }
                 }.background {
@@ -107,8 +97,8 @@ public struct ExtensionStatusView: View {
     }
 
     private func updateColumnCount(_ width: Double) {
-        let v = Int(Int(width) / 155)
-        let new = v <= 1 ? 1 : (v > 4 ? 4 : (v % 2 == 0 ? v : v - 1))
+        let v = Int(Int(width) / 170)
+        let new = max(1, min(3, v))
 
         if new != columnCount {
             columnCount = new
@@ -169,13 +159,14 @@ public struct ExtensionStatusView: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                 Spacer()
-                if(value == "..."){
+                if value == "..." {
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle())
-                        .scaleEffect(1)
+                        .scaleEffect(0.85)
                 } else {
                     Text(value)
                         .font(.subheadline)
+                        .monospacedDigit()
                 }
             }
         }

@@ -1289,7 +1289,7 @@ object HotspotConfigPreprocessor {
     )
 
     /**
-     * Injects hotspot share inbounds & route rules for in-process libbox (sing-box v1.11.0).
+     * Injects hotspot share inbounds & route rules for in-process libbox (sing-box core).
      * - NEVER modifies `outbounds` array or its order (preserves outbounds[0] default behavior).
      * - NEVER sets `route.default_mark` or uses `type: "tproxy"` inside unprivileged libbox.
      * - Idempotent: strips any previously injected `__hotspot_*` inbounds and rules first.
@@ -1752,7 +1752,7 @@ object HotspotConfigPreprocessor {
         val validUpstream = upstreamInterface?.trim()?.takeIf { HotspotInterfaceMatcher.isValidIfaceName(it) }
         if (validUpstream != null) {
             routeObj.put("default_interface", validUpstream)
-            // sing-box v1.11.0 rejects `default_network_strategy` combined with `default_interface`
+            // sing-box core rejects `default_network_strategy` combined with `default_interface`
             routeObj.remove("default_network_strategy")
             routeObj.remove("default_network_type")
             routeObj.remove("default_fallback_network_type")

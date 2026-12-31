@@ -51,7 +51,12 @@ class DashboardRuntimeHolder(context: Context) {
 
     val statusClient = BoxCommandClient(appContext, BoxCommandType.STATUS, shouldKeepConnected = keepAlivePredicate)
     val clashModeClient = BoxCommandClient(appContext, BoxCommandType.CLASH_MODE, shouldKeepConnected = keepAlivePredicate)
-    val connectionsClient = BoxCommandClient(appContext, BoxCommandType.CONNECTIONS, shouldKeepConnected = keepAlivePredicate)
+    val connectionsClient = BoxCommandClient(
+        appContext,
+        BoxCommandType.CONNECTIONS,
+        shouldKeepConnected = keepAlivePredicate,
+        enableObservedDNS = true,
+    )
     val groupsClient = BoxCommandClient(appContext, BoxCommandType.GROUPS, shouldKeepConnected = keepAlivePredicate)
     val logClient = BoxCommandClient(
         appContext,
@@ -134,6 +139,14 @@ class DashboardRuntimeHolder(context: Context) {
         isForeground = false
         // Preserve displayed values (clearState = false) while pausing background polling sockets
         disconnectAll(clearState = false)
+    }
+
+    fun onTrimMemory(level: Int) {
+        logClient.clearLogs()
+        connectionsClient.clearObservedDNSCache()
+        if (!isForeground && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            disconnectAll(clearState = true)
+        }
     }
 
     fun connectAll(forceReconnect: Boolean = false) {
@@ -244,6 +257,8 @@ class DashboardRuntimeHolder(context: Context) {
     companion object {
         @Volatile
         private var INSTANCE: DashboardRuntimeHolder? = null
+
+        fun getInstanceIfCreated(): DashboardRuntimeHolder? = INSTANCE
 
         fun getInstance(context: Context): DashboardRuntimeHolder =
             INSTANCE ?: synchronized(this) {

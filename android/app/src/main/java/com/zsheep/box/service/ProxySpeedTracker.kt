@@ -43,6 +43,7 @@ class ProxySpeedTracker {
     private var hasBaseline = false
     private var lastSampleMs: Long = 0L
     private var lastTotals = HashMap<String, Pair<Long, Long>>()
+    private var scratchTotals = HashMap<String, Pair<Long, Long>>()
 
     var uplinkSpeed: Long = 0L
         private set
@@ -54,6 +55,7 @@ class ProxySpeedTracker {
         hasBaseline = false
         lastSampleMs = 0L
         lastTotals.clear()
+        scratchTotals.clear()
         if (clearSpeed) {
             uplinkSpeed = 0L
             downlinkSpeed = 0L
@@ -62,12 +64,15 @@ class ProxySpeedTracker {
 
     @Synchronized
     fun update(samples: List<ProxyConnectionSample>, nowMs: Long = System.currentTimeMillis()): ProxySpeedResult {
-        val nextTotals = HashMap<String, Pair<Long, Long>>(samples.size)
+        scratchTotals.clear()
         if (!hasBaseline || lastSampleMs <= 0L) {
             for (s in samples) {
-                nextTotals[s.id] = max(0L, s.uplinkTotal) to max(0L, s.downlinkTotal)
+                scratchTotals[s.id] = max(0L, s.uplinkTotal) to max(0L, s.downlinkTotal)
             }
-            lastTotals = nextTotals
+            val prevMap = lastTotals
+            lastTotals = scratchTotals
+            scratchTotals = prevMap
+            scratchTotals.clear()
             lastSampleMs = nowMs
             hasBaseline = true
             uplinkSpeed = 0L
@@ -83,7 +88,7 @@ class ProxySpeedTracker {
         for (s in samples) {
             val up = max(0L, s.uplinkTotal)
             val down = max(0L, s.downlinkTotal)
-            nextTotals[s.id] = up to down
+            scratchTotals[s.id] = up to down
 
             val prev = lastTotals[s.id]
             if (prev != null) {
@@ -95,7 +100,10 @@ class ProxySpeedTracker {
             }
         }
 
-        lastTotals = nextTotals
+        val prevMap = lastTotals
+        lastTotals = scratchTotals
+        scratchTotals = prevMap
+        scratchTotals.clear()
         lastSampleMs = nowMs
         uplinkSpeed = (deltaUp / elapsedSec).toLong()
         downlinkSpeed = (deltaDown / elapsedSec).toLong()
@@ -166,18 +174,32 @@ class ProxySpeedTracker {
 
 class DNSCacheAggregator(private val maxEntries: Int = 500) {
     private val map = LinkedHashMap<String, DNSCacheRecord>()
+    private var dirty = false
+    private var cachedSnapshot: List<DNSCacheRecord> = emptyList()
 
     @Synchronized
     fun merge(items: List<ObservedDnsInput>): List<DNSCacheRecord> {
-        if (items.isEmpty()) return snapshot()
+        mergeItems(items)
+        return snapshot()
+    }
+
+    @Synchronized
+    fun mergeItems(items: List<ObservedDnsInput>): Int {
+        if (items.isEmpty()) return map.size
         for (item in items) {
             val key = item.domain.lowercase()
             val existing = map[key]
             if (existing != null) {
-                val targets = existing.targets.toMutableList()
-                if (item.target.isNotEmpty() && item.target !in targets) {
-                    targets.add(0, item.target)
-                    while (targets.size > 6) targets.removeAt(targets.lastIndex)
+                val targets = if (item.target.isNotEmpty() && item.target !in existing.targets) {
+                    val updatedTargets = ArrayList<String>(minOf(existing.targets.size + 1, 6))
+                    updatedTargets.add(item.target)
+                    val limit = minOf(existing.targets.size, 5)
+                    for (idx in 0 until limit) {
+                        updatedTargets.add(existing.targets[idx])
+                    }
+                    updatedTargets
+                } else {
+                    existing.targets
                 }
                 val latest = max(existing.lastSeenMs, item.timestampMs)
                 val isNew = item.timestampMs > existing.lastSeenMs
@@ -209,15 +231,26 @@ class DNSCacheAggregator(private val maxEntries: Int = 500) {
                 if (iter.next() !in keep) iter.remove()
             }
         }
-        return snapshot()
+        dirty = true
+        return map.size
     }
+
+    @Synchronized
+    fun size(): Int = map.size
 
     @Synchronized
     fun clear() {
         map.clear()
+        cachedSnapshot = emptyList()
+        dirty = false
     }
 
     @Synchronized
-    fun snapshot(): List<DNSCacheRecord> =
-        map.values.sortedByDescending { it.lastSeenMs }
+    fun snapshot(): List<DNSCacheRecord> {
+        if (dirty) {
+            cachedSnapshot = map.values.sortedByDescending { it.lastSeenMs }
+            dirty = false
+        }
+        return cachedSnapshot
+    }
 }

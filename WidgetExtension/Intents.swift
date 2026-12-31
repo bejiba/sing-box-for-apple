@@ -40,7 +40,7 @@ struct StopServiceIntent: AppIntent {
         guard let extensionProfile = try await (ExtensionProfile.load()) else {
             return .result()
         }
-        extensionProfile.stop()
+        try await extensionProfile.stop()
         return .result()
     }
 }

@@ -1089,7 +1089,7 @@ public enum ConfigJSONHelper {
                   existingAction != "route",
                   trimmedOutbound == existingAction
         {
-            // Keep sing-box v1.11.0 non-route action rules (e.g. sniff, hijack-dns, reject) intact.
+            // Keep non-route action rules (e.g. sniff, hijack-dns, reject) intact.
             obj.removeValue(forKey: "outbound")
         } else {
             obj.removeValue(forKey: "action")

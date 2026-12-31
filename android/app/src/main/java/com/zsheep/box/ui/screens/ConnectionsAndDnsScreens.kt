@@ -31,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -345,6 +346,12 @@ fun DnsCacheScreen(
     onBack: () -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    DisposableEffect(runtime) {
+        runtime.connectionsClient.setDnsCacheDetailActive(true)
+        onDispose {
+            runtime.connectionsClient.setDnsCacheDetailActive(false)
+        }
+    }
     val records by runtime.connectionsClient.dnsCacheRecords.collectAsState()
     var search by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current

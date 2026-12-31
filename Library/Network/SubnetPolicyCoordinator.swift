@@ -25,11 +25,15 @@ public final class SubnetPolicyCoordinator {
         profileID: Int64,
         store: SubnetPolicyStore = .shared,
         debounceMilliseconds: Int = 400,
+        pathProvider: (any NetworkPathProviding)? = nil,
         logger: ((String) -> Void)? = nil
     ) {
         self.profileID = profileID
         self.store = store
-        self.monitor = NetworkEnvironmentMonitor(debounceMilliseconds: debounceMilliseconds)
+        self.monitor = NetworkEnvironmentMonitor(
+            debounceMilliseconds: debounceMilliseconds,
+            externalPathProvider: pathProvider
+        )
         self.logger = logger
     }
 
@@ -121,6 +125,7 @@ public final class SubnetPolicyCoordinator {
                 return
             }
 
+            var pendingUpdates: [(group: SubnetGroupConfig, result: SubnetEvaluationResult, target: String)] = []
             for group in self.groups {
                 let result = SubnetMatcher.evaluate(group: group, snapshot: snapshot)
                 let target = result.selectedOutbound
@@ -129,24 +134,28 @@ public final class SubnetPolicyCoordinator {
                 if !force && !environmentChanged && self.lastAppliedSelection[group.tag] == target {
                     continue
                 }
+                pendingUpdates.append((group, result, target))
+            }
 
-                guard let client = newStandaloneCommandClient() else {
-                    self.log("(subnet) command client unavailable for '\(group.tag)'")
-                    continue
-                }
+            guard !pendingUpdates.isEmpty else { return }
+            guard let client = newStandaloneCommandClient() else {
+                self.log("(subnet) command client unavailable for \(pendingUpdates.count) group(s)")
+                return
+            }
 
+            for item in pendingUpdates {
                 do {
-                    try client.selectOutbound(group.tag, target)
-                    self.lastAppliedSelection[group.tag] = target
+                    try client.selectOutbound(item.group.tag, item.target)
+                    self.lastAppliedSelection[item.group.tag] = item.target
                     let reason: String
-                    if let idx = result.matchedRuleIndex, let rule = result.matchedRule {
+                    if let idx = item.result.matchedRuleIndex, let rule = item.result.matchedRule {
                         reason = "rule #\(idx + 1) [\(rule.type.rawValue)=\(rule.pattern)]"
                     } else {
                         reason = "default"
                     }
-                    self.log("(subnet) '\(group.tag)' -> '\(target)' (\(reason), net=\(snapshot.type.rawValue), ssid=\(snapshot.ssid ?? "-"), gw=\(snapshot.router ?? "-"))")
+                    self.log("(subnet) '\(item.group.tag)' -> '\(item.target)' (\(reason), net=\(snapshot.type.rawValue), ssid=\(snapshot.ssid ?? "-"), gw=\(snapshot.router ?? "-"))")
                 } catch {
-                    self.log("(subnet) selectOutbound failed for '\(group.tag)' -> '\(target)': \(error.localizedDescription)")
+                    self.log("(subnet) selectOutbound failed for '\(item.group.tag)' -> '\(item.target)': \(error.localizedDescription)")
                 }
             }
         }

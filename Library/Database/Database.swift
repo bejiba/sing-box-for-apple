@@ -9,7 +9,12 @@ actor Database {
             return writer
         }
         try FileManager.default.createDirectory(at: FilePath.sharedDirectory, withIntermediateDirectories: true)
-        let database = try DatabasePool(path: FilePath.sharedDirectory.appendingPathComponent("settings.db").relativePath)
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(5.0)
+        let database = try DatabasePool(
+            path: FilePath.sharedDirectory.appendingPathComponent("settings.db").relativePath,
+            configuration: configuration
+        )
         var migrator = DatabaseMigrator().disablingDeferredForeignKeyChecks()
         migrator.registerMigration("initialize") { db in
             try db.create(table: "profiles") { t in

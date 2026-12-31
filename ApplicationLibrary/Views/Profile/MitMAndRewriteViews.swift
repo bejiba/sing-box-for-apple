@@ -52,7 +52,7 @@
                 } header: {
                     Text("CA Certificate")
                 } footer: {
-                    Text("Note: Stock sing-box v1.11.0 core does not perform TLS MitM decryption. This CA certificate is generated locally for configuration readiness and export.")
+                    Text("Note: The bundled sing-box core does not perform TLS MitM decryption. This CA certificate is generated locally for configuration readiness and export.")
                 }
 
                 Section {
@@ -196,7 +196,7 @@
                 } header: {
                     Text("Hostnames")
                 } footer: {
-                    Text("Saved locally per profile. Note: Stock sing-box v1.11.0 core does not perform HTTPS MitM decryption.")
+                    Text("Saved locally per profile. Note: The bundled sing-box core does not perform HTTPS MitM decryption.")
                 }
             }
             .navigationTitle("Hostnames")
@@ -290,7 +290,7 @@
                         .onDelete(perform: deleteRules)
                     }
                 } footer: {
-                    Text("Saved locally per profile. Note: Stock sing-box v1.11.0 core does not execute HTTP rewrite or script rules.")
+                    Text("Saved locally per profile. Note: The bundled sing-box core does not execute HTTP rewrite or script rules.")
                 }
             }
             .navigationTitle("Rewrite")
@@ -451,7 +451,7 @@
                         Text("No rewrite history recorded.")
                             .foregroundColor(.secondary)
                     } footer: {
-                        Text("Note: Stock sing-box v1.11.0 core does not perform HTTPS MitM decryption or HTTP rewrite interception, so no rewrite records will be generated at runtime.")
+                        Text("Note: The bundled sing-box core does not perform HTTPS MitM decryption or HTTP rewrite interception, so no rewrite records will be generated at runtime.")
                     }
                 } else {
                     ForEach(history) { item in

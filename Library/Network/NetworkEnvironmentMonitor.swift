@@ -246,19 +246,22 @@ public final class NetworkEnvironmentMonitor {
 
     private let queue = DispatchQueue(label: "com.zsheep.box.subnet.monitor", qos: .utility)
     private let debounceInterval: TimeInterval
+    private weak var externalPathProvider: (any NetworkPathProviding)?
     private var monitor: NWPathMonitor?
     private var pendingWorkItem: DispatchWorkItem?
     private var onChange: SnapshotHandler?
     private var lastPath: Network.NWPath?
     private var isStarted = false
 
-    public init(debounceMilliseconds: Int = 400) {
+    public init(debounceMilliseconds: Int = 400, externalPathProvider: (any NetworkPathProviding)? = nil) {
         debounceInterval = Double(max(debounceMilliseconds, 100)) / 1000.0
+        self.externalPathProvider = externalPathProvider
     }
 
     deinit {
         pendingWorkItem?.cancel()
         pendingWorkItem = nil
+        externalPathProvider?.setPathObserver(nil)
         monitor?.cancel()
         monitor = nil
         onChange = nil
@@ -271,6 +274,21 @@ public final class NetworkEnvironmentMonitor {
             self.onChange = onChange
             guard !self.isStarted else { return }
             self.isStarted = true
+
+            if let provider = self.externalPathProvider {
+                provider.setPathObserver { [weak self] path in
+                    self?.queue.async { [weak self] in
+                        guard let self, self.isStarted else { return }
+                        self.lastPath = path
+                        self.scheduleEvaluation(for: path)
+                    }
+                }
+                if let snapshot = provider.currentPathSnapshot() {
+                    self.lastPath = snapshot
+                    self.scheduleEvaluation(for: snapshot)
+                }
+                return
+            }
 
             let pathMonitor = NWPathMonitor()
             pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -288,6 +306,7 @@ public final class NetworkEnvironmentMonitor {
             guard let self else { return }
             self.pendingWorkItem?.cancel()
             self.pendingWorkItem = nil
+            self.externalPathProvider?.setPathObserver(nil)
             self.monitor?.cancel()
             self.monitor = nil
             self.onChange = nil
@@ -299,7 +318,8 @@ public final class NetworkEnvironmentMonitor {
     public func probeCurrentSnapshot() async -> NetworkEnvironmentSnapshot {
         let currentPath: Network.NWPath? = await withCheckedContinuation { continuation in
             queue.async { [weak self] in
-                if let cached = self?.lastPath {
+                if let cached = self?.lastPath ?? self?.externalPathProvider?.currentPathSnapshot() {
+                    self?.lastPath = cached
                     continuation.resume(returning: cached)
                     return
                 }

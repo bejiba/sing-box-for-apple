@@ -97,6 +97,7 @@ class SubnetPolicyCoordinator(
             currentGroups = groups
         }
 
+        val pendingLibboxUpdates = ArrayList<Triple<SubnetGroupConfig, SubnetEvaluationResult, String>>()
         for (group in currentGroups) {
             val result = SubnetMatcher.evaluate(group, snapshot)
             val target = result.selectedOutbound
@@ -127,24 +128,39 @@ class SubnetPolicyCoordinator(
                 continue
             }
 
+            pendingLibboxUpdates.add(Triple(group, result, target))
+        }
+
+        if (pendingLibboxUpdates.isNotEmpty()) {
             val client = newStandaloneCommandClient()
             if (client == null) {
-                logger?.invoke("(subnet) command client unavailable for '${group.tag}'")
-                continue
+                logger?.invoke("(subnet) command client unavailable for ${pendingLibboxUpdates.size} group(s)")
+                return@withContext
             }
-            try {
-                client.use {
-                    it.selectOutbound(group.tag, target)
-                    runCatching { it.closeConnections() }
+            client.use { c ->
+                var appliedAny = false
+                for ((group, result, target) in pendingLibboxUpdates) {
+                    val reason = if (result.matchedRuleIndex != null && result.matchedRule != null) {
+                        "rule #${result.matchedRuleIndex + 1} [${result.matchedRule.type.raw}=${result.matchedRule.pattern}]"
+                    } else {
+                        "default"
+                    }
+                    try {
+                        c.selectOutbound(group.tag, target)
+                        appliedAny = true
+                        synchronized(lock) {
+                            lastAppliedSelection[group.tag] = target
+                        }
+                        logger?.invoke(
+                            "(subnet) '${group.tag}' -> '$target' ($reason, net=${snapshot.type.raw}, sim=${snapshot.activeDataSimSlot ?: "-"}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",
+                        )
+                    } catch (e: Throwable) {
+                        logger?.invoke("(subnet) selectOutbound failed for '${group.tag}' -> '$target': ${e.message}")
+                    }
                 }
-                synchronized(lock) {
-                    lastAppliedSelection[group.tag] = target
+                if (appliedAny) {
+                    runCatching { c.closeConnections() }
                 }
-                logger?.invoke(
-                    "(subnet) '${group.tag}' -> '$target' ($reason, net=${snapshot.type.raw}, sim=${snapshot.activeDataSimSlot ?: "-"}, ssid=${snapshot.ssid ?: "-"}, gw=${snapshot.router ?: "-"})",
-                )
-            } catch (e: Throwable) {
-                logger?.invoke("(subnet) selectOutbound failed for '${group.tag}' -> '$target': ${e.message}")
             }
         }
     }

@@ -13,21 +13,92 @@ public struct LogView: View {
     }
 
     private struct LogView0: View {
+        private enum LogLevelFilter: Int32, CaseIterable, Identifiable {
+            case all = -1
+            case error = 2
+            case warn = 3
+            case info = 4
+            case debug = 5
+
+            var id: Self { self }
+
+            var title: String {
+                switch self {
+                case .all: return String(localized: "All")
+                case .error: return String(localized: "Error")
+                case .warn: return String(localized: "Warn")
+                case .info: return String(localized: "Info")
+                case .debug: return String(localized: "Debug")
+                }
+            }
+        }
+
         @EnvironmentObject private var environments: ExtensionEnvironments
         @EnvironmentObject private var logClient: CommandClient
+        @State private var searchText = ""
+        @State private var levelFilter: LogLevelFilter = .all
+        @State private var pauseAutoScroll = false
+        @State private var lastServiceError: String?
         private let logFont = Font.system(.caption2, design: .monospaced)
+
+        private var filteredLogs: [LogLineItem] {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return logClient.logList.filter { item in
+                if levelFilter != .all {
+                    if levelFilter == .error {
+                        if item.level > 2 { return false }
+                    } else if item.level != levelFilter.rawValue {
+                        return false
+                    }
+                }
+                if !trimmed.isEmpty {
+                    return item.text.localizedCaseInsensitiveContains(trimmed)
+                }
+                return true
+            }
+        }
 
         var body: some View {
             logContent
+                #if !os(tvOS)
+                .searchable(text: $searchText)
+                .toolbar {
+                    ToolbarItemGroup {
+                        Picker("Level", selection: $levelFilter) {
+                            ForEach(LogLevelFilter.allCases) { level in
+                                Text(level.title).tag(level)
+                            }
+                        }
+
+                        Button {
+                            pauseAutoScroll.toggle()
+                        } label: {
+                            Label(
+                                pauseAutoScroll ? "Resume Scroll" : "Pause Scroll",
+                                systemImage: pauseAutoScroll ? "play.fill" : "pause.fill"
+                            )
+                        }
+
+                        Button(role: .destructive) {
+                            try? newStandaloneCommandClient()?.clearLogs()
+                            logClient.clearLocalLogs()
+                        } label: {
+                            Label("Clear", systemImage: "trash")
+                        }
+                    }
+                }
+                #endif
                 .onAppear {
                     if !ApplicationLibrary.inPreview {
                         environments.connectLog()
+                        lastServiceError = FilePath.readServiceError(clearAfterRead: false)
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NEVPNStatusDidChange)) { _ in
                     if !ApplicationLibrary.inPreview {
                         DispatchQueue.main.async {
                             environments.connectLog()
+                            lastServiceError = FilePath.readServiceError(clearAfterRead: false)
                         }
                     }
                 }
@@ -36,7 +107,7 @@ public struct LogView: View {
         @ViewBuilder
         private var logContent: some View {
             if ApplicationLibrary.inPreview {
-                let logList = [
+                let previewLogs = [
                     "(packet-tunnel) log server started",
                     "INFO[0000] router: loaded geoip database: 250 codes",
                     "INFO[0000] router: loaded geosite database: 1400 codes",
@@ -46,7 +117,7 @@ public struct LogView: View {
                 ]
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(logList.enumerated()), id: \.offset) { it in
+                        ForEach(Array(previewLogs.enumerated()), id: \.offset) { it in
                             Text(it.element)
                                 .font(logFont)
                             #if os(tvOS)
@@ -62,25 +133,33 @@ public struct LogView: View {
                 .focusEffectDisabled()
                 .focusSection()
                 #endif
-            } else if logClient.logList.isEmpty {
-                VStack {
+            } else if filteredLogs.isEmpty {
+                VStack(spacing: 12) {
                     if logClient.isConnected {
-                        Text("Empty logs")
+                        Text(logClient.logList.isEmpty ? "Empty logs" : "No matching logs")
                     } else {
                         Text("Service not started").onAppear {
                             environments.connectLog()
                         }
+                        if let lastServiceError, !lastServiceError.isEmpty {
+                            Text(lastServiceError)
+                                .font(logFont)
+                                .foregroundColor(.red)
+                                .multilineTextAlignment(.leading)
+                                .padding()
+                        }
                     }
                 }
+                .padding()
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.flexible())], alignment: .leading, spacing: 0) {
-                            ForEach(Array(logClient.logList.enumerated()), id: \.offset) { it in
-                                Text(it.element)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(filteredLogs) { item in
+                                Text(item.text)
                                     .font(logFont)
                                     .padding(.bottom, 8)
-                                    .id(it.offset)
+                                    .id(item.id)
                                 #if os(tvOS)
                                     .focusable()
                                 #endif
@@ -93,16 +172,15 @@ public struct LogView: View {
                     .focusEffectDisabled()
                     .focusSection()
                     #endif
-                    .onChangeCompat(of: logClient.logList.count) { newCount in
-                        guard newCount > 0 else { return }
+                    .onChangeCompat(of: filteredLogs.last?.id) { latestID in
+                        guard !pauseAutoScroll, let latestID else { return }
                         withAnimation {
-                            reader.scrollTo(newCount - 1)
+                            reader.scrollTo(latestID)
                         }
                     }
                     .onAppear {
-                        let count = logClient.logList.count
-                        guard count > 0 else { return }
-                        reader.scrollTo(count - 1)
+                        guard !pauseAutoScroll, let latestID = filteredLogs.last?.id else { return }
+                        reader.scrollTo(latestID)
                     }
                 }
             }

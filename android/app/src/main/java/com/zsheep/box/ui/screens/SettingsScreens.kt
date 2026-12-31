@@ -297,8 +297,8 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                     SettingSwitchRow(
                         title = l10n("Ignore Memory Limit", "忽略内核内存限制"),
                         subtitle = l10n(
-                            "Enabled by default because Android runs UI and core in one process (~200–300 MiB RSS). Disable to enforce a 384 MiB soft limit.",
-                            "由于 Android 界面与内核同进程运行（RSS 约 200–300 MiB），默认开启以避免误触发断网重置；关闭后将启用约 384 MiB 软限制。",
+                            "Disabled by default: enforces a RAM-tiered Go soft limit (192 / 256 / 384 MiB). Enable only if heavy traffic triggers false OOM resets.",
+                            "默认关闭：根据设备内存自动启用分层软限制（192 / 256 / 384 MiB）；仅在极高并发误触断网重置时开启。",
                         ),
                         checked = ignoreMemoryLimit,
                         onCheckedChange = {

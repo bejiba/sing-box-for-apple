@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.os.Process
+import com.zsheep.box.BoxApplication
 import com.zsheep.box.data.prefs.PerAppProxyMode
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.subnet.PhysicalNetworkSelector
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.UUID
@@ -1114,15 +1116,21 @@ class RootHotspotManager(context: Context) {
 
         // Preserve hotspot_cache.db across restarts/dual-SIM reloads so selected outbounds & clash_mode persist.
         // Only remove stale PID/lock files and zero-byte corrupt cache DBs.
+        val limitMiB = (BoxApplication.recommendedMemoryLimitBytes(appContext) / (1024L * 1024L)).coerceAtLeast(128L)
+        val goEnvPrefix = if (prefs.isIgnoreMemoryLimit()) {
+            "GOGC=75"
+        } else {
+            "GOGC=60 GOMEMLIMIT=${limitMiB}MiB"
+        }
         val launchCmd = buildString {
             append("if command -v pkill >/dev/null 2>&1; then pkill -KILL -f '/[l]ibsingbox_root\\.so' 2>/dev/null || true; fi; ")
             append("rm -f '$safePid' '${safeCache}.lock'; ")
             append("if [ -f '$safeCache' ] && [ ! -s '$safeCache' ]; then rm -f '$safeCache' '${safeCache}-journal'; fi; ")
             append(": > '$safeLog'; chmod 0644 '$safeLog' 2>/dev/null || true; ")
             append("if command -v nohup >/dev/null 2>&1; then ")
-            append("nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
+            append("$goEnvPrefix nohup '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
             append("else ")
-            append("'$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
+            append("$goEnvPrefix '$safeBin' run -c '$safeCfg' -D '$safeWork' >> '$safeLog' 2>&1 < /dev/null & ")
             append("fi; ")
             append("HPID=\$!; echo \$HPID > '$safePid'; echo \$HPID")
         }
@@ -1204,13 +1212,21 @@ class RootHotspotManager(context: Context) {
     }
 
     private fun rotateHelperLogIfNeeded(logFile: File) {
-        if (logFile.exists() && logFile.length() > 512L * 1024L) {
-            val tail = runCatching {
-                val all = logFile.readText(Charsets.UTF_8)
-                if (all.length > 64_000) all.takeLast(64_000) else all
-            }.getOrDefault("")
-            runCatching { logFile.writeText(tail, Charsets.UTF_8) }
-        }
+        if (!logFile.exists()) return
+        val len = logFile.length()
+        if (len <= 512L * 1024L) return
+        val tailBytes = 64_000
+        val bytes = runCatching {
+            RandomAccessFile(logFile, "r").use { raf ->
+                val start = (len - tailBytes).coerceAtLeast(0L)
+                val toRead = (len - start).toInt().coerceIn(0, tailBytes)
+                val buf = ByteArray(toRead)
+                raf.seek(start)
+                raf.readFully(buf)
+                buf
+            }
+        }.getOrNull() ?: return
+        runCatching { logFile.writeBytes(bytes) }
     }
 
     private fun cleanHelperLog(raw: String): String {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Libbox
 import Network
@@ -6,8 +7,16 @@ import UserNotifications
 #if canImport(CoreWLAN)
     import CoreWLAN
 #endif
+#if os(macOS)
+    import SystemConfiguration
+#endif
 
-public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler, @unchecked Sendable {
+public protocol NetworkPathProviding: AnyObject {
+    func setPathObserver(_ observer: ((Network.NWPath) -> Void)?)
+    func currentPathSnapshot() -> Network.NWPath?
+}
+
+public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler, NetworkPathProviding, @unchecked Sendable {
     private let tunnel: ExtensionProvider
     private let settingsLock = NSLock()
     private var networkSettings: NEPacketTunnelNetworkSettings?
@@ -35,8 +44,9 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
     }
 
     private func openTun0(_ options: TunOptions) async throws -> Int32 {
-        let autoRouteUseSubRangesByDefault = await SharedPreferences.autoRouteUseSubRangesByDefault.get()
-        let excludeAPNs = await SharedPreferences.excludeAPNsRoute.get()
+        let tunPrefs = await SharedPreferences.readTunOpenPreferences()
+        let autoRouteUseSubRangesByDefault = tunPrefs.autoRouteUseSubRangesByDefault
+        let excludeAPNs = tunPrefs.excludeAPNsRoute
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         if options.autoRoute {
@@ -80,7 +90,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
                 for ipv4RoutePrefix in options.inet4RouteExcludeAddress {
                     ipv4ExcludeRoutes.append(NEIPv4Route(destinationAddress: ipv4RoutePrefix.address, subnetMask: ipv4RoutePrefix.mask))
                 }
-                if await SharedPreferences.excludeDefaultRoute.get(), !ipv4Routes.isEmpty {
+                if tunPrefs.excludeDefaultRoute, !ipv4Routes.isEmpty {
                     if !ipv4ExcludeRoutes.contains(where: { it in
                         it.destinationAddress == "0.0.0.0" && it.destinationSubnetMask == "255.255.255.254"
                     }) {
@@ -141,7 +151,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             let proxyServer = NEProxyServer(address: options.httpProxyServer, port: Int(options.httpProxyServerPort))
             proxySettings.httpServer = proxyServer
             proxySettings.httpsServer = proxyServer
-            if await SharedPreferences.systemProxyEnabled.get() {
+            if tunPrefs.systemProxyEnabled {
                 proxySettings.httpEnabled = true
                 proxySettings.httpsEnabled = true
             }
@@ -253,9 +263,28 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
     private var nwMonitor: NWPathMonitor? = nil
     private var latestPath: Network.NWPath? = nil
     private var myInterfaceName: String? = nil
+    private var externalPathObserver: ((Network.NWPath) -> Void)? = nil
     private let nwMonitorLock = NSLock()
     private let nwMonitorQueue = DispatchQueue(label: "com.zsheep.box.default-interface-monitor", qos: .utility)
     private var initialPathSemaphore: DispatchSemaphore? = nil
+
+    public func setPathObserver(_ observer: ((Network.NWPath) -> Void)?) {
+        nwMonitorLock.lock()
+        externalPathObserver = observer
+        let cached = latestPath
+        nwMonitorLock.unlock()
+        if let observer, let cached {
+            nwMonitorQueue.async {
+                observer(cached)
+            }
+        }
+    }
+
+    public func currentPathSnapshot() -> Network.NWPath? {
+        nwMonitorLock.lock()
+        defer { nwMonitorLock.unlock() }
+        return latestPath
+    }
 
     public func startDefaultInterfaceMonitor(_ listener: InterfaceUpdateListenerRef?) throws {
         guard let listener else {
@@ -280,6 +309,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             self.nwMonitorLock.lock()
             let isCurrent = (self.nwMonitor === monitor)
             let myInterface = self.myInterfaceName
+            let observer = isCurrent ? self.externalPathObserver : nil
             if isCurrent {
                 self.latestPath = path
             }
@@ -289,6 +319,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             }
 
             self.onUpdateDefaultInterface(listener, path, myInterface: myInterface)
+            observer?(path)
             let hasPhysicalInterface = path.status != .unsatisfied &&
                 Self.selectDefaultInterface(from: path, myInterface: myInterface) != nil
             if hasPhysicalInterface {
@@ -399,6 +430,13 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             return []
         }
         let sourceInterfaces = path.availableInterfaces.filter { Self.isPhysicalInterface($0, myInterface: myInterface) }
+        guard !sourceInterfaces.isEmpty else {
+            return []
+        }
+        let kernelInterfaces = Self.readKernelInterfaceMap()
+        let defaultInterfaceName = Self.selectDefaultInterface(from: path, myInterface: myInterface)?.name
+        let systemDNS = Self.readSystemDNSConfig()
+
         return sourceInterfaces.map { it in
             let type: Int32
             switch it.type {
@@ -411,19 +449,189 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             default:
                 type = InterfaceTypeOther
             }
+            let kernel = kernelInterfaces[it.name]
+            let gatewayList: [String]
+            if let gw = DefaultGatewayReader.readGateway(forInterface: it.name), !gw.isEmpty {
+                gatewayList = [gw]
+            } else {
+                gatewayList = []
+            }
+            let isDefault = (it.name == defaultInterfaceName)
+            let isMetered = (it.type == .cellular) || (path.isExpensive && isDefault)
             return NetworkInterface(
                 index: Int32(it.index),
-                mtu: 0,
+                mtu: kernel?.mtu ?? 0,
                 name: it.name,
-                addresses: [],
-                flags: 0,
+                addresses: kernel?.addresses ?? [],
+                flags: kernel?.flags ?? 0,
                 type: type,
-                dnsServer: [],
-                dnsSearchDomain: [],
-                gateway: [],
-                metered: false
+                dnsServer: isDefault ? systemDNS.servers : [],
+                dnsSearchDomain: isDefault ? systemDNS.searchDomains : [],
+                gateway: gatewayList,
+                metered: isMetered
             )
         }
+    }
+
+    private struct KernelInterfaceInfo {
+        var mtu: Int32 = 0
+        var flags: Int32 = 0
+        var addresses: [String] = []
+    }
+
+    private static func readKernelInterfaceMap() -> [String: KernelInterfaceInfo] {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let firstAddr = ifaddrPtr else {
+            return [:]
+        }
+        defer {
+            freeifaddrs(firstAddr)
+        }
+
+        var result: [String: KernelInterfaceInfo] = [:]
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = cursor {
+            cursor = current.pointee.ifa_next
+            let name = String(cString: current.pointee.ifa_name)
+            var info = result[name] ?? KernelInterfaceInfo()
+            info.flags |= Int32(bitPattern: current.pointee.ifa_flags)
+
+            if let addrPtr = current.pointee.ifa_addr {
+                let family = addrPtr.pointee.sa_family
+                if family == UInt8(AF_LINK) {
+                    // Darwin struct if_data / if_data64 stores 32-bit ifi_mtu at byte offset 8.
+                    if let dataPtr = current.pointee.ifa_data {
+                        var rawMTU: UInt32 = 0
+                        withUnsafeMutableBytes(of: &rawMTU) { buf in
+                            if let dst = buf.baseAddress {
+                                memcpy(dst, dataPtr.advanced(by: 8), MemoryLayout<UInt32>.size)
+                            }
+                        }
+                        if rawMTU > 0, rawMTU <= 65535 {
+                            info.mtu = Int32(rawMTU)
+                        }
+                    }
+                } else if family == UInt8(AF_INET) {
+                    if let cidr = formatIPv4CIDR(addrPtr: UnsafeRawPointer(addrPtr), maskPtr: current.pointee.ifa_netmask.map { UnsafeRawPointer($0) }),
+                       !info.addresses.contains(cidr)
+                    {
+                        info.addresses.append(cidr)
+                    }
+                } else if family == UInt8(AF_INET6) {
+                    if let cidr = formatIPv6CIDR(addrPtr: UnsafeRawPointer(addrPtr), maskPtr: current.pointee.ifa_netmask.map { UnsafeRawPointer($0) }),
+                       !info.addresses.contains(cidr)
+                    {
+                        info.addresses.append(cidr)
+                    }
+                }
+            }
+            result[name] = info
+        }
+        return result
+    }
+
+    private static func formatIPv4CIDR(addrPtr: UnsafeRawPointer, maskPtr: UnsafeRawPointer?) -> String? {
+        let addrLen = Int(addrPtr.load(as: UInt8.self))
+        guard addrLen >= 8 else { return nil }
+        var inAddr = in_addr()
+        memcpy(&inAddr, addrPtr.advanced(by: 4), MemoryLayout<in_addr>.size)
+        guard inAddr.s_addr != 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &inAddr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
+            return nil
+        }
+        let ip = String(cString: buffer)
+        let prefix: Int
+        if let maskPtr {
+            let maskLen = Int(maskPtr.load(as: UInt8.self))
+            var maskBytes = [UInt8](repeating: 0, count: 4)
+            let copyCount = min(max(0, maskLen - 4), 4)
+            if copyCount > 0 {
+                maskBytes.withUnsafeMutableBytes { dst in
+                    if let base = dst.baseAddress {
+                        memcpy(base, maskPtr.advanced(by: 4), copyCount)
+                    }
+                }
+                prefix = leadingOneBits(maskBytes)
+            } else {
+                prefix = 32
+            }
+        } else {
+            prefix = 32
+        }
+        return "\(ip)/\(prefix)"
+    }
+
+    private static func formatIPv6CIDR(addrPtr: UnsafeRawPointer, maskPtr: UnsafeRawPointer?) -> String? {
+        let addrLen = Int(addrPtr.load(as: UInt8.self))
+        guard addrLen >= 24 else { return nil }
+        var in6Addr = in6_addr()
+        memcpy(&in6Addr, addrPtr.advanced(by: 8), MemoryLayout<in6_addr>.size)
+        var addrBytes = [UInt8](repeating: 0, count: 16)
+        withUnsafeBytes(of: &in6Addr) { src in
+            addrBytes.withUnsafeMutableBytes { dst in
+                if let s = src.baseAddress, let d = dst.baseAddress {
+                    memcpy(d, s, 16)
+                }
+            }
+        }
+        guard addrBytes.contains(where: { $0 != 0 }) else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &in6Addr, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+            return nil
+        }
+        let ip = String(cString: buffer)
+        let prefix: Int
+        if let maskPtr {
+            let maskLen = Int(maskPtr.load(as: UInt8.self))
+            var maskBytes = [UInt8](repeating: 0, count: 16)
+            let copyCount = min(max(0, maskLen - 8), 16)
+            if copyCount > 0 {
+                maskBytes.withUnsafeMutableBytes { dst in
+                    if let base = dst.baseAddress {
+                        memcpy(base, maskPtr.advanced(by: 8), copyCount)
+                    }
+                }
+                prefix = leadingOneBits(maskBytes)
+            } else {
+                prefix = 128
+            }
+        } else {
+            prefix = 128
+        }
+        return "\(ip)/\(prefix)"
+    }
+
+    private static func leadingOneBits(_ bytes: [UInt8]) -> Int {
+        var bits = 0
+        for byte in bytes {
+            if byte == 0xFF {
+                bits += 8
+            } else {
+                var b = byte
+                while (b & 0x80) != 0 {
+                    bits += 1
+                    b <<= 1
+                }
+                break
+            }
+        }
+        return bits
+    }
+
+    private static func readSystemDNSConfig() -> (servers: [String], searchDomains: [String]) {
+        #if os(macOS)
+            guard let store = SCDynamicStoreCreate(nil, "com.zsheep.box.dns" as CFString, nil, nil),
+                  let dict = SCDynamicStoreCopyValue(store, "State:/Network/Global/DNS" as CFString) as? [String: Any]
+            else {
+                return ([], [])
+            }
+            let servers = (dict["ServerAddresses"] as? [String])?.filter { !$0.isEmpty } ?? []
+            let searchDomains = (dict["SearchDomains"] as? [String])?.filter { !$0.isEmpty } ?? []
+            return (servers, searchDomains)
+        #else
+            return ([], [])
+        #endif
     }
 
     public func underNetworkExtension() -> Bool {
@@ -560,6 +768,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
         setNetworkSettings(nil)
         nwMonitorLock.lock()
         myInterfaceName = nil
+        externalPathObserver = nil
         nwMonitorLock.unlock()
     }
 

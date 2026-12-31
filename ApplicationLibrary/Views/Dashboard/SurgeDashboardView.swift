@@ -18,10 +18,11 @@
 
         @StateObject private var statusClient = Library.CommandClient(.status)
         @StateObject private var clashModeClient = Library.CommandClient(.clashMode)
-        @StateObject private var connectionsClient = Library.CommandClient(.connections, initialStateFilter: .active)
+        @StateObject private var connectionsClient = Library.CommandClient(.connections, initialStateFilter: .active, trackObservedDNS: true)
 
         @State private var activeModeKey: String = "rule"
         @State private var rulesCount: Int = 0
+        @State private var cachedSummaryProfileID: Int64 = -1
         @State private var mitmSettings = MitMSettings()
         @State private var showProfileSwitcher = false
         @State private var reasserting = false
@@ -126,10 +127,10 @@
                 }
             }
             .onChangeCompat(of: selectedProfileID) { _ in
-                loadProfileMetadata()
+                loadProfileMetadata(forceSummary: true)
             }
             .onReceive(environments.profileUpdate) { _ in
-                loadProfileMetadata()
+                loadProfileMetadata(forceSummary: true)
             }
             .onReceive(clashModeClient.$clashMode) { newMode in
                 let lower = newMode.lowercased()
@@ -330,7 +331,7 @@
                 }
                 return Int(statusClient.status?.connectionsOut ?? 0)
             }()
-            let dnsCount = isConnected ? connectionsClient.dnsCacheRecords.count : 0
+            let dnsCount = isConnected ? connectionsClient.observedDNSDomainCount : 0
             return HStack(spacing: 0) {
                 NavigationLink {
                     ConnectionListView(initialStateFilter: .active)
@@ -586,17 +587,21 @@
             reasserting = false
         }
 
-        private func loadProfileMetadata() {
+        private func loadProfileMetadata(forceSummary: Bool = false) {
             let pid = selectedProfileID
             guard pid >= 0 else { return }
             mitmSettings = SurgeStyleStore.shared.mitmSettings(for: pid)
+            guard forceSummary || cachedSummaryProfileID != pid else { return }
+            cachedSummaryProfileID = pid
             Task {
                 if let p = try? await ProfileManager.get(pid),
                    let raw = try? p.read()
                 {
                     let summary = ConfigJSONHelper.summary(rawJSON: raw, profileID: pid)
                     await MainActor.run {
-                        rulesCount = summary.rulesCount
+                        if selectedProfileID == pid {
+                            rulesCount = summary.rulesCount
+                        }
                     }
                 }
             }
@@ -742,6 +747,12 @@
             .navigationTitle("DNS Cache")
             .navigationBarTitleDisplayMode(.inline)
             .alertBinding($alert)
+            .onAppear {
+                connectionsClient.setDNSCacheDetailActive(true)
+            }
+            .onDisappear {
+                connectionsClient.setDNSCacheDetailActive(false)
+            }
         }
 
         private func flushSystemDNS() async {

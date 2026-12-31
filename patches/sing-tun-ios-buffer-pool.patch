@@ -1,0 +1,169 @@
+diff --git a/tun_darwin.go b/tun_darwin.go
+index 34856ed..f108a6f 100644
+--- a/tun_darwin.go
++++ b/tun_darwin.go
+@@ -6,6 +6,7 @@ import (
+ 	"net"
+ 	"net/netip"
+ 	"os"
++	"runtime"
+ 	"slices"
+ 	"sync"
+ 	"syscall"
+@@ -26,7 +27,10 @@ import (
+ 
+ var _ DarwinTUN = (*NativeTun)(nil)
+ 
+-const PacketOffset = 4
++const (
++	PacketOffset    = 4
++	iosMaxBatchSize = 64
++)
+ 
+ type NativeTun struct {
+ 	tunFd               int
+@@ -65,11 +69,24 @@ type iovecBuffer struct {
+ 	iovecs []unix.Iovec
+ }
+ 
+-func newIovecBuffer(mtu int) iovecBuffer {
+-	return iovecBuffer{
++func newIovecBuffer(mtu int, headBuf []byte) iovecBuffer {
++	b := iovecBuffer{
+ 		mtu:    mtu,
+ 		iovecs: make([]unix.Iovec, 2),
+ 	}
++	if len(headBuf) >= PacketOffset {
++		b.iovecs[0].Base = &headBuf[0]
++		b.iovecs[0].SetLen(PacketOffset)
++	}
++	return b
++}
++
++func (b *iovecBuffer) release() {
++	if b.buffer != nil {
++		b.buffer.Release()
++		b.buffer = nil
++	}
++	b.iovecs[1] = unix.Iovec{}
+ }
+ 
+ func (b *iovecBuffer) nextIovecs(frontHeadroom int, rearHeadroom int) []unix.Iovec {
+@@ -117,6 +134,9 @@ func utunName(fd int) (string, error) {
+ func New(options Options) (Tun, error) {
+ 	var tunFd int
+ 	batchSize := ((512 * 1024) / int(options.MTU)) + 1
++	if runtime.GOOS == "ios" && batchSize > iosMaxBatchSize {
++		batchSize = iosMaxBatchSize
++	}
+ 	if options.FileDescriptor == 0 {
+ 		ifIndex := -1
+ 		if options.Name != "" {
+@@ -162,9 +182,11 @@ func New(options Options) (Tun, error) {
+ 		sendMsgX:      options.EXP_SendMsgX,
+ 	}
+ 	nativeTun.readPoller = common.Must1(rawfile.NewPoller(nativeTun.stopFd.ReadFD, tunFd))
++	headSlab := make([]byte, batchSize*PacketOffset)
+ 	for i := range batchSize {
+-		nativeTun.iovecs[i] = newIovecBuffer(int(options.MTU))
+-		nativeTun.iovecsOutput[i] = newIovecBuffer(int(options.MTU))
++		off := i * PacketOffset
++		nativeTun.iovecs[i] = newIovecBuffer(int(options.MTU), headSlab[off:off+PacketOffset])
++		nativeTun.iovecsOutput[i] = newIovecBuffer(int(options.MTU), nil)
+ 	}
+ 	return nativeTun, nil
+ }
+@@ -197,6 +219,14 @@ func (t *NativeTun) Close() error {
+ 	t.writeAccess.Lock()
+ 	defer t.writeAccess.Unlock()
+ 	t.closed = true
++	for i := range t.iovecs {
++		t.iovecs[i].release()
++	}
++	for i := range t.iovecsOutput {
++		t.iovecsOutput[i].release()
++	}
++	clear(t.buffers[:cap(t.buffers)])
++	t.buffers = nil
+ 	var err error
+ 	if !t.options.EXP_ExternalConfiguration {
+ 		defer flushDNSCache()
+@@ -433,6 +463,7 @@ func (t *NativeTun) BatchRead(frontHeadroom int, rearHeadroom int) ([]*buf.Buffe
+ 	if t.closed {
+ 		return nil, os.ErrClosed
+ 	}
++	clear(t.buffers[:cap(t.buffers)])
+ 	for i := 0; i < t.batchSize; i++ {
+ 		iovecs := t.iovecs[i].nextIovecs(frontHeadroom, rearHeadroom)
+ 		// Cannot clear only the length field. Older versions of the darwin kernel will check whether other data is empty.
+@@ -443,26 +474,41 @@ func (t *NativeTun) BatchRead(frontHeadroom int, rearHeadroom int) ([]*buf.Buffe
+ 	}
+ 	n, errno := rawfile.BlockingRecvMMsgUntilStopped(t.readPoller, t.tunFd, t.msgHdrs)
+ 	if errno != 0 {
+-		for k := range n {
+-			t.iovecs[k].buffer.Release()
+-			t.iovecs[k].buffer = nil
++		for k := range t.iovecs {
++			t.iovecs[k].release()
+ 		}
+ 		t.buffers = t.buffers[:0]
+ 		return nil, errno
+ 	}
+ 	if n < 0 {
++		if runtime.GOOS == "ios" {
++			for k := range t.iovecs {
++				t.iovecs[k].release()
++			}
++		}
+ 		return nil, os.ErrClosed
+ 	}
+ 	if n < 1 {
++		if runtime.GOOS == "ios" {
++			for k := range t.iovecs {
++				t.iovecs[k].release()
++			}
++		}
+ 		return nil, nil
+ 	}
+-	buffers := t.buffers
++	buffers := t.buffers[:0]
+ 	for k := range n {
+ 		buffer := t.iovecs[k].buffer
+ 		t.iovecs[k].buffer = nil
++		t.iovecs[k].iovecs[1] = unix.Iovec{}
+ 		buffer.Truncate(int(t.msgHdrs[k].DataLen) - PacketOffset)
+ 		buffers = append(buffers, buffer)
+ 	}
++	if runtime.GOOS == "ios" {
++		for k := n; k < len(t.iovecs); k++ {
++			t.iovecs[k].release()
++		}
++	}
+ 	t.buffers = buffers[:0]
+ 	return buffers, nil
+ }
+@@ -492,6 +538,11 @@ func (t *NativeTun) batchWriteChunk(buffers []*buf.Buffer) error {
+ 		for i, buffer := range buffers {
+ 			t.iovecsOutput[i].nextIovecsOutput(buffer)
+ 		}
++		defer func() {
++			for i := range buffers {
++				t.iovecsOutput[i].iovecs[1] = unix.Iovec{}
++			}
++		}()
+ 		for i := range buffers {
+ 			errno := rawfile.NonBlockingWriteIovec(t.tunFd, t.iovecsOutput[i].iovecs)
+ 			if errno != 0 {
+@@ -505,6 +556,12 @@ func (t *NativeTun) batchWriteChunk(buffers []*buf.Buffer) error {
+ 			t.msgHdrsOutput[i].Msg.Iov = &iovecs[0]
+ 			t.msgHdrsOutput[i].Msg.Iovlen = 2
+ 		}
++		defer func() {
++			for i := range buffers {
++				t.iovecsOutput[i].iovecs[1] = unix.Iovec{}
++				t.msgHdrsOutput[i] = rawfile.MsgHdrX{}
++			}
++		}()
+ 		var n int
+ 		for n != len(buffers) {
+ 			sent, errno := rawfile.NonBlockingSendMMsg(t.tunFd, t.msgHdrsOutput[n:len(buffers)])

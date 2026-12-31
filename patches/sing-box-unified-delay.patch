@@ -1,13 +1,14 @@
 diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
-index 9efd040..9028f86 100644
+index 46461fe..b50b87f 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
-@@ -2,10 +2,15 @@ package urltest
- 
+@@ -3,11 +3,16 @@ package urltest
  import (
  	"context"
+ 	"crypto/tls"
 +	"errors"
 +	"io"
+ 	"maps"
 +	"math"
  	"net"
  	"net/http"
@@ -17,9 +18,9 @@ index 9efd040..9028f86 100644
 +	"sync/atomic"
  	"time"
  
- 	C "github.com/sagernet/sing-box/constant"
-@@ -14,6 +19,19 @@ import (
- 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing-anytls"
+@@ -22,6 +27,19 @@ import (
+ 	"github.com/sagernet/sing/common/observable"
  )
  
 +var errNoConnReuse = errors.New("urltest: connection was not reused")
@@ -35,11 +36,11 @@ index 9efd040..9028f86 100644
 +	return uint16(ms)
 +}
 +
- type History struct {
- 	Time  time.Time `json:"time"`
- 	Delay uint16    `json:"delay"`
-@@ -101,27 +119,81 @@ func URLTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
- 	if earlyConn, isEarlyConn := common.Cast[N.EarlyConn](instance); isEarlyConn && earlyConn.NeedHandshake() {
+ type HistoryStorage struct {
+ 	access       sync.RWMutex
+ 	delayHistory map[string]*adapter.URLTestHistory
+@@ -135,31 +153,85 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
+ 	if N.NeedHandshakeForWrite(instance) {
  		start = time.Now()
  	}
 -	req, err := http.NewRequest(http.MethodHead, link, nil)
@@ -56,12 +57,20 @@ index 9efd040..9028f86 100644
 +			}
 +			return instance, nil
 +		},
++		TLSClientConfig: &tls.Config{
++			Time:    ntp.TimeFuncFromContext(ctx),
++			RootCAs: adapter.RootPoolFromContext(ctx),
++		},
  	}
 +	defer transport.CloseIdleConnections()
  	client := http.Client{
 -		Transport: &http.Transport{
 -			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 -				return instance, nil
+-			},
+-			TLSClientConfig: &tls.Config{
+-				Time:    ntp.TimeFuncFromContext(ctx),
+-				RootCAs: adapter.RootPoolFromContext(ctx),
 -			},
 -		},
 +		Transport: transport,

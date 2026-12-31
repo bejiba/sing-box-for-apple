@@ -3,11 +3,7 @@ import Foundation
 public enum SharedPreferences {
     public static let selectedProfileID = Preference<Int64>("selected_profile_id", defaultValue: -1)
 
-    #if os(macOS)
-        private static let ignoreMemoryLimitByDefault = true
-    #else
-        private static let ignoreMemoryLimitByDefault = false
-    #endif
+    private static let ignoreMemoryLimitByDefault = false
 
     public static let ignoreMemoryLimit = Preference<Bool>("ignore_memory_limit", defaultValue: ignoreMemoryLimitByDefault)
 
@@ -37,7 +33,13 @@ public enum SharedPreferences {
         #endif
     }
 
-    public static let maxLogLines = Preference<Int>("max_log_lines", defaultValue: 300)
+    #if os(iOS) || os(tvOS)
+        private static let maxLogLinesByDefault = 200
+    #else
+        private static let maxLogLinesByDefault = 300
+    #endif
+
+    public static let maxLogLines = Preference<Int>("max_log_lines", defaultValue: maxLogLinesByDefault)
     public static let logLevel = Preference<String>("log_level", defaultValue: "error")
 
     #if os(macOS)

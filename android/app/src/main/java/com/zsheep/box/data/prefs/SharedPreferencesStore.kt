@@ -65,7 +65,7 @@ class SharedPreferencesStore private constructor(context: Context) {
         _selectedProfileId.value = id
     }
 
-    fun isIgnoreMemoryLimit(): Boolean = prefs.getBoolean(KEY_IGNORE_MEMORY_LIMIT, true)
+    fun isIgnoreMemoryLimit(): Boolean = prefs.getBoolean(KEY_IGNORE_MEMORY_LIMIT, false)
 
     fun setIgnoreMemoryLimit(value: Boolean) {
         prefs.edit().putBoolean(KEY_IGNORE_MEMORY_LIMIT, value).apply()
@@ -95,7 +95,7 @@ class SharedPreferencesStore private constructor(context: Context) {
         prefs.edit().putBoolean(KEY_BYPASS_LAN, value).apply()
     }
 
-    fun getMaxLogLines(): Int = prefs.getInt(KEY_MAX_LOG_LINES, 300).coerceIn(50, 2000)
+    fun getMaxLogLines(): Int = prefs.getInt(KEY_MAX_LOG_LINES, 200).coerceIn(50, 2000)
 
     fun setMaxLogLines(lines: Int) {
         prefs.edit().putInt(KEY_MAX_LOG_LINES, lines.coerceIn(50, 2000)).apply()

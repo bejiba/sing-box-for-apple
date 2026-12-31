@@ -3,6 +3,7 @@ package com.zsheep.box.service
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -93,6 +94,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -210,6 +212,15 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         VpnController.updateStatus(VpnConnectionState.STOPPED)
         requestTileUpdate()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if ((level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            latestWifiInfo = null
+        }
     }
 
     fun requestStop() {
@@ -393,7 +404,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                     appMarketingVersion = BuildConfig.VERSION_NAME,
                     oomKillerEnabled = !ignoreMemoryLimit,
                     oomKillerDisabled = ignoreMemoryLimit,
-                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else BoxApplication.DEFAULT_OOM_MEMORY_LIMIT_BYTES,
+                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else BoxApplication.recommendedMemoryLimitBytes(this),
                     powerReportEnabled = false,
                     platformMetadata = JSONObject().apply {
                         put("os", "Android " + Build.VERSION.RELEASE)
@@ -512,12 +523,30 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     private fun rotateStderrLogIfNeeded() {
         val logFile = VpnController.serviceLogFile(this)
-        if (logFile.exists() && logFile.length() > 512L * 1024L) {
-            val tail = runCatching {
-                val all = logFile.readText(Charsets.UTF_8)
-                if (all.length > 64_000) all.takeLast(64_000) else all
-            }.getOrDefault("")
-            runCatching { logFile.writeText(tail, Charsets.UTF_8) }
+        if (!logFile.exists()) return
+        val len = logFile.length()
+        if (len <= 512L * 1024L) return
+        val rawTail = runCatching {
+            val maxTail = 64L * 1024L
+            val start = (len - maxTail).coerceAtLeast(0L)
+            RandomAccessFile(logFile, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray((len - start).toInt())
+                raf.readFully(buf)
+                buf
+            }
+        }.getOrNull() ?: return
+        var offset = 0
+        while (offset < rawTail.size && (rawTail[offset].toInt() and 0xC0) == 0x80) {
+            offset++
+        }
+        runCatching {
+            RandomAccessFile(logFile, "rw").use { raf ->
+                raf.setLength(0L)
+                if (offset < rawTail.size) {
+                    raf.write(rawTail, offset, rawTail.size - offset)
+                }
+            }
         }
     }
 
@@ -652,7 +681,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                                         is ErrnoException -> {
                                             continuation.resume(
                                                 LocalDNSExchangeResult(
-                                                    message = ByteArray(0),
+                                                    message = EMPTY_BYTES,
                                                     rcode = 0,
                                                     errno = cause.errno,
                                                 ),
@@ -663,7 +692,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                                             // signal SERVFAIL (2) cleanly rather than leaking raw Android exception.
                                             continuation.resume(
                                                 LocalDNSExchangeResult(
-                                                    message = ByteArray(0),
+                                                    message = EMPTY_BYTES,
                                                     rcode = 2,
                                                     errno = 0,
                                                 ),
@@ -1531,6 +1560,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         private const val IFF_RUNNING = 0x40
         private const val IFF_MULTICAST = 0x1000
 
+        private val EMPTY_BYTES = ByteArray(0)
         private val LAN_CIDRS = listOf(
             "10.0.0.0" to 8,
             "172.16.0.0" to 12,

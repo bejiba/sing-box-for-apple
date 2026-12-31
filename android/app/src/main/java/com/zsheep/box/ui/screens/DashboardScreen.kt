@@ -110,7 +110,7 @@ fun DashboardScreen(
     val activeConnections by runtime.connectionsClient.activeConnectionCount.collectAsState()
     val proxyUpSpeed by runtime.connectionsClient.proxyUplinkSpeed.collectAsState()
     val proxyDownSpeed by runtime.connectionsClient.proxyDownlinkSpeed.collectAsState()
-    val dnsRecords by runtime.connectionsClient.dnsCacheRecords.collectAsState()
+    val dnsDomainCount by runtime.connectionsClient.observedDnsCount.collectAsState()
     val hotspotState by VpnController.hotspotState.collectAsState()
 
     var showProfileSheet by remember { mutableStateOf(false) }
@@ -406,7 +406,7 @@ fun DashboardScreen(
                             .clickable(onClick = onOpenDnsCache),
                         icon = Icons.Default.Dns,
                         iconTint = colors.accentBlue,
-                        value = if (isConnected || statusSnap != null) dnsRecords.size.toString() else "0",
+                        value = if (isConnected || statusSnap != null) dnsDomainCount.toString() else "0",
                         label = stringResource(R.string.stat_dns_cache),
                     )
                 }

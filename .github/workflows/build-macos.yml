@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Frameworks/Libbox
-          key: libbox-macos-pkg-${{ env.SING_BOX_REF }}-singffi-go1.26.12-slim-${{ hashFiles('.swift-version', 'patches/**') }}
+          key: libbox-macos-pkg-${{ env.SING_BOX_REF }}-singffi-go1.26.12-slim2-${{ hashFiles('.swift-version', 'patches/**') }}
 
       - name: Set up Go 1.26.12 (compatible with sing-box v1.15.0-beta.7)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
@@ -119,28 +119,15 @@ jobs:
             go version
             export PATH="$(go env GOPATH)/bin:${PATH}"
             WORKSPACE_DIR="$(pwd)"
-            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
+            rm -rf /tmp/sing-box-core
             git clone --depth 1 --branch "${SING_BOX_REF}" https://github.com/SagerNet/sing-box.git /tmp/sing-box-core
             pushd /tmp/sing-box-core
-            SING_QUIC_VER=$(go list -m -f '{{.Version}}' github.com/sagernet/sing-quic || true)
-            if [ -f "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch" ]; then
-              if [ "${SING_QUIC_VER}" = "v0.4.0-beta.4" ]; then
-                echo "Applying Hysteria2 port-hopping fix to sing-quic (${SING_QUIC_VER})..."
-                git clone --depth 1 --branch "${SING_QUIC_VER}" https://github.com/sagernet/sing-quic.git /tmp/sing-quic-core
-                git -C /tmp/sing-quic-core apply --check "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-                git -C /tmp/sing-quic-core apply "${WORKSPACE_DIR}/patches/sing-quic-hy2-port-hop.patch"
-                go mod edit -replace "github.com/sagernet/sing-quic=/tmp/sing-quic-core"
-              else
-                echo "::warning::Skipping patches/sing-quic-hy2-port-hop.patch for sing-quic=${SING_QUIC_VER} (targets v0.4.0-beta.4)."
-              fi
-            fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
-              if [ "${SING_BOX_REF}" = "v1.11.0" ]; then
+              if git apply --check "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" 2>/dev/null; then
                 echo "Applying unified-delay RTT measurement patch to sing-box (${SING_BOX_REF})..."
-                git apply --check "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
                 git apply "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch"
               else
-                echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (targets v1.11.0)."
+                echo "::warning::Skipping patches/sing-box-unified-delay.patch for SING_BOX_REF=${SING_BOX_REF} (patch check failed)."
               fi
             fi
             python3 -c 'import textwrap; exec(textwrap.dedent(r"""
@@ -149,6 +136,7 @@ jobs:
                   "with_usbip", "with_openvpn", "with_openconnect",
                   "with_cloudflared", "with_naive_outbound",
                   "with_netbird", "with_ikev2", "with_sstp",
+                  "with_acme", "with_tailscale",
               }
               for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
                   if not os.path.isfile(path):
@@ -178,7 +166,7 @@ jobs:
                   print(f"Updated {ffi_path}: narrowed apple targets to macos/arm64")
             """))'
             echo "Remaining occurrences of excluded tags:"
-            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp)" experimental/libbox/ffi.json release/ || echo "None"
+            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp|acme|tailscale)" experimental/libbox/ffi.json release/ || echo "None"
             go tool sing-ffi build experimental/libbox/ffi.json \
               --set "VERSION=${SING_BOX_REF}" \
               --set "OUT=/tmp/sing-box-core/build/ffi" \
@@ -192,7 +180,7 @@ jobs:
             fi
             rm -rf Frameworks/Libbox
             cp -R "${BUILT_PKG}" Frameworks/Libbox
-            rm -rf /tmp/sing-box-core /tmp/sing-quic-core
+            rm -rf /tmp/sing-box-core
           fi
 
           echo "Frameworks/Libbox ready:"

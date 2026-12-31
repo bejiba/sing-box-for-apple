@@ -29,7 +29,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             let oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(50 * 1024 * 1024)
         #elseif os(macOS)
             let crashReportSource = "SFM-Extension"
-            let oomMemoryLimit: Int64 = 0
+            let oomMemoryLimit = ignoreMemoryLimit ? 0 : Int64(512 * 1024 * 1024)
         #else
             let crashReportSource = "SFI-Extension"
             // Leave 0 on iOS so setup() applies DefaultAppleNetworkExtensionMemoryLimit + SetGCPercent(50).
@@ -150,6 +150,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         subnetCoordinator?.stop()
         let coordinator = SubnetPolicyCoordinator(
             profileID: profileID,
+            pathProvider: platformInterface,
             logger: { [weak self] message in
                 self?.writeMessage(message)
             }
@@ -217,6 +218,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                     if let activeProfileID {
                         let newCoordinator = SubnetPolicyCoordinator(
                             profileID: activeProfileID,
+                            pathProvider: platformInterface,
                             logger: { [weak self] message in
                                 self?.writeMessage(message)
                             }

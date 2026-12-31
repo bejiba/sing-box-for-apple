@@ -1,8 +1,10 @@
 package com.zsheep.box
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
 import androidx.work.Constraints
@@ -12,6 +14,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.service.ProfileUpdateWorker
+import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.setup
 import org.json.JSONObject
@@ -24,6 +27,15 @@ class BoxApplication : Application() {
         initLibbox(this)
         createNotificationChannels()
         scheduleRemoteProfileUpdates()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if ((level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            DashboardRuntimeHolder.getInstanceIfCreated()?.onTrimMemory(level)
+        }
     }
 
     private fun createNotificationChannels() {
@@ -60,6 +72,20 @@ class BoxApplication : Application() {
         const val VPN_CHANNEL_ID = "sing_box_vpn"
         const val DEFAULT_OOM_MEMORY_LIMIT_BYTES = 384L * 1024L * 1024L
 
+        fun recommendedMemoryLimitBytes(context: Context): Long {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return DEFAULT_OOM_MEMORY_LIMIT_BYTES
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            val totalMem = info.totalMem
+            return when {
+                totalMem <= 0L -> DEFAULT_OOM_MEMORY_LIMIT_BYTES
+                totalMem <= 4L * 1024L * 1024L * 1024L -> 192L * 1024L * 1024L
+                totalMem <= 6L * 1024L * 1024L * 1024L -> 256L * 1024L * 1024L
+                else -> DEFAULT_OOM_MEMORY_LIMIT_BYTES
+            }
+        }
+
         @Volatile
         private var libboxInitialized = false
 
@@ -73,6 +99,7 @@ class BoxApplication : Application() {
                 val baseDir = File(app.filesDir, "libbox").apply { mkdirs() }
                 val workingDir = File(app.filesDir, "working").apply { mkdirs() }
                 val tempDir = File(app.cacheDir, "tmp").apply { mkdirs() }
+                val memoryLimit = if (ignoreMemoryLimit) 0L else recommendedMemoryLimitBytes(app)
                 val opts = SetupOptions(
                     basePath = baseDir.absolutePath,
                     workingPath = workingDir.absolutePath,
@@ -87,7 +114,7 @@ class BoxApplication : Application() {
                     appMarketingVersion = BuildConfig.VERSION_NAME,
                     oomKillerEnabled = !ignoreMemoryLimit,
                     oomKillerDisabled = ignoreMemoryLimit,
-                    oomMemoryLimit = if (ignoreMemoryLimit) 0L else DEFAULT_OOM_MEMORY_LIMIT_BYTES,
+                    oomMemoryLimit = memoryLimit,
                     powerReportEnabled = false,
                     platformMetadata = JSONObject().apply {
                         put("os", "Android " + Build.VERSION.RELEASE)

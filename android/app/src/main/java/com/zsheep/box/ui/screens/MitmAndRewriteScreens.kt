@@ -231,8 +231,8 @@ fun MitMCertificateScreen(
                 }
                 SectionFooter(
                     l10n(
-                        "On Android 10+, export the .crt file and install it via Settings > Security > Encryption & credentials > Install a certificate > CA certificate.",
-                        "Android 10+ 请点击导出 .crt 证书，随后在「系统设置 -> 安全 -> 加密与凭据 -> 安装证书 -> CA 证书」中选择该文件安装。",
+                        "On Android 10+, export the .crt file and install it via Settings > Security > Encryption & credentials > Install a certificate > CA certificate. Note: The bundled sing-box core does not perform TLS MitM decryption at runtime; this CA is managed locally for configuration readiness and export.",
+                        "Android 10+ 请点击导出 .crt 证书，随后在「系统设置 -> 安全 -> 加密与凭据 -> 安装证书 -> CA 证书」中选择该文件安装。注：当前内置 sing-box 内核不执行运行时 TLS MitM 解密，此证书仅用于本地配置存储与导出。",
                     ),
                 )
             }
@@ -353,6 +353,14 @@ fun MitMHostnamesScreen(
                     }
                 }
             }
+            item {
+                SectionFooter(
+                    l10n(
+                        "Saved locally per profile. Note: The bundled sing-box core does not perform HTTPS MitM decryption.",
+                        "按配置文件本地保存。注：当前内置 sing-box 内核不执行运行时 HTTPS MitM 解密。",
+                    ),
+                )
+            }
         }
     }
 }
@@ -434,6 +442,14 @@ fun RewriteRulesScreen(
                         }
                     }
                 }
+                item {
+                    SectionFooter(
+                        l10n(
+                            "Saved locally per profile. Note: The bundled sing-box core does not execute HTTP rewrite or script rules.",
+                            "按配置文件本地保存。注：当前内置 sing-box 内核不执行运行时 HTTP 重写或脚本规则。",
+                        ),
+                    )
+                }
             }
         }
     }
@@ -509,6 +525,10 @@ fun RewriteHistoryScreen(
             EmptyPlaceholderBox(
                 icon = Icons.Default.History,
                 title = l10n("No Rewrite Records", "暂无重写触发记录"),
+                subtitle = l10n(
+                    "Note: The bundled sing-box core does not perform HTTPS MitM decryption or HTTP rewrite interception, so no runtime records are generated.",
+                    "注：当前内置 sing-box 内核不执行运行时 HTTPS MitM 解密与 HTTP 重写拦截，因此不会产生触发记录。",
+                ),
                 modifier = Modifier.padding(padding),
             )
         } else {
