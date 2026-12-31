@@ -210,14 +210,14 @@ public struct ProfileView: View {
                 }
             }
         }
-        .onChangeCompat(of: importProfile.wrappedValue) { newValue in
-            if let newValue {
+        .onChangeCompat(of: importProfile.wrappedValue != nil) { hasValue in
+            if hasValue, let newValue = importProfile.wrappedValue {
                 importProfile.wrappedValue = nil
                 createImportProfileDialog(newValue)
             }
         }
-        .onChangeCompat(of: importRemoteProfile.wrappedValue) { newValue in
-            if let newValue {
+        .onChangeCompat(of: importRemoteProfile.wrappedValue != nil) { hasValue in
+            if hasValue, let newValue = importRemoteProfile.wrappedValue {
                 importRemoteProfile.wrappedValue = nil
                 createImportRemoteProfileDialog(newValue)
             }

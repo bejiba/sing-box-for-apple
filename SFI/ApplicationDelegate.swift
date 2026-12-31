@@ -29,7 +29,7 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate {
             platformMetadata: "{}"
         )
         do {
-            try setup(options)
+            try Libbox.setup(options)
         } catch {
             NSLog("setup service error: \(error.localizedDescription)")
         }
