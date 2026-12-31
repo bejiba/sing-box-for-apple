@@ -1,3 +1,3 @@
 import Foundation
 
-public class Library {}
+public class LibraryModule {}
