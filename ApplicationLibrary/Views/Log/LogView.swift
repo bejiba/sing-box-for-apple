@@ -35,7 +35,7 @@ public struct LogView: View {
         }
 
         @EnvironmentObject private var environments: ExtensionEnvironments
-        @EnvironmentObject private var logClient: CommandClient
+        @EnvironmentObject private var logClient: Library.CommandClient
         @State private var searchText = ""
         @State private var levelFilter: LogLevelFilter = .all
         @State private var pauseAutoScroll = false
