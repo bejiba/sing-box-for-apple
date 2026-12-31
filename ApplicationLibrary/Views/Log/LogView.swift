@@ -1,3 +1,4 @@
+import Libbox
 import Library
 import NetworkExtension
 import SwiftUI
@@ -80,8 +81,10 @@ public struct LogView: View {
                         }
 
                         Button(role: .destructive) {
-                            try? newStandaloneCommandClient()?.clearLogs()
                             logClient.clearLocalLogs()
+                            Task.detached(priority: .utility) {
+                                try? newStandaloneCommandClient()?.clearLogs()
+                            }
                         } label: {
                             Label("Clear", systemImage: "trash")
                         }
