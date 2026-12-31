@@ -555,14 +555,14 @@ class BoxCommandClient(
 
     private fun convertFilteredConnections(message: Connections): List<ConnectionItemModel> {
         val state = when (connectionStateFilter) {
-            ConnectionStateFilter.ALL -> ConnectionStateAll
-            ConnectionStateFilter.ACTIVE -> ConnectionStateActive
-            ConnectionStateFilter.CLOSED -> ConnectionStateClosed
+            ConnectionStateFilter.ALL -> ConnectionStateAll.toInt()
+            ConnectionStateFilter.ACTIVE -> ConnectionStateActive.toInt()
+            ConnectionStateFilter.CLOSED -> ConnectionStateClosed.toInt()
         }
         val order = when (connectionSort) {
-            ConnectionSort.BY_DATE -> ConnectionSortByDate
-            ConnectionSort.BY_TRAFFIC -> ConnectionSortByTraffic
-            ConnectionSort.BY_TRAFFIC_TOTAL -> ConnectionSortByTrafficTotal
+            ConnectionSort.BY_DATE -> ConnectionSortByDate.toInt()
+            ConnectionSort.BY_TRAFFIC -> ConnectionSortByTraffic.toInt()
+            ConnectionSort.BY_TRAFFIC_TOTAL -> ConnectionSortByTrafficTotal.toInt()
         }
         val page = message.query(state, order, "", 0)
         val list = ArrayList<ConnectionItemModel>(page.items.size)
@@ -615,7 +615,7 @@ class BoxCommandClient(
     }
 
     private fun processConnections(message: Connections) {
-        val page = message.query(ConnectionStateAll, ConnectionSortByDate, "", 0)
+        val page = message.query(ConnectionStateAll.toInt(), ConnectionSortByDate.toInt(), "", 0)
         var activeNonDns = 0
         val samples = ArrayList<ProxyConnectionSample>()
         val dnsItems = ArrayList<ObservedDnsInput>()
@@ -798,7 +798,7 @@ class BoxCommandClient(
             events?.use { pending ->
                 runCatching {
                     synchronized(connectionsLock) {
-                        val container = rawConnections ?: newConnections().also { rawConnections = it }
+                        val container = rawConnections ?: newConnections()?.also { rawConnections = it } ?: return@runCatching
                         container.applyEvents(pending)
                         processConnections(container)
                     }

@@ -69,7 +69,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         }
         let server: CommandServer
         do {
-            server = try newCommandServer(platformInterface, platformInterface)
+            guard let createdServer = try newCommandServer(platformInterface, platformInterface) else {
+                writeFatalError("(packet-tunnel): failed to create command server: nil result")
+                return
+            }
+            server = createdServer
         } catch {
             writeFatalError("(packet-tunnel): failed to create command server: \(error.localizedDescription)")
             return

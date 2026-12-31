@@ -127,20 +127,20 @@ public class CommandClient: ObservableObject {
         let state: Int32
         switch connectionStateFilter {
         case .all:
-            state = ConnectionStateAll
+            state = Int32(ConnectionStateAll)
         case .active:
-            state = ConnectionStateActive
+            state = Int32(ConnectionStateActive)
         case .closed:
-            state = ConnectionStateClosed
+            state = Int32(ConnectionStateClosed)
         }
         let order: Int32
         switch connectionSort {
         case .byDate:
-            order = ConnectionSortByDate
+            order = Int32(ConnectionSortByDate)
         case .byTraffic:
-            order = ConnectionSortByTraffic
+            order = Int32(ConnectionSortByTraffic)
         case .byTrafficTotal:
-            order = ConnectionSortByTrafficTotal
+            order = Int32(ConnectionSortByTrafficTotal)
         }
         let items = message.query(state, order, "", 0).items
         var seenIDs = Set<String>()
@@ -198,7 +198,7 @@ public class CommandClient: ObservableObject {
     }
 
     private func extractObservations(_ message: Connections) -> ConnectionObservationSnapshot {
-        let items = message.query(ConnectionStateAll, ConnectionSortByDate, "", 0).items
+        let items = message.query(Int32(ConnectionStateAll), Int32(ConnectionSortByDate), "", 0).items
         var activeCount = 0
         var proxySamples: [ProxyConnectionSample] = []
         var dnsItems: [(domain: String, target: String, outbound: String, rule: String, timestamp: Date)] = []
