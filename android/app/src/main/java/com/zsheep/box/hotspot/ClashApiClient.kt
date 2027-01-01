@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
 data class ClashApiEndpoint(
     val port: Int,
     val secret: String,
+    val host: String = "127.0.0.1",
 )
 
 data class ClashApiResult(
@@ -64,9 +65,10 @@ object ClashApiClient {
         }
     }
 
-    fun setActiveEndpoint(port: Int, secret: String) {
+    fun setActiveEndpoint(port: Int, secret: String, host: String = "127.0.0.1") {
+        val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
         if (HotspotInterfaceMatcher.isValidPort(port)) {
-            activeRef.set(ClashApiEndpoint(port, secret))
+            activeRef.set(ClashApiEndpoint(port, secret, cleanHost))
         } else {
             activeRef.set(null)
         }
@@ -80,6 +82,11 @@ object ClashApiClient {
 
     fun isActive(): Boolean = activeRef.get() != null
 
+    fun formatHostHeader(host: String, port: Int): String {
+        val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
+        return if (cleanHost.contains(':')) "[$cleanHost]:$port" else "$cleanHost:$port"
+    }
+
     fun request(
         port: Int,
         secret: String,
@@ -88,17 +95,20 @@ object ClashApiClient {
         jsonBody: String? = null,
         readBody: Boolean = true,
         timeoutMs: Int = 2000,
+        host: String = "127.0.0.1",
     ): ClashApiResult = runCatching {
         if (!HotspotInterfaceMatcher.isValidPort(port)) {
             return@runCatching ClashApiResult(false, -1, detail = "invalid port $port")
         }
+        val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
+        val hostHeader = formatHostHeader(cleanHost, port)
         val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
         Socket().use { sock ->
             sock.soTimeout = timeoutMs
-            sock.connect(InetSocketAddress("127.0.0.1", port), timeoutMs.coerceAtMost(1000))
+            sock.connect(InetSocketAddress(cleanHost, port), timeoutMs.coerceAtMost(1000))
             val header = buildString {
                 append("$method $path HTTP/1.1\r\n")
-                append("Host: 127.0.0.1:$port\r\n")
+                append("Host: $hostHeader\r\n")
                 if (secret.isNotEmpty()) {
                     append("Authorization: Bearer $secret\r\n")
                 }
@@ -160,7 +170,7 @@ object ClashApiClient {
 
     suspend fun getConfigSnapshot(): ClashConfigSnapshot? = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext null
-        val res = request(ep.port, ep.secret, "GET", "/configs")
+        val res = request(ep.port, ep.secret, "GET", "/configs", host = ep.host)
         if (!res.ok || res.body.isBlank()) return@withContext null
         runCatching {
             val obj = JSONObject(res.body)
@@ -190,16 +200,17 @@ object ClashApiClient {
             path = "/configs",
             jsonBody = JSONObject().put("mode", trimmed).toString(),
             readBody = false,
+            host = ep.host,
         )
         if (res.ok) {
-            request(ep.port, ep.secret, "DELETE", "/connections", readBody = false)
+            request(ep.port, ep.secret, "DELETE", "/connections", readBody = false, host = ep.host)
         }
         res
     }
 
     suspend fun getGroups(): List<OutboundGroupModel>? = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext null
-        val res = request(ep.port, ep.secret, "GET", "/proxies", timeoutMs = 3000)
+        val res = request(ep.port, ep.secret, "GET", "/proxies", timeoutMs = 3000, host = ep.host)
         if (!res.ok || res.body.isBlank()) return@withContext null
         runCatching {
             val root = JSONObject(res.body)
@@ -257,9 +268,10 @@ object ClashApiClient {
             path = "/proxies/$encodedGroup",
             jsonBody = JSONObject().put("name", outboundTag).toString(),
             readBody = false,
+            host = ep.host,
         )
         if (res.ok) {
-            request(ep.port, ep.secret, "DELETE", "/connections", readBody = false)
+            request(ep.port, ep.secret, "DELETE", "/connections", readBody = false, host = ep.host)
         }
         res
     }
@@ -280,6 +292,7 @@ object ClashApiClient {
             method = "GET",
             path = "/group/$encodedGroup/delay?url=$encodedUrl&timeout=$timeoutMs",
             timeoutMs = timeoutMs + 2000,
+            host = ep.host,
         )
         if (groupRes.ok) return@withContext true
 
@@ -296,6 +309,7 @@ object ClashApiClient {
                         method = "GET",
                         path = "/proxies/$enc/delay?url=$encodedUrl&timeout=$timeoutMs",
                         timeoutMs = timeoutMs + 1500,
+                        host = ep.host,
                     ).ok
                 }
             }.awaitAll().any { it }
@@ -304,7 +318,7 @@ object ClashApiClient {
 
     suspend fun getConnections(): ClashConnectionsSnapshot? = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext null
-        val res = request(ep.port, ep.secret, "GET", "/connections", timeoutMs = 3000)
+        val res = request(ep.port, ep.secret, "GET", "/connections", timeoutMs = 3000, host = ep.host)
         if (!res.ok || res.body.isBlank()) return@withContext null
         runCatching {
             val root = JSONObject(res.body)
@@ -390,17 +404,17 @@ object ClashApiClient {
     suspend fun closeConnection(connectionId: String): ClashApiResult = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext ClashApiResult(false, -1, detail = "single-core API inactive")
         val enc = encodePathSegment(connectionId)
-        request(ep.port, ep.secret, "DELETE", "/connections/$enc", readBody = false)
+        request(ep.port, ep.secret, "DELETE", "/connections/$enc", readBody = false, host = ep.host)
     }
 
     suspend fun closeAllConnections(): ClashApiResult = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext ClashApiResult(false, -1, detail = "single-core API inactive")
-        request(ep.port, ep.secret, "DELETE", "/connections", readBody = false)
+        request(ep.port, ep.secret, "DELETE", "/connections", readBody = false, host = ep.host)
     }
 
     suspend fun flushDnsCache(): ClashApiResult = withContext(Dispatchers.IO) {
         val ep = activeRef.get() ?: return@withContext ClashApiResult(false, -1, detail = "single-core API inactive")
-        request(ep.port, ep.secret, "POST", "/cache/dns/flush", readBody = false)
+        request(ep.port, ep.secret, "POST", "/cache/dns/flush", readBody = false, host = ep.host)
     }
 
     private fun encodePathSegment(value: String): String =

@@ -1,5 +1,6 @@
 package com.zsheep.box
 
+import com.zsheep.box.hotspot.ClashApiClient
 import com.zsheep.box.hotspot.HotspotConfigPreprocessor
 import com.zsheep.box.hotspot.HotspotFirewallBuilder
 import com.zsheep.box.hotspot.HotspotInterfaceInfo
@@ -1117,5 +1118,191 @@ class HotspotSharingTest {
         assertEquals("gvisor", tunObj.getString("stack"))
         assertTrue(res.warnings.any { it.contains("mtu=9000") })
         assertTrue(res.warnings.any { it.contains("stack=gvisor") })
+    }
+
+    @Test
+    fun prepareConfigForRootHelperFallbackWhenClashApiUnset() {
+        val raw = """{ "inbounds": [], "outbounds": [{"type": "direct", "tag": "direct"}], "route": { "rules": [] } }"""
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY, helperApiPort = 19090)
+        val res = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg,
+            apiPort = 19090,
+            apiSecret = "rand-secret-123",
+        )
+        val clashApi = JSONObject(res.kernelJSON).getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("127.0.0.1:19090", clashApi.getString("external_controller"))
+        assertEquals("rand-secret-123", clashApi.getString("secret"))
+        val resolved = res.clashApiResolution!!
+        assertFalse(resolved.usesCustomConfig)
+        assertTrue(resolved.usesRandomSecret)
+        assertEquals("127.0.0.1", resolved.controlHost)
+        assertEquals(19090, resolved.controlPort)
+    }
+
+    @Test
+    fun prepareConfigForRootHelperPreservesLoopbackWithCustomSecretAndFields() {
+        val raw = """
+            {
+              "inbounds": [],
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": { "rules": [] },
+              "experimental": {
+                "clash_api": {
+                  "external_controller": "127.0.0.1:9090",
+                  "secret": "my-secret",
+                  "external_ui": "ui",
+                  "external_ui_download_url": "https://example.com/ui.zip",
+                  "external_ui_download_detour": "direct",
+                  "access_control_allow_origin": ["*"],
+                  "access_control_allow_private_network": true,
+                  "default_mode": "Rule",
+                  "store_mode": true,
+                  "cache_file": "old.db"
+                }
+              }
+            }
+        """.trimIndent()
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY, helperApiPort = 19090)
+        val res = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg,
+            apiPort = 19090,
+            apiSecret = "should-not-override",
+        )
+        val clashApi = JSONObject(res.kernelJSON).getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("127.0.0.1:9090", clashApi.getString("external_controller"))
+        assertEquals("my-secret", clashApi.getString("secret"))
+        assertEquals("ui", clashApi.getString("external_ui"))
+        assertEquals("https://example.com/ui.zip", clashApi.getString("external_ui_download_url"))
+        assertEquals("direct", clashApi.getString("external_ui_download_detour"))
+        assertTrue(clashApi.getBoolean("access_control_allow_private_network"))
+        assertEquals("Rule", clashApi.getString("default_mode"))
+        assertFalse(clashApi.has("store_mode"))
+        assertFalse(clashApi.has("cache_file"))
+        val resolved = res.clashApiResolution!!
+        assertTrue(resolved.usesCustomConfig)
+        assertFalse(resolved.usesRandomSecret)
+        assertEquals("127.0.0.1", resolved.controlHost)
+        assertEquals(9090, resolved.controlPort)
+        assertTrue(res.warnings.isEmpty())
+    }
+
+    @Test
+    fun prepareConfigForRootHelperAllowsLoopbackWithoutSecret() {
+        val raw = """
+            {
+              "inbounds": [],
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": { "rules": [] },
+              "experimental": {
+                "clash_api": { "external_controller": "127.0.0.1:9090" }
+              }
+            }
+        """.trimIndent()
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY, helperApiPort = 19090)
+        val res = HotspotConfigPreprocessor.prepareConfigForRootHelper(
+            rawJSON = raw,
+            config = cfg,
+            apiPort = 19090,
+            apiSecret = "should-not-inject",
+        )
+        val clashApi = JSONObject(res.kernelJSON).getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("127.0.0.1:9090", clashApi.getString("external_controller"))
+        assertFalse(clashApi.has("secret"))
+        val resolved = res.clashApiResolution!!
+        assertTrue(resolved.usesCustomConfig)
+        assertFalse(resolved.usesRandomSecret)
+        assertTrue(resolved.warnings.isEmpty())
+    }
+
+    @Test
+    fun prepareConfigForRootHelperMapsWildcardAndWarnsWhenSecretEmpty() {
+        val rawWithSecret = """
+            {
+              "inbounds": [],
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": { "rules": [] },
+              "experimental": {
+                "clash_api": { "external_controller": "0.0.0.0:9090", "secret": "lan-sec" }
+              }
+            }
+        """.trimIndent()
+        val cfg = HotspotShareConfig(enabled = true, mode = HotspotShareMode.ROOT_DIRECT_TPROXY, helperApiPort = 19090)
+        val resWithSecret = HotspotConfigPreprocessor.prepareConfigForRootHelper(rawWithSecret, cfg, apiSecret = "rand")
+        val clashWithSecret = JSONObject(resWithSecret.kernelJSON).getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("0.0.0.0:9090", clashWithSecret.getString("external_controller"))
+        assertEquals("lan-sec", clashWithSecret.getString("secret"))
+        assertEquals("127.0.0.1", resWithSecret.clashApiResolution!!.controlHost)
+        assertEquals(9090, resWithSecret.clashApiResolution!!.controlPort)
+        assertTrue(resWithSecret.warnings.isEmpty())
+
+        val rawNoSecret = """
+            {
+              "inbounds": [],
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": { "rules": [] },
+              "experimental": {
+                "clash_api": { "external_controller": "0.0.0.0:9090" }
+              }
+            }
+        """.trimIndent()
+        val resNoSecret = HotspotConfigPreprocessor.prepareConfigForRootHelper(rawNoSecret, cfg, apiSecret = "rand")
+        val clashNoSecret = JSONObject(resNoSecret.kernelJSON).getJSONObject("experimental").getJSONObject("clash_api")
+        assertEquals("0.0.0.0:9090", clashNoSecret.getString("external_controller"))
+        assertFalse(clashNoSecret.has("secret"))
+        assertEquals("127.0.0.1", resNoSecret.clashApiResolution!!.controlHost)
+        assertTrue(resNoSecret.warnings.any { it.contains("non-loopback") && it.contains("secret") })
+    }
+
+    @Test
+    fun parseExternalControllerSupportsIpv6WildcardLoopbackAndRejectsInvalid() {
+        val v6Wild = HotspotConfigPreprocessor.resolveClashApiConfig(
+            """{ "experimental": { "clash_api": { "external_controller": "[::]:9090", "secret": "s" } } }""",
+        )
+        assertEquals("[::]:9090", v6Wild.externalController)
+        assertEquals("::1", v6Wild.controlHost)
+        assertEquals(9090, v6Wild.controlPort)
+        assertTrue(v6Wild.usesCustomConfig)
+
+        val v6Loop = HotspotConfigPreprocessor.resolveClashApiConfig(
+            """{ "experimental": { "clash_api": { "external_controller": "[::1]:9090" } } }""",
+        )
+        assertEquals("[::1]:9090", v6Loop.externalController)
+        assertEquals("::1", v6Loop.controlHost)
+        assertEquals(9090, v6Loop.controlPort)
+        assertTrue(v6Loop.warnings.isEmpty())
+
+        val colonOnly = HotspotConfigPreprocessor.resolveClashApiConfig(
+            """{ "experimental": { "clash_api": { "external_controller": ":9091" } } }""",
+        )
+        assertEquals(":9091", colonOnly.externalController)
+        assertEquals("127.0.0.1", colonOnly.controlHost)
+        assertEquals(9091, colonOnly.controlPort)
+        assertTrue(colonOnly.warnings.any { it.contains("non-loopback") })
+
+        val badPort = HotspotConfigPreprocessor.resolveClashApiConfig(
+            rawJSON = """{ "experimental": { "clash_api": { "external_controller": "bad:port" } } }""",
+            fallbackApiPort = 19090,
+            fallbackSecret = "fb",
+        )
+        assertEquals("127.0.0.1:19090", badPort.externalController)
+        assertEquals("fb", badPort.secret)
+        assertFalse(badPort.usesCustomConfig)
+        assertTrue(badPort.usesRandomSecret)
+        assertTrue(badPort.warnings.any { it.contains("Invalid") })
+
+        val outOfRange = HotspotConfigPreprocessor.resolveClashApiConfig(
+            rawJSON = """{ "experimental": { "clash_api": { "external_controller": "127.0.0.1:99999" } } }""",
+            fallbackApiPort = 19090,
+            fallbackSecret = "fb2",
+        )
+        assertEquals("127.0.0.1:19090", outOfRange.externalController)
+        assertEquals("fb2", outOfRange.secret)
+        assertTrue(outOfRange.warnings.any { it.contains("Invalid") })
+
+        assertEquals("[::1]:9090", ClashApiClient.formatHostHeader("::1", 9090))
+        assertEquals("[::1]:9090", ClashApiClient.formatHostHeader("[::1]", 9090))
+        assertEquals("127.0.0.1:9090", ClashApiClient.formatHostHeader("127.0.0.1", 9090))
     }
 }

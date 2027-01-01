@@ -314,16 +314,45 @@ fun HotspotShareScreen(
                                 label = l10n("VPN Tunnel", "VPN 隧道网卡"),
                                 value = runtimeState.vpnTunInterface.ifEmpty { "--" },
                             )
+                            val effectiveApiAddress = runtimeState.helperApiAddress.ifEmpty {
+                                "127.0.0.1:${runtimeState.helperApiPort}"
+                            }
                             StatusKvRow(
                                 label = l10n("Root Helper", "Root 核心进程"),
                                 value = when {
                                     runtimeState.helperRunning && runtimeState.helperPid != null ->
-                                        "PID ${runtimeState.helperPid} · :${runtimeState.helperApiPort}"
+                                        "PID ${runtimeState.helperPid} · $effectiveApiAddress"
                                     runtimeState.helperBinaryAvailable == true -> l10n("Standby", "就绪待启动")
                                     runtimeState.helperBinaryAvailable == false -> l10n("Missing", "缺失")
                                     else -> "--"
                                 },
                             )
+                            if (runtimeState.helperRunning && runtimeState.helperPid != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(onClick = { copyToClipboard("Clash API Address", effectiveApiAddress) }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(l10n("Copy API Address", "复制 API 地址"), fontSize = 12.sp)
+                                    }
+                                    if (runtimeState.helperApiUsesRandomSecret) {
+                                        Spacer(Modifier.width(4.dp))
+                                        TextButton(
+                                            onClick = {
+                                                VpnController.readSingleCoreRandomApiSecret()?.let { secret ->
+                                                    copyToClipboard("Clash API Secret", secret)
+                                                }
+                                            },
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(l10n("Copy Secret", "复制随机 Secret"), fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
                             StatusKvRow(
                                 label = l10n("Band / Link", "频段 / 链路"),
                                 value = when (runtimeState.bandHint) {

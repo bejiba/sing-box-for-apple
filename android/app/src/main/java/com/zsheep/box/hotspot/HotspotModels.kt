@@ -326,6 +326,8 @@ data class HotspotRuntimeState(
     val helperPid: Int? = null,
     val helperRunning: Boolean = false,
     val helperApiPort: Int = HotspotShareConfig.DEFAULT_HELPER_API_PORT,
+    val helperApiAddress: String = "",
+    val helperApiUsesRandomSecret: Boolean = false,
     val detectedInterfaces: List<HotspotInterfaceInfo> = emptyList(),
     val connectedClients: Int = 0,
     val bandHint: HotspotBandHint = HotspotBandHint.UNKNOWN,
@@ -1281,12 +1283,133 @@ object HotspotConfigPreprocessor {
 
     private val ALL_HOTSPOT_TAGS = setOf(TAG_REDIR, TAG_TPROXY, TAG_DNS, TAG_MIXED)
 
+    data class ClashApiResolution(
+        val externalController: String,
+        val secret: String,
+        val controlHost: String,
+        val controlPort: Int,
+        val usesCustomConfig: Boolean,
+        val usesRandomSecret: Boolean,
+        val warnings: List<String> = emptyList(),
+    )
+
     data class InjectionResult(
         val kernelJSON: String,
         val injectedInboundTags: List<String>,
         val warnings: List<String>,
         val listenIpUsed: String? = null,
+        val clashApiResolution: ClashApiResolution? = null,
     )
+
+    fun parseExternalController(raw: String): Pair<String, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' }) return null
+        if (trimmed.startsWith('[')) {
+            val closeIdx = trimmed.indexOf("]:")
+            if (closeIdx <= 1) return null
+            val host = trimmed.substring(1, closeIdx)
+            val portStr = trimmed.substring(closeIdx + 2)
+            if (host.isEmpty() || host.contains('[') || host.contains(']') || !host.contains(':')) return null
+            val port = portStr.toIntOrNull() ?: return null
+            if (!HotspotInterfaceMatcher.isValidPort(port)) return null
+            return host to port
+        }
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx < 0 || colonIdx != trimmed.lastIndexOf(':')) return null
+        val host = trimmed.substring(0, colonIdx)
+        val portStr = trimmed.substring(colonIdx + 1)
+        val port = portStr.toIntOrNull() ?: return null
+        if (!HotspotInterfaceMatcher.isValidPort(port)) return null
+        return host to port
+    }
+
+    fun isLoopbackHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        if (h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1") return true
+        if (!HotspotInterfaceMatcher.isValidIpv4(h)) return false
+        return h.startsWith("127.")
+    }
+
+    fun resolveControlHost(listenHost: String): String {
+        val h = listenHost.trim()
+        return when {
+            h.isEmpty() || h == "0.0.0.0" || h == "*" -> "127.0.0.1"
+            h == "::" || h.equals("0:0:0:0:0:0:0:0", ignoreCase = true) -> "::1"
+            else -> h
+        }
+    }
+
+    fun resolveClashApiConfig(
+        rawJSON: String,
+        fallbackApiPort: Int = HotspotShareConfig.DEFAULT_HELPER_API_PORT,
+        fallbackSecret: String = "",
+    ): ClashApiResolution {
+        val warnings = ArrayList<String>()
+        val safeFallbackPort = sanitizePort(
+            fallbackApiPort,
+            HotspotShareConfig.DEFAULT_HELPER_API_PORT,
+            "helper API",
+            warnings,
+        )
+        val clashApi = runCatching {
+            JSONObject(rawJSON).optJSONObject("experimental")?.optJSONObject("clash_api")
+        }.getOrNull()
+        return resolveClashApiObject(clashApi, safeFallbackPort, fallbackSecret, warnings)
+    }
+
+    private fun resolveClashApiObject(
+        clashApi: JSONObject?,
+        safeFallbackPort: Int,
+        fallbackSecret: String,
+        warnings: MutableList<String>,
+    ): ClashApiResolution {
+        val fallbackAddr = "127.0.0.1:$safeFallbackPort"
+        val rawAddr = clashApi?.optString("external_controller", "")?.trim().orEmpty()
+        val userSecret = clashApi?.optString("secret", "")?.trim().orEmpty()
+        if (rawAddr.isEmpty()) {
+            return ClashApiResolution(
+                externalController = fallbackAddr,
+                secret = fallbackSecret,
+                controlHost = "127.0.0.1",
+                controlPort = safeFallbackPort,
+                usesCustomConfig = false,
+                usesRandomSecret = fallbackSecret.isNotEmpty(),
+                warnings = warnings.toList(),
+            )
+        }
+        val parsed = parseExternalController(rawAddr)
+        if (parsed == null) {
+            val warn = "Invalid experimental.clash_api.external_controller '$rawAddr'; falling back to $fallbackAddr."
+            warnings.add(warn)
+            return ClashApiResolution(
+                externalController = fallbackAddr,
+                secret = fallbackSecret,
+                controlHost = "127.0.0.1",
+                controlPort = safeFallbackPort,
+                usesCustomConfig = false,
+                usesRandomSecret = fallbackSecret.isNotEmpty(),
+                warnings = listOf(warn),
+            )
+        }
+        val (listenHost, listenPort) = parsed
+        val controlHost = resolveControlHost(listenHost)
+        val localWarnings = ArrayList<String>()
+        if (userSecret.isEmpty() && !isLoopbackHost(listenHost)) {
+            val warn = "WARNING: experimental.clash_api.external_controller '$rawAddr' exposes Clash API on a non-loopback address without a secret; please configure a non-empty secret."
+            warnings.add(warn)
+            localWarnings.add(warn)
+        }
+        return ClashApiResolution(
+            externalController = rawAddr,
+            secret = userSecret,
+            controlHost = controlHost,
+            controlPort = listenPort,
+            usesCustomConfig = true,
+            usesRandomSecret = false,
+            warnings = localWarnings,
+        )
+    }
 
     /**
      * Injects hotspot share inbounds & route rules for in-process libbox (sing-box core).
@@ -1504,7 +1627,8 @@ object HotspotConfigPreprocessor {
      *   (+ `default_interface` when a physical upstream interface is supplied).
      * - Rewrites `experimental.cache_file.path` to an isolated DB (`hotspot_cache.db`) so
      *   two sing-box processes never collide on the same bbolt lock.
-     * - Exposes `experimental.clash_api` strictly on `127.0.0.1:<apiPort>` with `secret`.
+     * - Preserves user-configured `experimental.clash_api.external_controller` and `secret`
+     *   in single-core mode; falls back to `127.0.0.1:<apiPort>` with `apiSecret` when unset or invalid.
      */
     fun prepareConfigForRootHelper(
         rawJSON: String,
@@ -1848,9 +1972,10 @@ object HotspotConfigPreprocessor {
         clashApi.remove("store_mode")
         clashApi.remove("store_selected")
         clashApi.remove("store_fakeip")
-        clashApi.put("external_controller", "127.0.0.1:$safeApiPort")
-        if (apiSecret.isNotEmpty()) {
-            clashApi.put("secret", apiSecret)
+        val resolvedClashApi = resolveClashApiObject(clashApi, safeApiPort, apiSecret, warnings)
+        clashApi.put("external_controller", resolvedClashApi.externalController)
+        if (resolvedClashApi.secret.isNotEmpty()) {
+            clashApi.put("secret", resolvedClashApi.secret)
         } else {
             clashApi.remove("secret")
         }
@@ -1864,6 +1989,7 @@ object HotspotConfigPreprocessor {
             injectedInboundTags = injectedTags,
             warnings = warnings,
             listenIpUsed = "0.0.0.0",
+            clashApiResolution = resolvedClashApi,
         )
     }
 

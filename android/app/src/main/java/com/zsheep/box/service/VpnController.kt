@@ -64,6 +64,8 @@ object VpnController {
 
     fun isRootSingleCoreActive(): Boolean = activeService?.isSingleCoreActive() == true
 
+    fun readSingleCoreRandomApiSecret(): String? = activeService?.readSingleCoreRandomApiSecret()
+
     /**
      * Checks VPN consent via VpnService.prepare() for standard libbox / non-single-core modes.
      * Single-core ROOT_DIRECT_TPROXY bypasses Android VpnService entirely.

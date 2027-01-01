@@ -59,7 +59,13 @@ class RootHotspotManager(context: Context) {
     @Volatile
     private var lastApiPort: Int = 0
     @Volatile
+    private var lastApiHost: String = "127.0.0.1"
+    @Volatile
+    private var lastApiAddress: String = ""
+    @Volatile
     private var lastApiSecret: String = ""
+    @Volatile
+    private var lastApiUsesRandomSecret: Boolean = false
     @Volatile
     private var lastHelperStartError: String? = null
     @Volatile
@@ -76,6 +82,9 @@ class RootHotspotManager(context: Context) {
     fun helperBinaryFile(): File = File(appContext.applicationInfo.nativeLibraryDir, "libsingbox_root.so")
 
     fun isSingleCoreActive(): Boolean = singleCoreActive
+
+    fun currentRandomApiSecret(): String? =
+        if (lastApiUsesRandomSecret) lastApiSecret.takeIf { it.isNotEmpty() } else null
 
     fun lastStartError(): String? = lastHelperStartError?.takeIf { it.isNotBlank() }
 
@@ -291,7 +300,9 @@ class RootHotspotManager(context: Context) {
             vpnTunInterface = tunName,
             helperPid = if (helperAlive) lastHelperPid else null,
             helperRunning = helperAlive,
-            helperApiPort = config.helperApiPort,
+            helperApiPort = if (helperAlive && lastApiPort > 0) lastApiPort else config.helperApiPort,
+            helperApiAddress = if (helperAlive) lastApiAddress else "",
+            helperApiUsesRandomSecret = helperAlive && lastApiUsesRandomSecret,
             detectedInterfaces = detected,
             connectedClients = clients,
             bandHint = band,
@@ -845,7 +856,9 @@ class RootHotspotManager(context: Context) {
         val clients = countConnectedClients(chosen.name, useRoot = true)
         logger(
             "(single-core) active mode=ROOT_DIRECT_TPROXY iface=${chosen.name} " +
-                "upstream=${upstream.orEmpty().ifEmpty { "-" }} pid=$startedPid api=127.0.0.1:$lastApiPort clients=$clients",
+                "upstream=${upstream.orEmpty().ifEmpty { "-" }} pid=$startedPid " +
+                "api=${lastApiAddress.ifEmpty { "127.0.0.1:$lastApiPort" }} " +
+                "hasSecret=${lastApiSecret.isNotEmpty()} clients=$clients",
         )
 
         val s = HotspotRuntimeState(
@@ -868,6 +881,8 @@ class RootHotspotManager(context: Context) {
             helperPid = startedPid,
             helperRunning = true,
             helperApiPort = lastApiPort,
+            helperApiAddress = lastApiAddress,
+            helperApiUsesRandomSecret = lastApiUsesRandomSecret,
             detectedInterfaces = detected,
             connectedClients = clients,
             bandHint = band,
@@ -921,6 +936,8 @@ class RootHotspotManager(context: Context) {
                 helperPid = newPid,
                 helperRunning = true,
                 helperApiPort = lastApiPort,
+                helperApiAddress = lastApiAddress,
+                helperApiUsesRandomSecret = lastApiUsesRandomSecret,
                 lastError = null,
             )
         } else {
@@ -929,6 +946,8 @@ class RootHotspotManager(context: Context) {
                 upstreamInterface = validNew,
                 helperPid = null,
                 helperRunning = false,
+                helperApiAddress = "",
+                helperApiUsesRandomSecret = false,
                 lastError = lastHelperStartError ?: "Failed to restart single-core for upstream $validNew.",
             )
         }
@@ -949,6 +968,8 @@ class RootHotspotManager(context: Context) {
             isActive = false,
             helperPid = null,
             helperRunning = false,
+            helperApiAddress = "",
+            helperApiUsesRandomSecret = false,
             lastError = null,
             cleanupScriptReady = cleanupScriptFile().exists(),
         )
@@ -987,7 +1008,10 @@ class RootHotspotManager(context: Context) {
         lastLogger = null
         lastHelperPid = null
         lastApiPort = 0
+        lastApiHost = "127.0.0.1"
+        lastApiAddress = ""
         lastApiSecret = ""
+        lastApiUsesRandomSecret = false
         shell.close()
     }
 
@@ -1084,14 +1108,22 @@ class RootHotspotManager(context: Context) {
             preferredIface = upstreamInterface,
             bestUnderlyingNetwork = bestUnderlyingNetwork,
         )
-        val apiSecret = UUID.randomUUID().toString().replace("-", "")
+        val preResolvedApi = HotspotConfigPreprocessor.resolveClashApiConfig(
+            rawJSON = baseKernelJSON,
+            fallbackApiPort = config.helperApiPort,
+        )
+        val fallbackSecret = if (preResolvedApi.usesCustomConfig) {
+            ""
+        } else {
+            UUID.randomUUID().toString().replace("-", "")
+        }
         val prep = HotspotConfigPreprocessor.prepareConfigForRootHelper(
             rawJSON = baseKernelJSON,
             config = config,
             upstreamInterface = upstreamInterface,
             cacheDbPath = cacheDb.absolutePath,
             apiPort = config.helperApiPort,
-            apiSecret = apiSecret,
+            apiSecret = fallbackSecret,
             workingDirPath = workDir.absolutePath,
             localDnsFallback = upstreamDns,
             includeDeviceTun = false,
@@ -1143,11 +1175,14 @@ class RootHotspotManager(context: Context) {
             return null
         }
 
-        val apiPort = if (HotspotInterfaceMatcher.isValidPort(config.helperApiPort)) {
-            config.helperApiPort
-        } else {
-            HotspotShareConfig.DEFAULT_HELPER_API_PORT
-        }
+        val resolvedApi = prep.clashApiResolution ?: HotspotConfigPreprocessor.resolveClashApiConfig(
+            rawJSON = baseKernelJSON,
+            fallbackApiPort = config.helperApiPort,
+            fallbackSecret = fallbackSecret,
+        )
+        val probeHost = resolvedApi.controlHost
+        val probePort = resolvedApi.controlPort
+        val probeDisplay = ClashApiClient.formatHostHeader(probeHost, probePort)
         var ready = false
         for (attempt in 0 until 25) {
             delay(200L)
@@ -1157,22 +1192,38 @@ class RootHotspotManager(context: Context) {
                 logger("(single-core) pid=$pid exited prematurely: $tail")
                 return null
             }
-            if (ClashApiClient.request(apiPort, apiSecret, "GET", "/version", readBody = false, timeoutMs = 1000).ok) {
+            if (ClashApiClient.request(
+                    port = probePort,
+                    secret = resolvedApi.secret,
+                    method = "GET",
+                    path = "/version",
+                    readBody = false,
+                    timeoutMs = 1000,
+                    host = probeHost,
+                ).ok
+            ) {
                 ready = true
                 break
             }
         }
         if (!ready) {
             val tail = readHelperLogTailViaRoot()
-            lastHelperStartError = "timeout waiting 127.0.0.1:$apiPort: $tail"
-            logger("(single-core) pid=$pid did not respond on 127.0.0.1:$apiPort within 5s: $tail")
+            lastHelperStartError = "timeout waiting $probeDisplay: $tail"
+            logger("(single-core) pid=$pid did not respond on $probeDisplay within 5s: $tail")
             stopHelperProcessLocked()
             return null
         }
-        lastApiPort = apiPort
-        lastApiSecret = apiSecret
-        ClashApiClient.setActiveEndpoint(apiPort, apiSecret)
-        logger("(single-core) started pid=$pid api=127.0.0.1:$apiPort upstream=${upstreamInterface ?: "-"} dns=$upstreamDns")
+        lastApiPort = probePort
+        lastApiHost = probeHost
+        lastApiAddress = resolvedApi.externalController
+        lastApiSecret = resolvedApi.secret
+        lastApiUsesRandomSecret = resolvedApi.usesRandomSecret
+        ClashApiClient.setActiveEndpoint(probePort, resolvedApi.secret, probeHost)
+        logger(
+            "(single-core) started pid=$pid api=${resolvedApi.externalController} " +
+                "hasSecret=${resolvedApi.secret.isNotEmpty()} customApi=${resolvedApi.usesCustomConfig} " +
+                "upstream=${upstreamInterface ?: "-"} dns=$upstreamDns",
+        )
         return pid
     }
 
@@ -1202,7 +1253,10 @@ class RootHotspotManager(context: Context) {
         }
         lastHelperPid = null
         lastApiPort = 0
+        lastApiHost = "127.0.0.1"
+        lastApiAddress = ""
         lastApiSecret = ""
+        lastApiUsesRandomSecret = false
     }
 
     private suspend fun isPidAlive(pid: Int): Boolean {
@@ -1270,7 +1324,10 @@ class RootHotspotManager(context: Context) {
         lastTetherOffloadBackup = null
         lastHelperPid = null
         lastApiPort = 0
+        lastApiHost = "127.0.0.1"
+        lastApiAddress = ""
         lastApiSecret = ""
+        lastApiUsesRandomSecret = false
     }
 
     private suspend fun captureSysctlSnapshot(

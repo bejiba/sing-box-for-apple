@@ -266,6 +266,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
     fun readSingleCoreError(): String? = singleCoreErrorMessage ?: hotspotManager.lastStartError()
 
+    fun readSingleCoreRandomApiSecret(): String? =
+        if (singleCoreModeActive && ::hotspotManager.isInitialized) hotspotManager.currentRandomApiSecret() else null
+
     fun resetLog() {
         if (singleCoreModeActive) {
             hotspotManager.truncateHelperLog()

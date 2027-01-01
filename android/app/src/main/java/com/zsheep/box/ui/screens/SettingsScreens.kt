@@ -999,6 +999,17 @@ fun ExternalControllerScreen(
                     },
                 )
             }
+            val helperApiPort = remember { SharedPreferencesStore.getInstance(context).getHotspotHelperApiPort() }
+            Text(
+                text = l10n(
+                    "In ROOT_DIRECT_TPROXY mode, leaving Listen Address unset falls back to 127.0.0.1:$helperApiPort with a temporary random Secret.",
+                    "ROOT_DIRECT_TPROXY 模式下若未配置监听地址，将自动回退到 127.0.0.1:$helperApiPort 并使用临时随机 Secret。",
+                ),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = colors.secondaryText,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
             if (savedFeedback != null) {
                 Text(savedFeedback!!, fontSize = 13.sp, color = colors.accentBlue, modifier = Modifier.padding(horizontal = 4.dp))
             }
