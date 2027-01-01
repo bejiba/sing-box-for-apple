@@ -223,6 +223,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         ) {
             latestWifiInfo = null
+            synchronized(uidPackageCache) { uidPackageCache.clear() }
         }
     }
 

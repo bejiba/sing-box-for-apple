@@ -1294,7 +1294,7 @@ class RootHotspotManager(context: Context) {
         val f = helperLogFile()
         val safeLog = f.absolutePath
         if (HotspotInterfaceMatcher.isSafeAbsolutePath(safeLog)) {
-            val res = shell.exec("tail -n 20 '$safeLog' 2>/dev/null || cat '$safeLog' 2>/dev/null || true", 3_000L)
+            val res = shell.exec("tail -n 20 '$safeLog' 2>/dev/null || tail -c 16384 '$safeLog' 2>/dev/null || true", 3_000L)
             val txt = cleanHelperLog(res.stdout)
             if (txt.isNotEmpty()) return txt
         }

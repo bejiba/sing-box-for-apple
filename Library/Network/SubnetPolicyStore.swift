@@ -18,11 +18,41 @@ public final class SubnetPolicyStore {
         self.decoder = JSONDecoder()
     }
 
+    private var cachedPayload: [String: [SubnetGroupConfig]]?
+    private var cachedExists = false
+    private var cachedModDate: Date?
+    private var cachedFileSize: Int64 = -1
+
     private var fileURL: URL {
         FilePath.sharedDirectory.appendingPathComponent(Self.storageFileName)
     }
 
+    private func currentFileMetadata() -> (exists: Bool, modDate: Date?, fileSize: Int64) {
+        let path = fileURL.path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return (false, nil, -1)
+        }
+        let modDate = attrs[.modificationDate] as? Date
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        return (true, modDate, size)
+    }
+
     private func readAllLocked() -> [String: [SubnetGroupConfig]] {
+        let meta = currentFileMetadata()
+        if let cachedPayload,
+           cachedExists == meta.exists,
+           cachedModDate == meta.modDate,
+           cachedFileSize == meta.fileSize
+        {
+            return cachedPayload
+        }
+        if !meta.exists {
+            cachedPayload = [:]
+            cachedExists = false
+            cachedModDate = nil
+            cachedFileSize = -1
+            return [:]
+        }
         let url = fileURL
         var loadedData: Data?
         var coordinatorError: NSError?
@@ -33,10 +63,20 @@ public final class SubnetPolicyStore {
             }
             loadedData = try? Data(contentsOf: coordinatedURL)
         }
-        guard let data = loadedData ?? (try? Data(contentsOf: url)) else {
+        guard let data = loadedData ?? (try? Data(contentsOf: url)),
+              let decoded = try? decoder.decode([String: [SubnetGroupConfig]].self, from: data)
+        else {
+            cachedPayload = [:]
+            cachedExists = meta.exists
+            cachedModDate = meta.modDate
+            cachedFileSize = meta.fileSize
             return [:]
         }
-        return (try? decoder.decode([String: [SubnetGroupConfig]].self, from: data)) ?? [:]
+        cachedPayload = decoded
+        cachedExists = meta.exists
+        cachedModDate = meta.modDate
+        cachedFileSize = meta.fileSize
+        return decoded
     }
 
     private func writeAllLocked(_ payload: [String: [SubnetGroupConfig]]) throws {
@@ -57,11 +97,18 @@ public final class SubnetPolicyStore {
             }
         }
         if let writeError {
+            cachedPayload = nil
             throw writeError
         }
         if let coordinatorError {
+            cachedPayload = nil
             throw coordinatorError
         }
+        let meta = currentFileMetadata()
+        cachedPayload = payload
+        cachedExists = meta.exists
+        cachedModDate = meta.modDate
+        cachedFileSize = meta.fileSize
     }
 
     public func groups(for profileID: Int64) -> [SubnetGroupConfig] {

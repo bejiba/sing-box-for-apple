@@ -474,20 +474,30 @@ class BoxCommandClient(
             clearLogBuffer()
         }
         _isConnected.value = true
-        val pollIntervalMs = when (type) {
+        val basePollIntervalMs = when (type) {
             BoxCommandType.LOG -> 1_500L
             BoxCommandType.GROUPS -> 3_000L
             BoxCommandType.CLASH_MODE -> 5_000L
             BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> ClashConnectionsHub.BASE_POLL_INTERVAL_MS
         }
+        val maxBackoffMs = 30_000L
+        var currentDelayMs = basePollIntervalMs
         while (currentCoroutineContext().isActive && (ClashApiClient.isActive() || VpnController.isRootSingleCoreActive())) {
-            when (type) {
+            val ok = when (type) {
                 BoxCommandType.GROUPS -> pollClashGroups()
                 BoxCommandType.CLASH_MODE -> pollClashMode()
-                BoxCommandType.LOG -> pollSingleCoreLogs()
-                BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> Unit
+                BoxCommandType.LOG -> {
+                    pollSingleCoreLogs()
+                    true
+                }
+                BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> true
             }
-            delay(pollIntervalMs)
+            currentDelayMs = if (ok) {
+                basePollIntervalMs
+            } else {
+                (currentDelayMs * 2L).coerceAtMost(maxBackoffMs)
+            }
+            delay(currentDelayMs)
         }
         _isConnected.value = false
     }
@@ -522,8 +532,8 @@ class BoxCommandClient(
         )
     }
 
-    private suspend fun pollClashGroups() {
-        val fetched = ClashApiClient.getGroups() ?: return
+    private suspend fun pollClashGroups(): Boolean {
+        val fetched = ClashApiClient.getGroups() ?: return false
         val now = System.currentTimeMillis()
         val merged = fetched.map { group ->
             val pending = recentSelections[group.tag]
@@ -543,16 +553,18 @@ class BoxCommandClient(
         if (_groups.value != merged) {
             _groups.value = merged
         }
+        return true
     }
 
-    private suspend fun pollClashMode() {
-        val snap = ClashApiClient.getConfigSnapshot() ?: return
+    private suspend fun pollClashMode(): Boolean {
+        val snap = ClashApiClient.getConfigSnapshot() ?: return false
         if (snap.modes.isNotEmpty()) {
             _clashModeList.value = snap.modes
         }
         if (snap.currentMode.isNotEmpty()) {
             _clashMode.value = snap.currentMode
         }
+        return true
     }
 
     private fun handleClashConnectionsSnapshot(snap: ClashConnectionsSnapshot, elapsedMs: Long) {

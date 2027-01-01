@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.RandomAccessFile
 
 enum class VpnConnectionState {
     STOPPED,
@@ -188,7 +189,27 @@ object VpnController {
         _lastError.value?.takeIf { it.isNotEmpty() }?.let { return it }
         val ctx = context?.applicationContext ?: svc?.applicationContext ?: return null
         return runCatching {
-            serviceErrorFile(ctx).takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
+            val f = serviceErrorFile(ctx)
+            if (!f.exists()) return@runCatching null
+            val len = f.length()
+            if (len <= 0L) return@runCatching null
+            val maxBytes = 64 * 1024
+            val truncated = len > maxBytes
+            val start = if (truncated) len - maxBytes else 0L
+            val toRead = (len - start).toInt().coerceIn(0, maxBytes)
+            val bytes = RandomAccessFile(f, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray(toRead)
+                raf.readFully(buf)
+                buf
+            }
+            var offset = 0
+            if (truncated) {
+                while (offset < 3 && offset < bytes.size && (bytes[offset].toInt() and 0xC0) == 0x80) {
+                    offset++
+                }
+            }
+            String(bytes, offset, bytes.size - offset, Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 }

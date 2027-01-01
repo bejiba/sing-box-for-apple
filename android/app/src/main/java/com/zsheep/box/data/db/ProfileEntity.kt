@@ -17,6 +17,7 @@ import io.nekohasekai.libbox.version as libboxVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -169,7 +170,25 @@ class ProfileRepository(private val context: Context) {
                 if (code !in 200..299) {
                     throw IllegalStateException("HTTP $code downloading remote profile")
                 }
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val maxBytes = 10 * 1024 * 1024
+                if (connection.contentLengthLong > maxBytes) {
+                    throw IllegalStateException("Remote profile exceeds ${maxBytes / (1024 * 1024)} MiB limit")
+                }
+                connection.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalStateException("Remote profile exceeds ${maxBytes / (1024 * 1024)} MiB limit")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toString("UTF-8")
+                }
             } finally {
                 connection.disconnect()
             }

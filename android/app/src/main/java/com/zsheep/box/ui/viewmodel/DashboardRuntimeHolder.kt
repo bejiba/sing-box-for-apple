@@ -145,6 +145,7 @@ class DashboardRuntimeHolder(context: Context) {
         isForeground = false
         // Preserve displayed values (clearState = false) while pausing background polling sockets
         disconnectAll(clearState = false)
+        ClashApiClient.closeIdleSockets()
     }
 
     fun onTrimMemory(level: Int) {

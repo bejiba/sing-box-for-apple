@@ -7,11 +7,13 @@ public struct ServiceLogView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isLoading = true
-    @State private var content = ""
     @State private var lines: [String] = []
     @State private var alert: Alert?
 
     private let logFont = Font.system(.caption, design: .monospaced)
+    private nonisolated static let ansiEscapeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "\u{001B}\\[[0-9;]*[A-Za-z]"
+    )
 
     public init() {}
 
@@ -24,7 +26,7 @@ public struct ServiceLogView: View {
                     }
                 }
             } else {
-                if content.isEmpty {
+                if lines.isEmpty {
                     Text("Empty content")
                 } else {
                     ScrollView {
@@ -41,12 +43,12 @@ public struct ServiceLogView: View {
             }
         }
         .toolbar {
-            if !content.isEmpty {
+            if !lines.isEmpty {
                 #if !os(tvOS)
                     ShareButtonCompat($alert) {
                         Label("Export", systemImage: "square.and.arrow.up.fill")
                     } itemURL: {
-                        try content.generateShareFile(name: "service.log")
+                        try lines.joined(separator: "\n").generateShareFile(name: "service.log")
                     }
                 #endif
                 Button(role: .destructive) {
@@ -136,9 +138,12 @@ public struct ServiceLogView: View {
             #endif
             content = deviceInfo + "\n" + content
         }
+        if !content.isEmpty, content.contains("\u{001B}"), let regex = Self.ansiEscapeRegex {
+            let range = NSRange(content.startIndex..., in: content)
+            content = regex.stringByReplacingMatches(in: content, options: [], range: range, withTemplate: "")
+        }
         let splitLines = content.isEmpty ? [] : content.components(separatedBy: .newlines)
-        await MainActor.run { [content, splitLines] in
-            self.content = content
+        await MainActor.run { [splitLines] in
             self.lines = splitLines
             isLoading = false
         }

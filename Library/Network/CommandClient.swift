@@ -1,5 +1,8 @@
 import Foundation
 import Libbox
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 public struct DNSCacheRecord: Identifiable, Hashable {
     public var id: String { domain }
@@ -95,6 +98,9 @@ public class CommandClient: ObservableObject {
     private var lastLogFlushTime: TimeInterval = 0
     private var pendingLogFlushWorkItem: DispatchWorkItem?
     private var pendingDisconnectWorkItem: DispatchWorkItem?
+    #if canImport(UIKit)
+        private var memoryWarningObserver: NSObjectProtocol?
+    #endif
     private static let logEmitThrottleInterval: TimeInterval = 0.15
 
     private static let ansiEscapeRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -121,7 +127,40 @@ public class CommandClient: ObservableObject {
             connectionStateFilter = initialStateFilter
             workerStateFilter = initialStateFilter
         }
+        #if canImport(UIKit)
+            memoryWarningObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleMemoryWarning()
+            }
+        #endif
     }
+
+    deinit {
+        #if canImport(UIKit)
+            if let memoryWarningObserver {
+                NotificationCenter.default.removeObserver(memoryWarningObserver)
+            }
+        #endif
+    }
+
+    #if canImport(UIKit)
+        private func handleMemoryWarning() {
+            if connectionType == .log {
+                clearLocalLogs()
+            } else if connectionType == .connections {
+                clearObservedDNSCache()
+                if !isConnectionsDetailRequested {
+                    processingQueue.async { [weak self] in
+                        self?.workerRawConnections = nil
+                    }
+                    connections = nil
+                }
+            }
+        }
+    #endif
 
     public func connect() {
         cancelScheduledDisconnect()

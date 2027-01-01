@@ -42,7 +42,22 @@ public struct LogView: View {
         @State private var pauseAutoScroll = false
         @State private var lastServiceError: String?
         @State private var isRetainingLog = false
+        @State private var cachedFilteredLogs: [LogLineItem] = []
         private let logFont = Font.system(.caption2, design: .monospaced)
+
+        private struct LogRevision: Equatable {
+            let count: Int
+            let firstID: UInt64?
+            let lastID: UInt64?
+        }
+
+        private var logRevision: LogRevision {
+            LogRevision(
+                count: logClient.logList.count,
+                firstID: logClient.logList.first?.id,
+                lastID: logClient.logList.last?.id
+            )
+        }
 
         private func acquireLogIfNeeded() {
             guard !ApplicationLibrary.inPreview, !isRetainingLog else { return }
@@ -56,9 +71,13 @@ public struct LogView: View {
             environments.releaseLog()
         }
 
-        private var filteredLogs: [LogLineItem] {
+        private func recomputeFilteredLogs() {
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return logClient.logList.filter { item in
+            if levelFilter == .all && trimmed.isEmpty {
+                cachedFilteredLogs = logClient.logList
+                return
+            }
+            cachedFilteredLogs = logClient.logList.filter { item in
                 if levelFilter != .all {
                     if levelFilter == .error {
                         if item.level > 2 { return false }
@@ -107,10 +126,26 @@ public struct LogView: View {
                 #endif
                 .onAppear {
                     if !ApplicationLibrary.inPreview {
+                        recomputeFilteredLogs()
                         if scenePhase != .background {
                             acquireLogIfNeeded()
                         }
                         refreshServiceErrorAsync()
+                    }
+                }
+                .onChangeCompat(of: logRevision) { _ in
+                    if !ApplicationLibrary.inPreview {
+                        recomputeFilteredLogs()
+                    }
+                }
+                .onChangeCompat(of: searchText) { _ in
+                    if !ApplicationLibrary.inPreview {
+                        recomputeFilteredLogs()
+                    }
+                }
+                .onChangeCompat(of: levelFilter) { _ in
+                    if !ApplicationLibrary.inPreview {
+                        recomputeFilteredLogs()
                     }
                 }
                 .onDisappear {
@@ -174,7 +209,7 @@ public struct LogView: View {
                 .focusEffectDisabled()
                 .focusSection()
                 #endif
-            } else if filteredLogs.isEmpty {
+            } else if cachedFilteredLogs.isEmpty {
                 VStack(spacing: 12) {
                     if logClient.isConnected {
                         Text(logClient.logList.isEmpty ? "Empty logs" : "No matching logs")
@@ -194,7 +229,7 @@ public struct LogView: View {
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(filteredLogs) { item in
+                            ForEach(cachedFilteredLogs) { item in
                                 Text(item.text)
                                     .font(logFont)
                                     .padding(.bottom, 8)
@@ -211,14 +246,14 @@ public struct LogView: View {
                     .focusEffectDisabled()
                     .focusSection()
                     #endif
-                    .onChangeCompat(of: filteredLogs.last?.id) { latestID in
+                    .onChangeCompat(of: cachedFilteredLogs.last?.id) { latestID in
                         guard !pauseAutoScroll, let latestID else { return }
                         withAnimation {
                             reader.scrollTo(latestID)
                         }
                     }
                     .onAppear {
-                        guard !pauseAutoScroll, let latestID = filteredLogs.last?.id else { return }
+                        guard !pauseAutoScroll, let latestID = cachedFilteredLogs.last?.id else { return }
                         reader.scrollTo(latestID)
                     }
                 }

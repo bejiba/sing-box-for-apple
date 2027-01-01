@@ -557,6 +557,11 @@ public final class SurgeStyleStore {
         return dec
     }()
 
+    private var cachedRoot: AdvancedRootFile?
+    private var cachedExists = false
+    private var cachedModDate: Date?
+    private var cachedFileSize: Int64 = -1
+
     private var fileURL: URL {
         FilePath.sharedDirectory.appendingPathComponent(fileName)
     }
@@ -565,7 +570,33 @@ public final class SurgeStyleStore {
 
     // MARK: Persistence
 
+    private func currentFileMetadata() -> (exists: Bool, modDate: Date?, fileSize: Int64) {
+        let path = fileURL.path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return (false, nil, -1)
+        }
+        let modDate = attrs[.modificationDate] as? Date
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        return (true, modDate, size)
+    }
+
     private func loadRootLocked() -> AdvancedRootFile {
+        let meta = currentFileMetadata()
+        if let cachedRoot,
+           cachedExists == meta.exists,
+           cachedModDate == meta.modDate,
+           cachedFileSize == meta.fileSize
+        {
+            return cachedRoot
+        }
+        if !meta.exists {
+            let empty = AdvancedRootFile()
+            cachedRoot = empty
+            cachedExists = false
+            cachedModDate = nil
+            cachedFileSize = -1
+            return empty
+        }
         var loadedData: Data?
         var coordinatorError: NSError?
         let coordinator = NSFileCoordinator()
@@ -575,8 +606,17 @@ public final class SurgeStyleStore {
         guard let data = loadedData ?? (try? Data(contentsOf: fileURL)),
               let root = try? decoder.decode(AdvancedRootFile.self, from: data)
         else {
-            return AdvancedRootFile()
+            let fallback = AdvancedRootFile()
+            cachedRoot = fallback
+            cachedExists = meta.exists
+            cachedModDate = meta.modDate
+            cachedFileSize = meta.fileSize
+            return fallback
         }
+        cachedRoot = root
+        cachedExists = meta.exists
+        cachedModDate = meta.modDate
+        cachedFileSize = meta.fileSize
         return root
     }
 
@@ -603,11 +643,18 @@ public final class SurgeStyleStore {
             }
         }
         if let writeError {
+            cachedRoot = nil
             throw writeError
         }
         if let coordinatorError {
+            cachedRoot = nil
             throw coordinatorError
         }
+        let meta = currentFileMetadata()
+        cachedRoot = sanitized
+        cachedExists = meta.exists
+        cachedModDate = meta.modDate
+        cachedFileSize = meta.fileSize
     }
 
     private func key(for profileID: Int64) -> String {

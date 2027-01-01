@@ -115,7 +115,7 @@ object ClashApiClient {
         return if (cleanHost.contains(':')) "[$cleanHost]:$port" else "$cleanHost:$port"
     }
 
-    private fun closeIdleSockets() {
+    fun closeIdleSockets() {
         val toClose: List<PooledSocket>
         synchronized(poolLock) {
             toClose = idleSockets.toList()
