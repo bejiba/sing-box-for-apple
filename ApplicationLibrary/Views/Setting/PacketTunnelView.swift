@@ -31,7 +31,12 @@ struct PacketTunnelView: View {
                                 }
                             }
                     } footer: {
-                        Text("Do not enforce memory limits on sing-box. Will cause OOM on non-jailbroken iOS and tvOS devices.")
+                        if ignoreMemoryLimit {
+                            Text("Warning: Ignore Memory Limit is ON. Do not enforce memory limits on sing-box. Will cause OOM on non-jailbroken iOS and tvOS devices.")
+                                .foregroundColor(.red)
+                        } else {
+                            Text("Do not enforce memory limits on sing-box. Will cause OOM on non-jailbroken iOS and tvOS devices.")
+                        }
                     }
 
                     #if !os(tvOS)

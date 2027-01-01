@@ -46,6 +46,7 @@ class DashboardRuntimeHolder(context: Context) {
     private var isForeground = true
 
     private val subscriptionLock = Any()
+    private var clashModeRefCount: Int = 0
     private var groupsRefCount: Int = 0
     private var logsRefCount: Int = 0
     private var connectionsDetailRefCount: Int = 0
@@ -154,6 +155,30 @@ class DashboardRuntimeHolder(context: Context) {
         }
     }
 
+    fun retainClashMode() {
+        val shouldConnect = synchronized(subscriptionLock) {
+            clashModeRefCount++
+            clashModeRefCount == 1 && isForeground && VpnController.status.value == VpnConnectionState.STARTED
+        }
+        if (shouldConnect) {
+            clashModeClient.connect()
+        }
+    }
+
+    fun releaseClashMode() {
+        val shouldDisconnect = synchronized(subscriptionLock) {
+            if (clashModeRefCount <= 0) {
+                false
+            } else {
+                clashModeRefCount--
+                clashModeRefCount == 0
+            }
+        }
+        if (shouldDisconnect) {
+            clashModeClient.disconnect(clearState = false)
+        }
+    }
+
     fun retainGroups() {
         val shouldConnect = synchronized(subscriptionLock) {
             groupsRefCount++
@@ -227,16 +252,20 @@ class DashboardRuntimeHolder(context: Context) {
     }
 
     fun connectAll(forceReconnect: Boolean = false) {
+        val connectClashMode: Boolean
         val connectGroups: Boolean
         val connectLogs: Boolean
         val detailActive: Boolean
         synchronized(subscriptionLock) {
+            connectClashMode = clashModeRefCount > 0
             connectGroups = groupsRefCount > 0
             connectLogs = logsRefCount > 0
             detailActive = connectionsDetailRefCount > 0
         }
         statusClient.connect(forceReconnect = forceReconnect)
-        clashModeClient.connect(forceReconnect = forceReconnect)
+        if (connectClashMode) {
+            clashModeClient.connect(forceReconnect = forceReconnect)
+        }
         connectionsClient.setConnectionsDetailActive(detailActive)
         connectionsClient.connect(forceReconnect = forceReconnect)
         if (connectGroups) {

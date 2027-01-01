@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +104,11 @@ fun DashboardScreen(
     val vpnStatus by VpnController.status.collectAsState()
     val lastError by VpnController.lastError.collectAsState()
     val meta by runtime.profileMeta.collectAsState()
+
+    DisposableEffect(runtime) {
+        runtime.retainClashMode()
+        onDispose { runtime.releaseClashMode() }
+    }
 
     val statusSnap by runtime.statusClient.status.collectAsState()
     val clashModes by runtime.clashModeClient.clashModeList.collectAsState()

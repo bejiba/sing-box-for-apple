@@ -12,6 +12,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import com.zsheep.box.service.ProfileUpdateWorker
 import io.nekohasekai.libbox.version as libboxVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -125,11 +126,22 @@ class ProfileRepository(private val context: Context) {
     suspend fun create(profile: ProfileEntity): ProfileEntity {
         val nextOrder = dao.nextOrderIndex()
         val insertedId = dao.insert(profile.copy(orderIndex = nextOrder))
-        return dao.getById(insertedId) ?: profile.copy(id = insertedId, orderIndex = nextOrder)
+        val created = dao.getById(insertedId) ?: profile.copy(id = insertedId, orderIndex = nextOrder)
+        runCatching { ProfileUpdateWorker.syncSchedule(context, dao.getAll()) }
+        return created
     }
 
     suspend fun update(profile: ProfileEntity) {
+        val previous = dao.getById(profile.id)
         dao.update(profile)
+        val scheduleChanged = previous == null ||
+            previous.profileType != profile.profileType ||
+            previous.autoUpdate != profile.autoUpdate ||
+            previous.autoUpdateInterval != profile.autoUpdateInterval ||
+            previous.remoteURL != profile.remoteURL
+        if (scheduleChanged) {
+            runCatching { ProfileUpdateWorker.syncSchedule(context, dao.getAll()) }
+        }
     }
 
     suspend fun updateOrder(profiles: List<ProfileEntity>) {
@@ -140,6 +152,7 @@ class ProfileRepository(private val context: Context) {
     suspend fun delete(profile: ProfileEntity) {
         runCatching { File(profile.path).delete() }
         dao.delete(profile)
+        runCatching { ProfileUpdateWorker.syncSchedule(context, dao.getAll()) }
     }
 
     suspend fun fetchRemoteConfig(urlString: String): String =

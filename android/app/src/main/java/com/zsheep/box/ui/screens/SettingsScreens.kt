@@ -98,6 +98,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
 
 @Composable
 fun SettingsScreen(
@@ -297,10 +298,17 @@ fun VpnSettingsScreen(onBack: () -> Unit) {
                 GroupedCard {
                     SettingSwitchRow(
                         title = l10n("Ignore Memory Limit", "忽略内核内存限制"),
-                        subtitle = l10n(
-                            "Disabled by default: enforces a RAM-tiered Go soft limit (192 / 256 / 384 MiB). Enable only if heavy traffic triggers false OOM resets.",
-                            "默认关闭：根据设备内存自动启用分层软限制（192 / 256 / 384 MiB）；仅在极高并发误触断网重置时开启。",
-                        ),
+                        subtitle = if (ignoreMemoryLimit) {
+                            l10n(
+                                "Active warning: Go soft memory limit and OOM guard are disabled. May increase RAM usage and trigger system kills.",
+                                "已开启警告：当前已关闭 Go 软内存上限与 OOM 保护，可能导致内存上涨并触发系统查杀。",
+                            )
+                        } else {
+                            l10n(
+                                "Disabled by default: enforces a RAM-tiered Go soft limit (192 / 256 / 384 MiB). Enable only if heavy traffic triggers false OOM resets.",
+                                "默认关闭：根据设备内存自动启用分层软限制（192 / 256 / 384 MiB）；仅在极高并发误触断网重置时开启。",
+                            )
+                        },
                         checked = ignoreMemoryLimit,
                         onCheckedChange = {
                             ignoreMemoryLimit = it
@@ -757,13 +765,14 @@ fun LogsScreen(
 @Composable
 fun ServiceLogScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = SurgeTheme.colors
-    var content by remember { mutableStateOf("") }
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(Unit) {
-        content = withContext(Dispatchers.IO) {
+        lines = withContext(Dispatchers.IO) {
             val file = VpnController.serviceLogFile(context)
-            if (file.exists()) file.readText(Charsets.UTF_8) else ""
+            readFileTailLines(file, maxBytes = 128 * 1024)
         }
     }
 
@@ -775,8 +784,10 @@ fun ServiceLogScreen(onBack: () -> Unit) {
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = {
-                        runCatching { VpnController.serviceLogFile(context).writeText("") }
-                        content = ""
+                        lines = emptyList()
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { VpnController.serviceLogFile(context).writeText("") }
+                        }
                     }) {
                         Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.red)
                     }
@@ -784,7 +795,7 @@ fun ServiceLogScreen(onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        if (content.isBlank()) {
+        if (lines.isEmpty()) {
             EmptyPlaceholderBox(
                 icon = Icons.Default.BugReport,
                 title = l10n("Empty stderr.log", "stderr.log 为空"),
@@ -795,9 +806,9 @@ fun ServiceLogScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(14.dp),
             ) {
-                item {
+                itemsIndexed(lines) { _, line ->
                     Text(
-                        text = content,
+                        text = line,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.primaryText,
@@ -805,6 +816,38 @@ fun ServiceLogScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+private fun readFileTailLines(file: File, maxBytes: Int): List<String> {
+    if (!file.exists()) return emptyList()
+    val len = file.length()
+    if (len <= 0L) return emptyList()
+    val truncated = len > maxBytes
+    val start = if (truncated) len - maxBytes else 0L
+    val toRead = (len - start).toInt().coerceIn(0, maxBytes)
+    if (toRead <= 0) return emptyList()
+    val bytes = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            val buf = ByteArray(toRead)
+            raf.readFully(buf)
+            buf
+        }
+    }.getOrNull() ?: return emptyList()
+    var offset = 0
+    if (truncated) {
+        while (offset < 3 && offset < bytes.size && (bytes[offset].toInt() and 0xC0) == 0x80) {
+            offset++
+        }
+    }
+    val text = String(bytes, offset, bytes.size - offset, Charsets.UTF_8)
+    if (text.isBlank()) return emptyList()
+    val bodyLines = text.lines()
+    return if (truncated) {
+        listOf("... (truncated to last ${maxBytes / 1024} KB)") + bodyLines
+    } else {
+        bodyLines
     }
 }
 

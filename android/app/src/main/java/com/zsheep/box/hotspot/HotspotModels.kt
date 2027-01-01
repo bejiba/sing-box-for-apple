@@ -1477,8 +1477,9 @@ object HotspotConfigPreprocessor {
                         if (mtu > 1500) {
                             warnings.add("TUN mtu=$mtu exceeds 1500; 1400-1500 is recommended in ROOT_HYBRID_DIRECT to avoid Wi-Fi/5G UDP fragmentation.")
                         }
-                        if (obj.optString("stack", "").equals("gvisor", ignoreCase = true)) {
-                            warnings.add("TUN stack=gvisor has higher UDP/QUIC CPU overhead in ROOT_HYBRID_DIRECT; system or mixed is recommended.")
+                        val tunStack = obj.optString("stack", "").trim().lowercase()
+                        if (tunStack == "gvisor" || tunStack == "mixed") {
+                            warnings.add("TUN stack=$tunStack is unavailable without with_gvisor; sing-box falls back to the built-in go stack (stack option is deprecated in v1.15).")
                         }
                     }
 
@@ -1697,8 +1698,11 @@ object HotspotConfigPreprocessor {
             if (!tunObj.has("strict_route")) {
                 tunObj.put("strict_route", false)
             }
-            if (!tunObj.has("stack") || tunObj.optString("stack", "").isBlank()) {
+            val currentStack = tunObj.optString("stack", "").trim()
+            if (currentStack.isEmpty()) {
                 tunObj.put("stack", "system")
+            } else if (currentStack.equals("gvisor", ignoreCase = true) || currentStack.equals("mixed", ignoreCase = true)) {
+                warnings.add("TUN stack=${currentStack.lowercase()} is unavailable without with_gvisor; sing-box falls back to the built-in go stack (stack option is deprecated in v1.15).")
             }
             if (!tunObj.has("address") && !tunObj.has("inet4_address")) {
                 tunObj.put("address", JSONArray().put("172.19.0.1/30"))

@@ -417,11 +417,39 @@ class SurgeStyleStore private constructor(context: Context) {
         encodeDefaults = true
     }
 
+    private var cachedRoot: AdvancedRootFile? = null
+    private var cachedExists: Boolean = false
+    private var cachedLastModified: Long = -1L
+    private var cachedLength: Long = -1L
+
     private fun loadRootLocked(): AdvancedRootFile {
-        if (!file.exists()) return AdvancedRootFile()
-        return runCatching {
+        val exists = file.exists()
+        val lastModified = if (exists) file.lastModified() else -1L
+        val length = if (exists) file.length() else -1L
+        val cached = cachedRoot
+        if (cached != null &&
+            cachedExists == exists &&
+            cachedLastModified == lastModified &&
+            cachedLength == length
+        ) {
+            return cached
+        }
+        if (!exists) {
+            val empty = AdvancedRootFile()
+            cachedRoot = empty
+            cachedExists = false
+            cachedLastModified = -1L
+            cachedLength = -1L
+            return empty
+        }
+        val decoded = runCatching {
             jsonCodec.decodeFromString<AdvancedRootFile>(file.readText(Charsets.UTF_8))
         }.getOrElse { AdvancedRootFile() }
+        cachedRoot = decoded
+        cachedExists = true
+        cachedLastModified = lastModified
+        cachedLength = length
+        return decoded
     }
 
     private fun saveRootLocked(root: AdvancedRootFile) {
@@ -434,8 +462,21 @@ class SurgeStyleStore private constructor(context: Context) {
         )
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(jsonCodec.encodeToString(sanitized), Charsets.UTF_8)
-        tmp.renameTo(file)
+        try {
+            tmp.writeText(jsonCodec.encodeToString(sanitized), Charsets.UTF_8)
+            val renamed = tmp.renameTo(file)
+            if (renamed) {
+                cachedRoot = sanitized
+                cachedExists = true
+                cachedLastModified = file.lastModified()
+                cachedLength = file.length()
+            } else {
+                cachedRoot = null
+            }
+        } catch (err: Throwable) {
+            cachedRoot = null
+            throw err
+        }
     }
 
     fun mitmSettings(profileId: Long): MitMSettings = synchronized(lock) {

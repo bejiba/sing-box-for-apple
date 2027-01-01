@@ -225,6 +225,25 @@ public enum SubnetConfigPreprocessor {
             didMutate = true
         }
 
+        if let inbounds = root["inbounds"] as? [[String: Any]] {
+            for inbound in inbounds {
+                guard (inbound["type"] as? String)?.lowercased() == "tun" else {
+                    continue
+                }
+                if let stack = inbound["stack"] as? String {
+                    let normalizedStack = stack.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if normalizedStack == "gvisor" || normalizedStack == "mixed" {
+                        warnings.append("TUN stack=\(normalizedStack) is unavailable without with_gvisor; sing-box falls back to the built-in go stack (stack option is deprecated in v1.15).")
+                    }
+                }
+                #if os(iOS) || os(tvOS)
+                    if let mtu = inbound["mtu"] as? Int, mtu > 4064 {
+                        warnings.append("TUN mtu=\(mtu) exceeds Network Extension default 4064; this increases buffer pool memory and may reduce throughput.")
+                    }
+                #endif
+            }
+        }
+
         guard didMutate else {
             return InjectionResult(kernelJSON: stripped.sanitizedJSON, injectedTags: injectedTags, warnings: warnings)
         }

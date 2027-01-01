@@ -63,8 +63,42 @@ public extension FilePath {
         try? message.write(to: serviceErrorURL, atomically: true, encoding: .utf8)
     }
 
+    static func readFileTail(at url: URL, maxBytes: Int = 128 * 1024) -> String? {
+        guard maxBytes > 0, let handle = try? FileHandle(forReadingFrom: url) else {
+            return nil
+        }
+        defer { try? handle.close() }
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard fileSize > 0 else {
+            return nil
+        }
+        let maxU64 = UInt64(maxBytes)
+        let truncated = fileSize > maxU64
+        let startOffset = truncated ? (fileSize - maxU64) : 0
+        do {
+            try handle.seek(toOffset: startOffset)
+        } catch {
+            return nil
+        }
+        let rawData = (try? handle.read(upToCount: maxBytes)) ?? Data()
+        guard !rawData.isEmpty else {
+            return nil
+        }
+        var slice = rawData[...]
+        if truncated {
+            // Advance past any split leading UTF-8 continuation bytes (10xxxxxx).
+            var skipped = 0
+            while skipped < 3, let first = slice.first, (first & 0xC0) == 0x80 {
+                slice = slice.dropFirst()
+                skipped += 1
+            }
+        }
+        let text = String(decoding: slice, as: UTF8.self)
+        return truncated ? "... (truncated to last \(maxBytes / 1024) KB)\n" + text : text
+    }
+
     static func readServiceError(clearAfterRead: Bool = true) -> String? {
-        guard let content = try? String(contentsOf: serviceErrorURL, encoding: .utf8) else {
+        guard let content = readFileTail(at: serviceErrorURL, maxBytes: 64 * 1024) else {
             return nil
         }
         if clearAfterRead {

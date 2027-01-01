@@ -1283,8 +1283,10 @@ class RootHotspotManager(context: Context) {
         runCatching { logFile.writeBytes(bytes) }
     }
 
+    private val ansiEscapeRegex = Regex("\u001B\\[[0-9;]*[A-Za-z]")
+
     private fun cleanHelperLog(raw: String): String {
-        val stripped = raw.replace(Regex("\u001B\\[[0-9;]*[A-Za-z]"), "").trim()
+        val stripped = raw.replace(ansiEscapeRegex, "").trim()
         return if (stripped.length > 600) stripped.takeLast(600) else stripped
     }
 
@@ -1302,7 +1304,26 @@ class RootHotspotManager(context: Context) {
     private fun readHelperLogTail(): String = runCatching {
         val f = helperLogFile()
         if (!f.exists()) return@runCatching "no helper log"
-        cleanHelperLog(f.readText(Charsets.UTF_8)).ifEmpty { "helper log empty" }
+        val len = f.length()
+        if (len <= 0L) return@runCatching "helper log empty"
+        val maxBytes = 16 * 1024
+        val truncated = len > maxBytes
+        val start = if (truncated) len - maxBytes else 0L
+        val toRead = (len - start).toInt().coerceIn(0, maxBytes)
+        val bytes = RandomAccessFile(f, "r").use { raf ->
+            raf.seek(start)
+            val buf = ByteArray(toRead)
+            raf.readFully(buf)
+            buf
+        }
+        var offset = 0
+        if (truncated) {
+            while (offset < 3 && offset < bytes.size && (bytes[offset].toInt() and 0xC0) == 0x80) {
+                offset++
+            }
+        }
+        val raw = String(bytes, offset, bytes.size - offset, Charsets.UTF_8)
+        cleanHelperLog(raw).ifEmpty { "helper log empty" }
     }.getOrDefault("unable to read helper log")
 
     private suspend fun runCleanupFileLocked(logger: (String) -> Unit) {

@@ -94,6 +94,7 @@ public class CommandClient: ObservableObject {
     private var logGeneration: UInt64 = 0
     private var lastLogFlushTime: TimeInterval = 0
     private var pendingLogFlushWorkItem: DispatchWorkItem?
+    private var pendingDisconnectWorkItem: DispatchWorkItem?
     private static let logEmitThrottleInterval: TimeInterval = 0.15
 
     private static let ansiEscapeRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -123,6 +124,7 @@ public class CommandClient: ObservableObject {
     }
 
     public func connect() {
+        cancelScheduledDisconnect()
         if isConnected {
             return
         }
@@ -134,7 +136,26 @@ public class CommandClient: ObservableObject {
         }
     }
 
+    public func scheduleDisconnectIfIdle(after delay: TimeInterval = 0.25) {
+        cancelScheduledDisconnect()
+        guard !hasActiveDetailConsumer else { return }
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingDisconnectWorkItem = nil
+            guard !self.hasActiveDetailConsumer else { return }
+            self.disconnect(clearState: false)
+        }
+        pendingDisconnectWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    public func cancelScheduledDisconnect() {
+        pendingDisconnectWorkItem?.cancel()
+        pendingDisconnectWorkItem = nil
+    }
+
     public func disconnect(clearState: Bool = false) {
+        cancelScheduledDisconnect()
         if let connectTask {
             connectTask.cancel()
             self.connectTask = nil
@@ -197,6 +218,9 @@ public class CommandClient: ObservableObject {
     }
 
     public func setConnectionsDetailActive(_ active: Bool) {
+        if active {
+            cancelScheduledDisconnect()
+        }
         isConnectionsDetailRequested = active
         let state = connectionStateFilter
         let sort = connectionSort
@@ -217,11 +241,20 @@ public class CommandClient: ObservableObject {
     }
 
     public func setDNSCacheDetailActive(_ active: Bool) {
+        if active {
+            cancelScheduledDisconnect()
+        }
         isDNSCacheDetailRequested = active
         processingQueue.async { [weak self] in
             guard let self else { return }
             self.isDNSCacheDetailActive = active
-            guard active else { return }
+            guard active else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isDNSCacheDetailRequested else { return }
+                    self.dnsCacheRecords = []
+                }
+                return
+            }
             let sorted = self.dnsCacheMap.values.sorted { $0.lastSeen > $1.lastSeen }
             self.dnsCacheDirty = false
             self.lastDNSFlushTime = CFAbsoluteTimeGetCurrent()

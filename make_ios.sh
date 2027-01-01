@@ -4,7 +4,7 @@ set -euo pipefail
 XCODEPROJ_NAME="sing-box"
 APPLICATION_NAME="sing-box"
 SCHEME_NAME="SFI"
-BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Debug}"
+BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Release}"
 SING_BOX_REF="${SING_BOX_REF:-v1.15.0-beta.7}"
 WORKSPACE_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -22,14 +22,16 @@ if [ ! -f "Frameworks/Libbox/Package.swift" ] || [ ! -d "Frameworks/Libbox/CLibb
       cp -R "${SING_TUN_DIR}" /tmp/sing-tun-core
       chmod -R u+w /tmp/sing-tun-core
       git -C /tmp/sing-tun-core init -q
-      if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" 2>/dev/null; then
+      if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"; then
         git -C /tmp/sing-tun-core apply "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"
         go mod edit -replace "github.com/sagernet/sing-tun=/tmp/sing-tun-core"
       else
-        echo "Warning: skipping patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}." >&2
+        echo "Error: failed to apply patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}." >&2
+        exit 1
       fi
     else
-      echo "Warning: could not locate module directory for sing-tun=${SING_TUN_VER}; skipping patch." >&2
+      echo "Error: could not locate module directory for sing-tun=${SING_TUN_VER}." >&2
+      exit 1
     fi
   fi
   if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then

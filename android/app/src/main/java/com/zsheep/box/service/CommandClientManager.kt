@@ -383,6 +383,9 @@ class BoxCommandClient(
         if (active && enableObservedDNS) {
             lastDnsEmitMs = SystemClock.elapsedRealtime()
             _dnsCacheRecords.value = dnsAggregator.snapshot()
+        } else if (!active) {
+            lastDnsEmitMs = 0L
+            _dnsCacheRecords.value = emptyList()
         }
     }
 
@@ -473,7 +476,8 @@ class BoxCommandClient(
         _isConnected.value = true
         val pollIntervalMs = when (type) {
             BoxCommandType.LOG -> 1_500L
-            BoxCommandType.GROUPS, BoxCommandType.CLASH_MODE -> 2_000L
+            BoxCommandType.GROUPS -> 3_000L
+            BoxCommandType.CLASH_MODE -> 5_000L
             BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> ClashConnectionsHub.BASE_POLL_INTERVAL_MS
         }
         while (currentCoroutineContext().isActive && (ClashApiClient.isActive() || VpnController.isRootSingleCoreActive())) {
@@ -536,7 +540,9 @@ class BoxCommandClient(
             }
             if (effectiveSelected != group.selected) group.copy(selected = effectiveSelected) else group
         }
-        _groups.value = merged
+        if (_groups.value != merged) {
+            _groups.value = merged
+        }
     }
 
     private suspend fun pollClashMode() {
@@ -729,7 +735,7 @@ class BoxCommandClient(
             jumpedToTail = true
         }
 
-        val toRead = (len - effectiveOffset).coerceAtMost(512L * 1024L).toInt()
+        val toRead = (len - effectiveOffset).coerceAtMost(128L * 1024L).toInt()
         if (toRead <= 0) {
             if (truncated) {
                 synchronized(logLock) {

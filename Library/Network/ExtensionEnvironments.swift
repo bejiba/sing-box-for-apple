@@ -39,8 +39,22 @@ public class ExtensionEnvironments: ObservableObject {
         }
     }
 
+    private var logRetentionCount = 0
+
+    public func retainLog() {
+        logRetentionCount += 1
+        connectLog()
+    }
+
+    public func releaseLog() {
+        logRetentionCount = max(0, logRetentionCount - 1)
+        if logRetentionCount == 0 {
+            logClient.disconnect(clearState: false)
+        }
+    }
+
     public func connectLog() {
-        guard let profile = extensionProfile else {
+        guard logRetentionCount > 0, let profile = extensionProfile else {
             return
         }
         if profile.status.isConnectedStrict, !logClient.isConnected {

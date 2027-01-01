@@ -34,13 +34,27 @@ public struct LogView: View {
             }
         }
 
+        @Environment(\.scenePhase) private var scenePhase
         @EnvironmentObject private var environments: ExtensionEnvironments
         @EnvironmentObject private var logClient: Library.CommandClient
         @State private var searchText = ""
         @State private var levelFilter: LogLevelFilter = .all
         @State private var pauseAutoScroll = false
         @State private var lastServiceError: String?
+        @State private var isRetainingLog = false
         private let logFont = Font.system(.caption2, design: .monospaced)
+
+        private func acquireLogIfNeeded() {
+            guard !ApplicationLibrary.inPreview, !isRetainingLog else { return }
+            isRetainingLog = true
+            environments.retainLog()
+        }
+
+        private func releaseLogIfHeld() {
+            guard isRetainingLog else { return }
+            isRetainingLog = false
+            environments.releaseLog()
+        }
 
         private var filteredLogs: [LogLineItem] {
             let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,18 +107,42 @@ public struct LogView: View {
                 #endif
                 .onAppear {
                     if !ApplicationLibrary.inPreview {
-                        environments.connectLog()
-                        lastServiceError = FilePath.readServiceError(clearAfterRead: false)
+                        if scenePhase != .background {
+                            acquireLogIfNeeded()
+                        }
+                        refreshServiceErrorAsync()
+                    }
+                }
+                .onDisappear {
+                    releaseLogIfHeld()
+                }
+                .onChangeCompat(of: scenePhase) { newPhase in
+                    guard !ApplicationLibrary.inPreview else { return }
+                    if newPhase == .active {
+                        acquireLogIfNeeded()
+                    } else if newPhase == .background {
+                        releaseLogIfHeld()
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name.NEVPNStatusDidChange)) { _ in
                     if !ApplicationLibrary.inPreview {
                         DispatchQueue.main.async {
-                            environments.connectLog()
-                            lastServiceError = FilePath.readServiceError(clearAfterRead: false)
+                            if isRetainingLog {
+                                environments.connectLog()
+                            }
+                            refreshServiceErrorAsync()
                         }
                     }
                 }
+        }
+
+        private func refreshServiceErrorAsync() {
+            Task.detached(priority: .utility) {
+                let message = FilePath.readServiceError(clearAfterRead: false)
+                await MainActor.run {
+                    lastServiceError = message
+                }
+            }
         }
 
         @ViewBuilder
@@ -141,9 +179,7 @@ public struct LogView: View {
                     if logClient.isConnected {
                         Text(logClient.logList.isEmpty ? "Empty logs" : "No matching logs")
                     } else {
-                        Text("Service not started").onAppear {
-                            environments.connectLog()
-                        }
+                        Text("Service not started")
                         if let lastServiceError, !lastServiceError.isEmpty {
                             Text(lastServiceError)
                                 .font(logFont)

@@ -5,7 +5,7 @@ public struct ProfileOverrideView: View {
     @State private var isLoading = true
     @State private var excludeDefaultRoute = false
     @State private var autoRouteUseSubRangesByDefault = false
-    @State private var excludeAPNsRoute = false
+    @State private var excludeAPNsRoute = true
 
     public init() {}
     public var body: some View {

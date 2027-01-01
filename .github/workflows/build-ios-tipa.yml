@@ -13,7 +13,7 @@ on:
       configuration:
         description: "Xcode build configuration"
         required: false
-        default: "Debug"
+        default: "Release"
         type: choice
         options:
           - Debug
@@ -46,7 +46,7 @@ jobs:
       XCODEPROJ_NAME: sing-box
       APPLICATION_NAME: sing-box
       SCHEME_NAME: SFI
-      BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Debug' }}
+      BUILD_CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
       LIBBOX_URL: ${{ github.event.inputs.libbox_url || vars.LIBBOX_XCFRAMEWORK_URL || secrets.LIBBOX_XCFRAMEWORK_URL }}
       SING_BOX_REF: ${{ github.event.inputs.sing_box_ref || vars.SING_BOX_REF || 'v1.15.0-beta.7' }}
 
@@ -123,14 +123,16 @@ jobs:
                 cp -R "${SING_TUN_DIR}" /tmp/sing-tun-core
                 chmod -R u+w /tmp/sing-tun-core
                 git -C /tmp/sing-tun-core init -q
-                if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" 2>/dev/null; then
+                if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"; then
                   git -C /tmp/sing-tun-core apply "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"
                   go mod edit -replace "github.com/sagernet/sing-tun=/tmp/sing-tun-core"
                 else
-                  echo "::warning::Skipping patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER} (patch check failed)."
+                  echo "::error::Failed to apply patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}."
+                  exit 1
                 fi
               else
-                echo "::warning::Could not locate downloaded module directory for sing-tun=${SING_TUN_VER}; skipping patch."
+                echo "::error::Could not locate downloaded module directory for sing-tun=${SING_TUN_VER}."
+                exit 1
               fi
             fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then
@@ -297,7 +299,7 @@ jobs:
       - name: Download iOS artifacts
         uses: actions/download-artifact@v4
         with:
-          name: SFI-iOS-${{ github.event.inputs.configuration || 'Debug' }}
+          name: SFI-iOS-${{ github.event.inputs.configuration || 'Release' }}
           path: packages
 
       - name: Attach artifacts to GitHub Release (on tag push)

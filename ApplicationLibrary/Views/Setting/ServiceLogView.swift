@@ -8,6 +8,7 @@ public struct ServiceLogView: View {
 
     @State private var isLoading = true
     @State private var content = ""
+    @State private var lines: [String] = []
     @State private var alert: Alert?
 
     private let logFont = Font.system(.caption, design: .monospaced)
@@ -27,9 +28,13 @@ public struct ServiceLogView: View {
                     Text("Empty content")
                 } else {
                     ScrollView {
-                        Text(content)
-                            .font(logFont)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { item in
+                                Text(item.element)
+                                    .font(logFont)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
+                        }
                     }
                     .padding()
                 }
@@ -81,7 +86,7 @@ public struct ServiceLogView: View {
         }
         for fileName in Self.crashReportFileNames {
             let fileURL = FilePath.workingDirectory.appendingPathComponent(fileName)
-            if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+            if let text = FilePath.readFileTail(at: fileURL, maxBytes: 64 * 1024) {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     sections.append("=== \(fileName) ===\n" + trimmed)
@@ -97,7 +102,7 @@ public struct ServiceLogView: View {
             let sortedEntries = entries.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(5)
             for entry in sortedEntries {
                 let goLogURL = entry.appendingPathComponent("go.log")
-                if let text = try? String(contentsOf: goLogURL, encoding: .utf8) {
+                if let text = FilePath.readFileTail(at: goLogURL, maxBytes: 64 * 1024) {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
                         sections.append("=== crash_reports/\(entry.lastPathComponent)/go.log ===\n" + trimmed)
@@ -107,7 +112,7 @@ public struct ServiceLogView: View {
         }
         for legacyName in ["stderr.log", "stderr.log.old"] {
             let legacyURL = FilePath.cacheDirectory.appendingPathComponent(legacyName)
-            if let text = try? String(contentsOf: legacyURL, encoding: .utf8) {
+            if let text = FilePath.readFileTail(at: legacyURL, maxBytes: 64 * 1024) {
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     sections.append("=== \(legacyName) ===\n" + trimmed)
@@ -131,8 +136,10 @@ public struct ServiceLogView: View {
             #endif
             content = deviceInfo + "\n" + content
         }
-        await MainActor.run { [content] in
+        let splitLines = content.isEmpty ? [] : content.components(separatedBy: .newlines)
+        await MainActor.run { [content, splitLines] in
             self.content = content
+            self.lines = splitLines
             isLoading = false
         }
     }

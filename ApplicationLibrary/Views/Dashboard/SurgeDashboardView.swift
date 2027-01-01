@@ -100,9 +100,7 @@
             .onDisappear {
                 statusClient.disconnect()
                 clashModeClient.disconnect()
-                if !connectionsClient.hasActiveDetailConsumer {
-                    connectionsClient.disconnect()
-                }
+                connectionsClient.scheduleDisconnectIfIdle()
             }
             .onChangeCompat(of: scenePhase) { newValue in
                 if newValue == .active {
@@ -119,7 +117,6 @@
                     statusClient.connect()
                     clashModeClient.connect()
                     connectionsClient.connect()
-                    environments.connectLog()
                 } else if !newStatus.isConnected {
                     statusClient.disconnect(clearState: true)
                     clashModeClient.disconnect(clearState: true)
@@ -524,7 +521,6 @@
                 statusClient.connect()
                 clashModeClient.connect()
                 connectionsClient.connect()
-                environments.connectLog()
             }
         }
 
@@ -535,7 +531,6 @@
                         try await profile.stop()
                     } else {
                         try await profile.start()
-                        await environments.logClient.connect()
                     }
                 } catch {
                     await MainActor.run {
@@ -614,6 +609,7 @@
 
     @MainActor
     private struct DNSCacheView: View {
+        @Environment(\.scenePhase) private var scenePhase
         @EnvironmentObject private var profile: ExtensionProfile
         @ObservedObject var connectionsClient: Library.CommandClient
         let isConnected: Bool
@@ -750,13 +746,25 @@
             .navigationBarTitleDisplayMode(.inline)
             .alertBinding($alert)
             .onAppear {
-                connectionsClient.setDNSCacheDetailActive(true)
-                if isConnected {
-                    connectionsClient.connect()
+                if scenePhase != .background {
+                    connectionsClient.setDNSCacheDetailActive(true)
+                    if isConnected, !connectionsClient.isConnected {
+                        connectionsClient.connect()
+                    }
                 }
             }
             .onDisappear {
                 connectionsClient.setDNSCacheDetailActive(false)
+            }
+            .onChangeCompat(of: scenePhase) { newPhase in
+                if newPhase == .active {
+                    connectionsClient.setDNSCacheDetailActive(true)
+                    if isConnected, !connectionsClient.isConnected {
+                        connectionsClient.connect()
+                    }
+                } else if newPhase == .background {
+                    connectionsClient.setDNSCacheDetailActive(false)
+                }
             }
         }
 

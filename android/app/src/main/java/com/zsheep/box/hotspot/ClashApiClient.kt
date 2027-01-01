@@ -12,11 +12,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicReference
@@ -51,6 +53,26 @@ data class ClashConfigSnapshot(
  * in single-core mode (only libsingbox_root.so running, no libbox CommandServer).
  */
 object ClashApiClient {
+    private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+    private const val MAX_LINE_BYTES = 16 * 1024
+    private const val MAX_IDLE_SOCKETS = 2
+    private const val IDLE_SOCKET_TTL_MS = 15_000L
+
+    private class PooledSocket(
+        val host: String,
+        val port: Int,
+        val socket: Socket,
+        val input: BufferedInputStream,
+        val lastUsedMs: Long,
+    ) {
+        fun closeQuietly() {
+            runCatching { socket.close() }
+        }
+    }
+
+    private val poolLock = Any()
+    private val idleSockets = ArrayDeque<PooledSocket>()
+
     private val activeRef = AtomicReference<ClashApiEndpoint?>(null)
     private val FRACTIONAL_SECONDS_REGEX = Regex("(\\.\\d{3})\\d+")
     private val TZ_OFFSET_REGEX = Regex("([+-]\\d{2}):(\\d{2})$")
@@ -67,15 +89,21 @@ object ClashApiClient {
 
     fun setActiveEndpoint(port: Int, secret: String, host: String = "127.0.0.1") {
         val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
+        val prev = activeRef.get()
         if (HotspotInterfaceMatcher.isValidPort(port)) {
+            if (prev == null || prev.host != cleanHost || prev.port != port) {
+                closeIdleSockets()
+            }
             activeRef.set(ClashApiEndpoint(port, secret, cleanHost))
         } else {
             activeRef.set(null)
+            closeIdleSockets()
         }
     }
 
     fun clearActiveEndpoint() {
         activeRef.set(null)
+        closeIdleSockets()
     }
 
     fun activeEndpoint(): ClashApiEndpoint? = activeRef.get()
@@ -85,6 +113,72 @@ object ClashApiClient {
     fun formatHostHeader(host: String, port: Int): String {
         val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
         return if (cleanHost.contains(':')) "[$cleanHost]:$port" else "$cleanHost:$port"
+    }
+
+    private fun closeIdleSockets() {
+        val toClose: List<PooledSocket>
+        synchronized(poolLock) {
+            toClose = idleSockets.toList()
+            idleSockets.clear()
+        }
+        toClose.forEach { it.closeQuietly() }
+    }
+
+    private fun acquireSocket(host: String, port: Int, timeoutMs: Int): Pair<PooledSocket, Boolean> {
+        val now = System.currentTimeMillis()
+        val stale = ArrayList<PooledSocket>()
+        var reused: PooledSocket? = null
+        synchronized(poolLock) {
+            val it = idleSockets.iterator()
+            while (it.hasNext()) {
+                val candidate = it.next()
+                val expired = now - candidate.lastUsedMs > IDLE_SOCKET_TTL_MS || candidate.socket.isClosed || !candidate.socket.isConnected
+                if (expired) {
+                    it.remove()
+                    stale.add(candidate)
+                } else if (reused == null && candidate.host == host && candidate.port == port) {
+                    it.remove()
+                    reused = candidate
+                }
+            }
+        }
+        stale.forEach { it.closeQuietly() }
+        val picked = reused
+        if (picked != null) {
+            picked.socket.soTimeout = timeoutMs
+            return picked to true
+        }
+        val sock = Socket()
+        try {
+            sock.soTimeout = timeoutMs
+            sock.tcpNoDelay = true
+            sock.connect(InetSocketAddress(host, port), timeoutMs.coerceAtMost(1000))
+            val ins = BufferedInputStream(sock.getInputStream(), 8192)
+            return PooledSocket(host, port, sock, ins, now) to false
+        } catch (err: Throwable) {
+            runCatching { sock.close() }
+            throw err
+        }
+    }
+
+    private fun releaseSocket(conn: PooledSocket, keepAlive: Boolean) {
+        if (!keepAlive || conn.socket.isClosed || !conn.socket.isConnected) {
+            conn.closeQuietly()
+            return
+        }
+        val active = activeRef.get()
+        if (active == null || active.host != conn.host || active.port != conn.port) {
+            conn.closeQuietly()
+            return
+        }
+        var evicted: PooledSocket? = null
+        synchronized(poolLock) {
+            if (idleSockets.size >= MAX_IDLE_SOCKETS) {
+                evicted = idleSockets.removeFirst()
+            }
+            idleSockets.addLast(PooledSocket(conn.host, conn.port, conn.socket, conn.input, System.currentTimeMillis()))
+        }
+        evicted?.closeQuietly()
     }
 
     fun request(
@@ -103,65 +197,104 @@ object ClashApiClient {
         val cleanHost = host.trim().removePrefix("[").removeSuffix("]").ifEmpty { "127.0.0.1" }
         val hostHeader = formatHostHeader(cleanHost, port)
         val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
-        Socket().use { sock ->
-            sock.soTimeout = timeoutMs
-            sock.connect(InetSocketAddress(cleanHost, port), timeoutMs.coerceAtMost(1000))
-            val header = buildString {
-                append("$method $path HTTP/1.1\r\n")
-                append("Host: $hostHeader\r\n")
-                if (secret.isNotEmpty()) {
-                    append("Authorization: Bearer $secret\r\n")
-                }
-                if (bodyBytes != null) {
-                    append("Content-Type: application/json\r\n")
-                    append("Content-Length: ${bodyBytes.size}\r\n")
-                }
-                append("Connection: close\r\n\r\n")
-            }.toByteArray(Charsets.UTF_8)
-            val out = sock.getOutputStream()
-            out.write(header)
+        val header = buildString {
+            append("$method $path HTTP/1.1\r\n")
+            append("Host: $hostHeader\r\n")
+            if (secret.isNotEmpty()) {
+                append("Authorization: Bearer $secret\r\n")
+            }
             if (bodyBytes != null) {
-                out.write(bodyBytes)
+                append("Content-Type: application/json\r\n")
+                append("Content-Length: ${bodyBytes.size}\r\n")
             }
-            out.flush()
+            append("Connection: keep-alive\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
 
-            val ins = BufferedInputStream(sock.getInputStream(), 8192)
-            val headerText = readHeaders(ins)
-                ?: return@runCatching ClashApiResult(false, -1, detail = "empty HTTP response")
-            val headerLines = headerText.split("\r\n")
-            val statusLine = headerLines.firstOrNull().orEmpty()
-            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
-
-            val ok = code in 200..299
-            if (!readBody && ok) {
-                return@runCatching ClashApiResult(true, code)
-            }
-
-            var contentLength = -1
-            var isChunked = false
-            for (line in headerLines.drop(1)) {
-                val idx = line.indexOf(':')
-                if (idx <= 0) continue
-                val name = line.substring(0, idx).trim().lowercase(Locale.US)
-                val value = line.substring(idx + 1).trim()
-                if (name == "content-length") {
-                    contentLength = value.toIntOrNull() ?: -1
-                } else if (name == "transfer-encoding" && value.lowercase(Locale.US).contains("chunked")) {
-                    isChunked = true
+        var attempt = 0
+        while (true) {
+            attempt++
+            val (conn, reused) = acquireSocket(cleanHost, port, timeoutMs)
+            var keepAlive = false
+            try {
+                val out = conn.socket.getOutputStream()
+                out.write(header)
+                if (bodyBytes != null) {
+                    out.write(bodyBytes)
                 }
-            }
+                out.flush()
 
-            val rawBody = when {
-                code == 204 || code == 304 -> ""
-                isChunked -> readChunkedBody(ins)
-                contentLength >= 0 -> readFixedBody(ins, contentLength)
-                else -> readAllRemaining(ins)
-            }
+                val headerText = readHeaders(conn.input)
+                if (headerText == null) {
+                    if (reused && attempt == 1) {
+                        conn.closeQuietly()
+                        continue
+                    }
+                    return@runCatching ClashApiResult(false, -1, detail = "empty HTTP response")
+                }
 
-            if (ok) {
-                ClashApiResult(true, code, body = rawBody)
-            } else {
-                ClashApiResult(false, code, body = rawBody, detail = rawBody.trim().take(200))
+                val headerLines = headerText.split("\r\n")
+                val statusLine = headerLines.firstOrNull().orEmpty()
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+
+                var contentLength = -1
+                var isChunked = false
+                var serverWantsClose = statusLine.startsWith("HTTP/1.0", ignoreCase = true)
+                for (line in headerLines.drop(1)) {
+                    val idx = line.indexOf(':')
+                    if (idx <= 0) continue
+                    val name = line.substring(0, idx).trim().lowercase(Locale.US)
+                    val value = line.substring(idx + 1).trim()
+                    if (name == "content-length") {
+                        contentLength = value.toIntOrNull() ?: -1
+                    } else if (name == "transfer-encoding" && value.lowercase(Locale.US).contains("chunked")) {
+                        isChunked = true
+                    } else if (name == "connection" && value.lowercase(Locale.US).contains("close")) {
+                        serverWantsClose = true
+                    }
+                }
+
+                val ok = code in 200..299
+                if (contentLength > MAX_BODY_BYTES) {
+                    return@runCatching ClashApiResult(false, -1, detail = "response body exceeds ${MAX_BODY_BYTES} bytes")
+                }
+
+                var fullyConsumed = false
+                val rawBody = when {
+                    code == 204 || code == 304 -> {
+                        fullyConsumed = true
+                        ""
+                    }
+                    !readBody && ok -> {
+                        if (contentLength == 0) fullyConsumed = true
+                        ""
+                    }
+                    isChunked -> {
+                        val (text, complete) = readChunkedBody(conn.input)
+                        fullyConsumed = complete
+                        text
+                    }
+                    contentLength >= 0 -> {
+                        val (text, complete) = readFixedBody(conn.input, contentLength)
+                        fullyConsumed = complete
+                        text
+                    }
+                    else -> readAllRemaining(conn.input)
+                }
+
+                keepAlive = !serverWantsClose && fullyConsumed
+                return@runCatching if (ok) {
+                    ClashApiResult(true, code, body = rawBody)
+                } else {
+                    ClashApiResult(false, code, body = rawBody, detail = rawBody.trim().take(200))
+                }
+            } catch (err: IOException) {
+                conn.closeQuietly()
+                if (reused && attempt == 1) {
+                    continue
+                }
+                throw err
+            } finally {
+                releaseSocket(conn, keepAlive)
             }
         }
     }.getOrElse { err ->
@@ -470,11 +603,17 @@ object ClashApiClient {
             if (b == '\n'.code) {
                 return buf.toString("UTF-8").removeSuffix("\r")
             }
+            if (buf.size() >= MAX_LINE_BYTES) {
+                throw IOException("HTTP line exceeds $MAX_LINE_BYTES bytes")
+            }
             buf.write(b)
         }
     }
 
-    private fun readFixedBody(ins: InputStream, length: Int): String {
+    private fun readFixedBody(ins: InputStream, length: Int): Pair<String, Boolean> {
+        if (length > MAX_BODY_BYTES) {
+            throw IOException("HTTP response body exceeds $MAX_BODY_BYTES bytes")
+        }
         val out = ByteArray(length)
         var offset = 0
         while (offset < length) {
@@ -482,29 +621,45 @@ object ClashApiClient {
             if (read <= 0) break
             offset += read
         }
-        return String(out, 0, offset, Charsets.UTF_8)
+        return String(out, 0, offset, Charsets.UTF_8) to (offset == length)
     }
 
-    private fun readChunkedBody(ins: InputStream): String {
+    private fun readChunkedBody(ins: InputStream): Pair<String, Boolean> {
         val out = ByteArrayOutputStream()
+        var complete = false
         while (true) {
             val sizeLine = readLineAscii(ins)?.trim() ?: break
             val semi = sizeLine.indexOf(';')
             val hex = if (semi >= 0) sizeLine.substring(0, semi).trim() else sizeLine
             val chunkSize = hex.toIntOrNull(16) ?: break
-            if (chunkSize == 0) break
+            if (chunkSize == 0) {
+                // Consume optional trailer lines until the terminating empty line.
+                while (true) {
+                    val trailer = readLineAscii(ins) ?: break
+                    if (trailer.isEmpty()) {
+                        complete = true
+                        break
+                    }
+                }
+                break
+            }
+            if (out.size() + chunkSize > MAX_BODY_BYTES) {
+                throw IOException("HTTP chunked response exceeds $MAX_BODY_BYTES bytes")
+            }
             var remaining = chunkSize
             val buf = ByteArray(minOf(remaining, 8192))
             while (remaining > 0) {
                 val read = ins.read(buf, 0, minOf(remaining, buf.size))
-                if (read <= 0) return out.toString("UTF-8")
+                if (read <= 0) return out.toString("UTF-8") to false
                 out.write(buf, 0, read)
                 remaining -= read
             }
             // Consume trailing CRLF
-            readLineAscii(ins)
+            if (readLineAscii(ins) == null) {
+                return out.toString("UTF-8") to false
+            }
         }
-        return out.toString("UTF-8")
+        return out.toString("UTF-8") to complete
     }
 
     private fun readAllRemaining(ins: InputStream): String {
@@ -513,6 +668,9 @@ object ClashApiClient {
         while (true) {
             val read = ins.read(buf)
             if (read <= 0) break
+            if (out.size() + read > MAX_BODY_BYTES) {
+                throw IOException("HTTP response body exceeds $MAX_BODY_BYTES bytes")
+            }
             out.write(buf, 0, read)
         }
         return out.toString("UTF-8")

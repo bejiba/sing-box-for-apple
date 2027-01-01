@@ -148,14 +148,16 @@ jobs:
                 cp -R "${SING_TUN_DIR}" /tmp/sing-tun-core
                 chmod -R u+w /tmp/sing-tun-core
                 git -C /tmp/sing-tun-core init -q
-                if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch" 2>/dev/null; then
+                if git -C /tmp/sing-tun-core apply --check "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"; then
                   git -C /tmp/sing-tun-core apply "${WORKSPACE_DIR}/patches/sing-tun-ios-buffer-pool.patch"
                   go mod edit -replace "github.com/sagernet/sing-tun=/tmp/sing-tun-core"
                 else
-                  echo "::warning::Skipping patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER} (patch check failed)."
+                  echo "::error::Failed to apply patches/sing-tun-ios-buffer-pool.patch for sing-tun=${SING_TUN_VER}."
+                  exit 1
                 fi
               else
-                echo "::warning::Could not locate downloaded module directory for sing-tun=${SING_TUN_VER}; skipping patch."
+                echo "::error::Could not locate downloaded module directory for sing-tun=${SING_TUN_VER}."
+                exit 1
               fi
             fi
             if [ -f "${WORKSPACE_DIR}/patches/sing-box-unified-delay.patch" ]; then

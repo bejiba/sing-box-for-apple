@@ -52,11 +52,6 @@ public struct MainView: View {
                 environments.postReload()
             }
         }
-        .onChangeCompat(of: selection) { value in
-            if value == .logs {
-                environments.connectLog()
-            }
-        }
         .onReceive(environments.openSettings) {
             selection = .settings
         }

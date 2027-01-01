@@ -177,6 +177,17 @@ object SubnetConfigPreprocessor {
             didMutate = true
         }
 
+        root.optJSONArray("inbounds")?.let { inboundsArr ->
+            for (i in 0 until inboundsArr.length()) {
+                val obj = inboundsArr.optJSONObject(i) ?: continue
+                if (!obj.optString("type", "").equals("tun", ignoreCase = true)) continue
+                val stack = obj.optString("stack", "").trim().lowercase()
+                if (stack == "gvisor" || stack == "mixed") {
+                    warnings.add("TUN stack=$stack is unavailable without with_gvisor; sing-box falls back to the built-in go stack (stack option is deprecated in v1.15).")
+                }
+            }
+        }
+
         if (!didMutate) {
             return InjectionResult(stripped.sanitizedJSON, injectedTags, warnings)
         }

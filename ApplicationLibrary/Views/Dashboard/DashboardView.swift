@@ -95,9 +95,6 @@ public struct DashboardView: View {
             .alertBinding($alert)
             .onAppear {
                 previousStatus = profile.status
-                if profile.status.isConnectedStrict {
-                    environments.connectLog()
-                }
                 if profile.status == .disconnected {
                     Task {
                         await checkServiceError()
@@ -107,9 +104,7 @@ public struct DashboardView: View {
             .onChangeCompat(of: profile.status) { newValue in
                 let oldStatus = previousStatus
                 previousStatus = newValue
-                if newValue.isConnectedStrict {
-                    environments.connectLog()
-                } else if !newValue.isConnected {
+                if !newValue.isConnected {
                     environments.logClient.disconnect(clearState: false)
                 }
                 if newValue == .disconnecting || newValue == .connected {

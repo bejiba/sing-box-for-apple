@@ -7,21 +7,23 @@ import android.app.NotificationManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
-import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
+import com.zsheep.box.data.db.ProfileRepository
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.service.ProfileUpdateWorker
 import com.zsheep.box.ui.viewmodel.DashboardRuntimeHolder
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.setup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 class BoxApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         initLibbox(this)
@@ -55,17 +57,16 @@ class BoxApplication : Application() {
     }
 
     private fun scheduleRemoteProfileUpdates() {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val request = PeriodicWorkRequestBuilder<ProfileUpdateWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .build()
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            ProfileUpdateWorker.WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request,
-        )
+        appScope.launch {
+            runCatching {
+                val profiles = ProfileRepository(this@BoxApplication).list()
+                ProfileUpdateWorker.syncSchedule(
+                    context = this@BoxApplication,
+                    profiles = profiles,
+                    policy = ExistingPeriodicWorkPolicy.KEEP,
+                )
+            }
+        }
     }
 
     companion object {
