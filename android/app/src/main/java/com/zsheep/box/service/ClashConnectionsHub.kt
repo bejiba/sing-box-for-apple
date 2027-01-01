@@ -166,9 +166,10 @@ internal object ClashConnectionsHub {
                     delay(nextDelayMs)
                 }
             } finally {
+                val selfJob = currentCoroutineContext()[Job]
                 val inactiveTargets: List<Subscription>
                 synchronized(lock) {
-                    if (pollJob === currentCoroutineContext()[Job]) {
+                    if (pollJob === selfJob) {
                         pollJob = null
                         lastSnapshot = null
                         lastElapsedMs = 0L
