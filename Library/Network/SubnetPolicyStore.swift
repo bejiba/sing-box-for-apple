@@ -66,10 +66,10 @@ public final class SubnetPolicyStore {
         guard let data = loadedData ?? (try? Data(contentsOf: url)),
               let decoded = try? decoder.decode([String: [SubnetGroupConfig]].self, from: data)
         else {
-            cachedPayload = [:]
-            cachedExists = meta.exists
-            cachedModDate = meta.modDate
-            cachedFileSize = meta.fileSize
+            cachedPayload = nil
+            cachedExists = false
+            cachedModDate = nil
+            cachedFileSize = -1
             return [:]
         }
         cachedPayload = decoded

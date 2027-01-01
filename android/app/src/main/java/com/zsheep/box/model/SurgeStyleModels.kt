@@ -444,7 +444,13 @@ class SurgeStyleStore private constructor(context: Context) {
         }
         val decoded = runCatching {
             jsonCodec.decodeFromString<AdvancedRootFile>(file.readText(Charsets.UTF_8))
-        }.getOrElse { AdvancedRootFile() }
+        }.getOrElse {
+            cachedRoot = null
+            cachedExists = false
+            cachedLastModified = -1L
+            cachedLength = -1L
+            return AdvancedRootFile()
+        }
         cachedRoot = decoded
         cachedExists = true
         cachedLastModified = lastModified

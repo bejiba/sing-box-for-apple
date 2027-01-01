@@ -47,7 +47,13 @@ class SubnetPolicyStore private constructor(context: Context) {
         }
         val decoded = runCatching {
             jsonCodec.decodeFromString<SubnetPolicyRootFile>(file.readText(Charsets.UTF_8))
-        }.getOrElse { SubnetPolicyRootFile() }
+        }.getOrElse {
+            cachedRoot = null
+            cachedExists = false
+            cachedLastModified = -1L
+            cachedLength = -1L
+            return SubnetPolicyRootFile()
+        }
         cachedRoot = decoded
         cachedExists = true
         cachedLastModified = lastModified

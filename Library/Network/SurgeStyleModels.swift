@@ -606,12 +606,11 @@ public final class SurgeStyleStore {
         guard let data = loadedData ?? (try? Data(contentsOf: fileURL)),
               let root = try? decoder.decode(AdvancedRootFile.self, from: data)
         else {
-            let fallback = AdvancedRootFile()
-            cachedRoot = fallback
-            cachedExists = meta.exists
-            cachedModDate = meta.modDate
-            cachedFileSize = meta.fileSize
-            return fallback
+            cachedRoot = nil
+            cachedExists = false
+            cachedModDate = nil
+            cachedFileSize = -1
+            return AdvancedRootFile()
         }
         cachedRoot = root
         cachedExists = meta.exists
