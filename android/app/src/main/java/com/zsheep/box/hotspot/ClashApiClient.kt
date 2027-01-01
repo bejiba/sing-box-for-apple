@@ -210,9 +210,7 @@ object ClashApiClient {
             append("Connection: keep-alive\r\n\r\n")
         }.toByteArray(Charsets.UTF_8)
 
-        var attempt = 0
-        while (true) {
-            attempt++
+        for (attempt in 1..2) {
             val (conn, reused) = acquireSocket(cleanHost, port, timeoutMs)
             var keepAlive = false
             try {
@@ -297,6 +295,7 @@ object ClashApiClient {
                 releaseSocket(conn, keepAlive)
             }
         }
+        ClashApiResult(false, -1, detail = "empty HTTP response")
     }.getOrElse { err ->
         ClashApiResult(false, -1, detail = err.message ?: err.javaClass.simpleName)
     }
