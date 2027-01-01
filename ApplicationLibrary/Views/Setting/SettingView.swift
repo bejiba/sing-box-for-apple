@@ -166,6 +166,21 @@ public struct SettingView: View {
             FormView {
                 #if os(macOS)
                     Tabs.app.navigationLink
+                    FormNavigationLink {
+                        GeneralSettingsView()
+                    } label: {
+                        Label("General Settings", systemImage: "list.bullet")
+                    }
+                    FormNavigationLink {
+                        ProfileReloadView()
+                    } label: {
+                        Label("Profile Reload", systemImage: "square.dashed.inset.filled")
+                    }
+                    FormNavigationLink {
+                        ExternalControllerView()
+                    } label: {
+                        Label("External Controller", systemImage: "puzzlepiece.extension.fill")
+                    }
                 #endif
                 ForEach([Tabs.core, Tabs.packetTunnel, Tabs.onDemandRules, Tabs.profileOverride]) { it in
                     it.navigationLink

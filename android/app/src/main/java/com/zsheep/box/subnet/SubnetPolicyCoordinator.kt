@@ -6,6 +6,7 @@ import io.nekohasekai.libbox.newStandaloneCommandClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +55,7 @@ class SubnetPolicyCoordinator(
 
     fun stop() {
         monitor.stop()
+        scope.coroutineContext.cancelChildren()
         synchronized(lock) {
             isActive = false
             groups = emptyList()

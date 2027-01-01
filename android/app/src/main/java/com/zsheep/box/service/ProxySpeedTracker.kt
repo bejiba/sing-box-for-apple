@@ -186,11 +186,13 @@ class DNSCacheAggregator(private val maxEntries: Int = 500) {
     @Synchronized
     fun mergeItems(items: List<ObservedDnsInput>): Int {
         if (items.isEmpty()) return map.size
+        var mutated = false
         for (item in items) {
             val key = item.domain.lowercase()
             val existing = map[key]
             if (existing != null) {
-                val targets = if (item.target.isNotEmpty() && item.target !in existing.targets) {
+                val targetsChanged = item.target.isNotEmpty() && item.target !in existing.targets
+                val targets = if (targetsChanged) {
                     val updatedTargets = ArrayList<String>(minOf(existing.targets.size + 1, 6))
                     updatedTargets.add(item.target)
                     val limit = minOf(existing.targets.size, 5)
@@ -201,15 +203,25 @@ class DNSCacheAggregator(private val maxEntries: Int = 500) {
                 } else {
                     existing.targets
                 }
+                val nextOutbound = item.outbound.ifEmpty { existing.outbound }
+                val nextRule = item.rule.ifEmpty { existing.rule }
                 val latest = max(existing.lastSeenMs, item.timestampMs)
                 val isNew = item.timestampMs > existing.lastSeenMs
-                map[key] = existing.copy(
-                    targets = targets,
-                    outbound = item.outbound.ifEmpty { existing.outbound },
-                    rule = item.rule.ifEmpty { existing.rule },
-                    queryCount = existing.queryCount + if (isNew) 1 else 0,
-                    lastSeenMs = latest,
-                )
+                if (targetsChanged ||
+                    nextOutbound != existing.outbound ||
+                    nextRule != existing.rule ||
+                    isNew ||
+                    latest != existing.lastSeenMs
+                ) {
+                    map[key] = existing.copy(
+                        targets = targets,
+                        outbound = nextOutbound,
+                        rule = nextRule,
+                        queryCount = existing.queryCount + if (isNew) 1 else 0,
+                        lastSeenMs = latest,
+                    )
+                    mutated = true
+                }
             } else {
                 map[key] = DNSCacheRecord(
                     domain = item.domain,
@@ -219,6 +231,7 @@ class DNSCacheAggregator(private val maxEntries: Int = 500) {
                     queryCount = 1,
                     lastSeenMs = item.timestampMs,
                 )
+                mutated = true
             }
         }
         if (map.size > maxEntries) {
@@ -228,10 +241,15 @@ class DNSCacheAggregator(private val maxEntries: Int = 500) {
                 .mapTo(HashSet()) { it.key }
             val iter = map.keys.iterator()
             while (iter.hasNext()) {
-                if (iter.next() !in keep) iter.remove()
+                if (iter.next() !in keep) {
+                    iter.remove()
+                    mutated = true
+                }
             }
         }
-        dirty = true
+        if (mutated) {
+            dirty = true
+        }
         return map.size
     }
 

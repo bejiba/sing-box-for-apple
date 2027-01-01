@@ -322,7 +322,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             observer?(path)
             let hasPhysicalInterface = path.status != .unsatisfied &&
                 Self.selectDefaultInterface(from: path, myInterface: myInterface) != nil
-            if hasPhysicalInterface {
+            if hasPhysicalInterface || path.status == .unsatisfied {
                 signalLock.lock()
                 let shouldSignal = !didSignal
                 didSignal = true
@@ -434,6 +434,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             return []
         }
         let kernelInterfaces = Self.readKernelInterfaceMap()
+        let defaultGateways = DefaultGatewayReader.readAllGateways()
         let defaultInterfaceName = Self.selectDefaultInterface(from: path, myInterface: myInterface)?.name
         let systemDNS = Self.readSystemDNSConfig()
 
@@ -451,7 +452,7 @@ public class ExtensionPlatformInterface: PlatformInterface, CommandServerHandler
             }
             let kernel = kernelInterfaces[it.name]
             let gatewayList: [String]
-            if let gw = DefaultGatewayReader.readGateway(forInterface: it.name), !gw.isEmpty {
+            if let gw = defaultGateways[it.name], !gw.isEmpty {
                 gatewayList = [gw]
             } else {
                 gatewayList = []

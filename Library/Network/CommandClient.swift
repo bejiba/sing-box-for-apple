@@ -69,11 +69,17 @@ public class CommandClient: ObservableObject {
     @Published public var proxyDownlinkSpeed: Int64 = 0
     @Published public var dnsCacheRecords: [DNSCacheRecord] = []
     @Published public var observedDNSDomainCount: Int = 0
+    public private(set) var isConnectionsDetailRequested = false
+    public private(set) var isDNSCacheDetailRequested = false
+    public var hasActiveDetailConsumer: Bool {
+        isConnectionsDetailRequested || isDNSCacheDetailRequested
+    }
 
     // State below is accessed strictly on processingQueue.
     private var workerRawConnections: Connections?
     private var workerStateFilter = ConnectionStateFilter.all
     private var workerSort = ConnectionSort.byDate
+    private var workerConnectionsDetailActive = false
     private var dnsCacheMap: [String: DNSCacheRecord] = [:]
     private let maxDNSCacheEntries = 500
     private var isDNSCacheDetailActive = false
@@ -85,6 +91,10 @@ public class CommandClient: ObservableObject {
     private var lastProxySampleTime: TimeInterval = 0
     private var logRingBuffer: [LogLineItem] = []
     private var nextLogSequence: UInt64 = 1
+    private var logGeneration: UInt64 = 0
+    private var lastLogFlushTime: TimeInterval = 0
+    private var pendingLogFlushWorkItem: DispatchWorkItem?
+    private static let logEmitThrottleInterval: TimeInterval = 0.15
 
     private static let ansiEscapeRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "\u{001B}\\[[0-9;]*[A-Za-z]"
@@ -94,10 +104,12 @@ public class CommandClient: ObservableObject {
         _ connectionType: ConnectionType,
         logMaxLines: Int = 200,
         initialStateFilter: ConnectionStateFilter? = nil,
-        trackObservedDNS: Bool = false
+        trackObservedDNS: Bool = false,
+        connectionsDetailActive: Bool = false
     ) {
         self.connectionType = connectionType
         self.logMaxLines = max(1, logMaxLines)
+        workerConnectionsDetailActive = connectionsDetailActive
         self.initialStateFilter = initialStateFilter
         self.trackObservedDNS = trackObservedDNS
         logList = []
@@ -152,7 +164,12 @@ public class CommandClient: ObservableObject {
             }
         } else if connectionType == .log, clearState {
             processingQueue.async { [weak self] in
-                self?.logRingBuffer.removeAll(keepingCapacity: false)
+                guard let self else { return }
+                self.pendingLogFlushWorkItem?.cancel()
+                self.pendingLogFlushWorkItem = nil
+                self.logGeneration &+= 1
+                self.lastLogFlushTime = 0
+                self.logRingBuffer.removeAll(keepingCapacity: false)
             }
             logList = []
         }
@@ -168,6 +185,10 @@ public class CommandClient: ObservableObject {
     public func clearLocalLogs() {
         processingQueue.async { [weak self] in
             guard let self else { return }
+            self.pendingLogFlushWorkItem?.cancel()
+            self.pendingLogFlushWorkItem = nil
+            self.logGeneration &+= 1
+            self.lastLogFlushTime = 0
             self.logRingBuffer.removeAll(keepingCapacity: true)
             DispatchQueue.main.async { [weak self] in
                 self?.logList = []
@@ -175,7 +196,28 @@ public class CommandClient: ObservableObject {
         }
     }
 
+    public func setConnectionsDetailActive(_ active: Bool) {
+        isConnectionsDetailRequested = active
+        let state = connectionStateFilter
+        let sort = connectionSort
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+            self.workerConnectionsDetailActive = active
+            self.workerStateFilter = state
+            self.workerSort = sort
+            guard active, let message = self.workerRawConnections else {
+                return
+            }
+            let items = message.query(Int32(ConnectionStateAll), Int32(ConnectionSortByDate), "", 0).items
+            let filtered = Self.buildFilteredConnections(from: items, stateFilter: state, sort: sort)
+            DispatchQueue.main.async { [weak self] in
+                self?.connections = filtered
+            }
+        }
+    }
+
     public func setDNSCacheDetailActive(_ active: Bool) {
+        isDNSCacheDetailRequested = active
         processingQueue.async { [weak self] in
             guard let self else { return }
             self.isDNSCacheDetailActive = active
@@ -212,7 +254,7 @@ public class CommandClient: ObservableObject {
             guard let self else { return }
             self.workerStateFilter = state
             self.workerSort = sort
-            guard let message = self.workerRawConnections else {
+            guard self.workerConnectionsDetailActive, let message = self.workerRawConnections else {
                 return
             }
             let items = message.query(Int32(ConnectionStateAll), Int32(ConnectionSortByDate), "", 0).items
@@ -300,6 +342,7 @@ public class CommandClient: ObservableObject {
         let nowAbs = CFAbsoluteTimeGetCurrent()
         let nowUnix = Date().timeIntervalSince1970
         let shouldTrackDNS = trackObservedDNS
+        let shouldBuildList = workerConnectionsDetailActive
 
         var activeCount = 0
         var proxySamples: [ProxyConnectionSample] = []
@@ -310,9 +353,13 @@ public class CommandClient: ObservableObject {
         }
 
         var seenIDs = Set<String>()
-        seenIDs.reserveCapacity(items.count)
-        var filtered: [Libbox.Connection] = []
-        filtered.reserveCapacity(items.count)
+        var filtered: [Libbox.Connection]?
+        if shouldBuildList {
+            seenIDs.reserveCapacity(items.count)
+            var list: [Libbox.Connection] = []
+            list.reserveCapacity(items.count)
+            filtered = list
+        }
 
         let stateFilter = workerStateFilter
         let sort = workerSort
@@ -355,51 +402,56 @@ public class CommandClient: ObservableObject {
                 }
             }
 
-            let matchesState: Bool
-            switch stateFilter {
-            case .all:
-                matchesState = true
-            case .active:
-                matchesState = !isClosed
-            case .closed:
-                matchesState = isClosed
-            }
-            if matchesState {
-                let stableID = conn.id.isEmpty
-                    ? "\(conn.network):\(conn.source):\(conn.destination):\(conn.createdAt)"
-                    : conn.id
-                if seenIDs.insert(stableID).inserted {
-                    filtered.append(conn)
+            if shouldBuildList {
+                let matchesState: Bool
+                switch stateFilter {
+                case .all:
+                    matchesState = true
+                case .active:
+                    matchesState = !isClosed
+                case .closed:
+                    matchesState = isClosed
+                }
+                if matchesState {
+                    let stableID = conn.id.isEmpty
+                        ? "\(conn.network):\(conn.source):\(conn.destination):\(conn.createdAt)"
+                        : conn.id
+                    if seenIDs.insert(stableID).inserted {
+                        filtered?.append(conn)
+                    }
                 }
             }
         }
 
-        filtered.sort { lhs, rhs in
-            switch sort {
-            case .byDate:
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt > rhs.createdAt
+        if var list = filtered {
+            list.sort { lhs, rhs in
+                switch sort {
+                case .byDate:
+                    if lhs.createdAt != rhs.createdAt {
+                        return lhs.createdAt > rhs.createdAt
+                    }
+                case .byTraffic:
+                    let lt = lhs.uplink + lhs.downlink
+                    let rt = rhs.uplink + rhs.downlink
+                    if lt != rt {
+                        return lt > rt
+                    }
+                    if lhs.createdAt != rhs.createdAt {
+                        return lhs.createdAt > rhs.createdAt
+                    }
+                case .byTrafficTotal:
+                    let lt = lhs.uplinkTotal + lhs.downlinkTotal
+                    let rt = rhs.uplinkTotal + rhs.downlinkTotal
+                    if lt != rt {
+                        return lt > rt
+                    }
+                    if lhs.createdAt != rhs.createdAt {
+                        return lhs.createdAt > rhs.createdAt
+                    }
                 }
-            case .byTraffic:
-                let lt = lhs.uplink + lhs.downlink
-                let rt = rhs.uplink + rhs.downlink
-                if lt != rt {
-                    return lt > rt
-                }
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt > rhs.createdAt
-                }
-            case .byTrafficTotal:
-                let lt = lhs.uplinkTotal + lhs.downlinkTotal
-                let rt = rhs.uplinkTotal + rhs.downlinkTotal
-                if lt != rt {
-                    return lt > rt
-                }
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt > rhs.createdAt
-                }
+                return lhs.id < rhs.id
             }
-            return lhs.id < rhs.id
+            filtered = list
         }
 
         let (upSpeed, downSpeed) = updateProxySpeedsOnQueue(from: proxySamples, nowAbs: nowAbs, nowUnix: nowUnix)
@@ -418,12 +470,15 @@ public class CommandClient: ObservableObject {
             }
         }
 
+        let emittedConnections = filtered
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.activeConnectionCount = activeCount
             self.proxyUplinkSpeed = upSpeed
             self.proxyDownlinkSpeed = downSpeed
-            self.connections = filtered
+            if let emittedConnections {
+                self.connections = emittedConnections
+            }
             if let emittedDNSCount, self.observedDNSDomainCount != emittedDNSCount {
                 self.observedDNSDomainCount = emittedDNSCount
             }
@@ -497,26 +552,30 @@ public class CommandClient: ObservableObject {
             let itemDate = Date(timeIntervalSince1970: item.timestampSeconds)
             if let existing = dnsCacheMap[key] {
                 var targets = existing.targets
+                var targetChanged = false
                 if !item.target.isEmpty && !targets.contains(item.target) {
                     targets.insert(item.target, at: 0)
                     if targets.count > 6 {
                         targets = Array(targets.prefix(6))
                     }
-                    dnsCacheDirty = true
+                    targetChanged = true
                 }
-                let latestDate = max(existing.lastSeen, itemDate)
                 let isNewObservation = itemDate > existing.lastSeen
-                if isNewObservation {
+                let nextOutbound = item.outbound.isEmpty ? existing.outbound : item.outbound
+                let nextRule = item.rule.isEmpty ? existing.rule : item.rule
+                let outboundChanged = nextOutbound != existing.outbound
+                let ruleChanged = nextRule != existing.rule
+                if targetChanged || isNewObservation || outboundChanged || ruleChanged {
+                    dnsCacheMap[key] = DNSCacheRecord(
+                        domain: existing.domain,
+                        targets: targets,
+                        outbound: nextOutbound,
+                        rule: nextRule,
+                        queryCount: existing.queryCount + (isNewObservation ? 1 : 0),
+                        lastSeen: isNewObservation ? itemDate : existing.lastSeen
+                    )
                     dnsCacheDirty = true
                 }
-                dnsCacheMap[key] = DNSCacheRecord(
-                    domain: existing.domain,
-                    targets: targets,
-                    outbound: item.outbound.isEmpty ? existing.outbound : item.outbound,
-                    rule: item.rule.isEmpty ? existing.rule : item.rule,
-                    queryCount: existing.queryCount + (isNewObservation ? 1 : 0),
-                    lastSeen: latestDate
-                )
             } else {
                 let targets = item.target.isEmpty ? [] : [item.target]
                 dnsCacheMap[key] = DNSCacheRecord(
@@ -608,6 +667,10 @@ public class CommandClient: ObservableObject {
             if commandClient.connectionType == .log {
                 commandClient.processingQueue.async { [weak commandClient] in
                     guard let commandClient else { return }
+                    commandClient.pendingLogFlushWorkItem?.cancel()
+                    commandClient.pendingLogFlushWorkItem = nil
+                    commandClient.logGeneration &+= 1
+                    commandClient.lastLogFlushTime = 0
                     commandClient.logRingBuffer.removeAll(keepingCapacity: true)
                     DispatchQueue.main.async { [weak commandClient] in
                         guard let commandClient else { return }
@@ -685,9 +748,32 @@ public class CommandClient: ObservableObject {
                 if overflow > 0 {
                     commandClient.logRingBuffer.removeFirst(overflow)
                 }
-                let snapshot = commandClient.logRingBuffer
-                DispatchQueue.main.async { [weak commandClient] in
-                    commandClient?.logList = snapshot
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - commandClient.lastLogFlushTime >= CommandClient.logEmitThrottleInterval {
+                    commandClient.lastLogFlushTime = now
+                    commandClient.pendingLogFlushWorkItem?.cancel()
+                    commandClient.pendingLogFlushWorkItem = nil
+                    let snapshot = commandClient.logRingBuffer
+                    DispatchQueue.main.async { [weak commandClient] in
+                        commandClient?.logList = snapshot
+                    }
+                } else if commandClient.pendingLogFlushWorkItem == nil {
+                    let expectedGen = commandClient.logGeneration
+                    let workItem = DispatchWorkItem { [weak commandClient] in
+                        guard let commandClient else { return }
+                        commandClient.pendingLogFlushWorkItem = nil
+                        guard commandClient.logGeneration == expectedGen else { return }
+                        commandClient.lastLogFlushTime = CFAbsoluteTimeGetCurrent()
+                        let snapshot = commandClient.logRingBuffer
+                        DispatchQueue.main.async { [weak commandClient] in
+                            commandClient?.logList = snapshot
+                        }
+                    }
+                    commandClient.pendingLogFlushWorkItem = workItem
+                    commandClient.processingQueue.asyncAfter(
+                        deadline: .now() + CommandClient.logEmitThrottleInterval,
+                        execute: workItem
+                    )
                 }
             }
         }

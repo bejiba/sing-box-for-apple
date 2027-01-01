@@ -81,10 +81,12 @@ fun ConnectionListScreen(
     var searchText by remember { mutableStateOf("") }
     var showSortMenu by remember { mutableStateOf(false) }
 
+    DisposableEffect(runtime) {
+        runtime.retainConnectionsDetail()
+        onDispose { runtime.releaseConnectionsDetail() }
+    }
+
     LaunchedEffect(vpnStatus) {
-        if (vpnStatus == VpnConnectionState.STARTED) {
-            runtime.connectionsClient.connect()
-        }
         filterState = runtime.connectionsClient.connectionStateFilter
         sortState = runtime.connectionsClient.connectionSort
     }
@@ -235,6 +237,10 @@ fun ConnectionDetailsScreen(
     onBack: () -> Unit,
 ) {
     val colors = SurgeTheme.colors
+    DisposableEffect(runtime) {
+        runtime.retainConnectionsDetail()
+        onDispose { runtime.releaseConnectionsDetail() }
+    }
     val connections by runtime.connectionsClient.connections.collectAsState()
     val conn = connections?.firstOrNull { it.id == connectionId }
     val formatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }

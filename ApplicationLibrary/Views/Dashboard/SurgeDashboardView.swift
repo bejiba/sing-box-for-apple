@@ -100,7 +100,9 @@
             .onDisappear {
                 statusClient.disconnect()
                 clashModeClient.disconnect()
-                connectionsClient.disconnect()
+                if !connectionsClient.hasActiveDetailConsumer {
+                    connectionsClient.disconnect()
+                }
             }
             .onChangeCompat(of: scenePhase) { newValue in
                 if newValue == .active {
@@ -326,7 +328,7 @@
         private var quickStatsCard: some View {
             let activeCount: Int = {
                 guard isConnected else { return 0 }
-                if connectionsClient.connections != nil {
+                if connectionsClient.isConnected {
                     return connectionsClient.activeConnectionCount
                 }
                 return Int(statusClient.status?.connectionsOut ?? 0)
@@ -334,7 +336,7 @@
             let dnsCount = isConnected ? connectionsClient.observedDNSDomainCount : 0
             return HStack(spacing: 0) {
                 NavigationLink {
-                    ConnectionListView(initialStateFilter: .active)
+                    ConnectionListView(initialStateFilter: .active, sharedClient: connectionsClient)
                 } label: {
                     quickStatCell(icon: "antenna.radiowaves.left.and.right", value: "\(activeCount)", label: String(localized: "Active Connections"))
                 }
@@ -749,6 +751,9 @@
             .alertBinding($alert)
             .onAppear {
                 connectionsClient.setDNSCacheDetailActive(true)
+                if isConnected {
+                    connectionsClient.connect()
+                }
             }
             .onDisappear {
                 connectionsClient.setDNSCacheDetailActive(false)

@@ -6,6 +6,7 @@ import com.zsheep.box.data.prefs.ConnectionSort
 import com.zsheep.box.data.prefs.ConnectionStateFilter
 import com.zsheep.box.data.prefs.SharedPreferencesStore
 import com.zsheep.box.hotspot.ClashApiClient
+import com.zsheep.box.hotspot.ClashConnectionsSnapshot
 import io.nekohasekai.libbox.CommandClashMode
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
@@ -24,6 +25,7 @@ import io.nekohasekai.libbox.OutboundGroupItem
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.newCommandClient
 import io.nekohasekai.libbox.newConnections
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class StatusSnapshot(
     val memoryBytes: Long = 0L,
@@ -134,6 +137,7 @@ class BoxCommandClient(
     private var rawConnections: Connections? = null
     private var rawCoreConnections: List<ConnectionItemModel>? = null
     private var rawClashConnections: List<ConnectionItemModel>? = null
+    private val connectionsDetailActive = AtomicBoolean(false)
     private var prevStatusTsMs: Long = 0L
     private var prevStatusUpTotal: Long = 0L
     private var prevStatusDownTotal: Long = 0L
@@ -143,6 +147,7 @@ class BoxCommandClient(
 
     private val logLock = Any()
     private val logBuffer = ArrayDeque<String>(logMaxLines.coerceAtLeast(1))
+    private var logGeneration: Long = 0L
     private var lastLogEmitMs: Long = 0L
     private var logFlushJob: Job? = null
     private var lastLogReadOffset: Long = 0L
@@ -204,7 +209,7 @@ class BoxCommandClient(
         }
 
     fun connect(forceReconnect: Boolean = false) {
-        if (!forceReconnect && _isConnected.value && commandClient != null) return
+        if (!forceReconnect && _isConnected.value && (commandClient != null || connectJob?.isActive == true)) return
         manualDisconnect = false
         reconnectJob?.cancel()
         reconnectJob = null
@@ -289,13 +294,13 @@ class BoxCommandClient(
         }
         _isConnected.value = false
         if (type == BoxCommandType.STATUS) {
+            ClashConnectionsHub.unsubscribe(this)
             if (clearState) {
                 _status.value = null
-                prevStatusTsMs = 0L
-                prevStatusUpTotal = 0L
-                prevStatusDownTotal = 0L
+                resetStatusBaseline()
             }
         } else if (type == BoxCommandType.CONNECTIONS) {
+            ClashConnectionsHub.unsubscribe(this)
             if (clearState) {
                 _activeConnectionCount.value = 0
                 _connections.value = null
@@ -304,10 +309,8 @@ class BoxCommandClient(
                     rawConnections = null
                     rawCoreConnections = null
                     rawClashConnections = null
+                    resetClashConnectionBaselineLocked()
                 }
-                prevClashConnTsMs = 0L
-                clashTotalsCurrent.clear()
-                clashTotalsScratch.clear()
             }
             speedTracker.reset(clearSpeed = clearState)
             if (clearState) {
@@ -319,8 +322,21 @@ class BoxCommandClient(
         }
     }
 
+    private fun resetStatusBaseline() {
+        prevStatusTsMs = 0L
+        prevStatusUpTotal = 0L
+        prevStatusDownTotal = 0L
+    }
+
+    private fun resetClashConnectionBaselineLocked() {
+        prevClashConnTsMs = 0L
+        clashTotalsCurrent.clear()
+        clashTotalsScratch.clear()
+    }
+
     private fun clearLogBuffer() {
         synchronized(logLock) {
+            logGeneration++
             logFlushJob?.cancel()
             logFlushJob = null
             logBuffer.clear()
@@ -333,6 +349,33 @@ class BoxCommandClient(
 
     fun clearLogs() {
         clearLogBuffer()
+    }
+
+    fun setConnectionsDetailActive(active: Boolean) {
+        val prev = connectionsDetailActive.getAndSet(active)
+        if (prev == active) return
+        if (active) {
+            synchronized(connectionsLock) {
+                val clashList = rawClashConnections
+                if (clashList != null) {
+                    _connections.value = filterClashConnections(clashList)
+                    return
+                }
+                val coreList = rawCoreConnections
+                if (coreList != null) {
+                    _connections.value = filterCoreConnections(coreList)
+                    return
+                }
+                val raw = rawConnections ?: return
+                val built = runCatching { buildCoreConnectionModels(raw) }.getOrNull() ?: return
+                rawCoreConnections = built
+                _connections.value = filterCoreConnections(built)
+            }
+        } else {
+            synchronized(connectionsLock) {
+                resetClashConnectionBaselineLocked()
+            }
+        }
     }
 
     fun setDnsCacheDetailActive(active: Boolean) {
@@ -388,43 +431,77 @@ class BoxCommandClient(
     }
 
     private suspend fun runSingleCorePollingLoop() {
-        if (type == BoxCommandType.CONNECTIONS) {
-            speedTracker.reset(clearSpeed = false)
-        } else if (type == BoxCommandType.LOG) {
+        if (type == BoxCommandType.STATUS || type == BoxCommandType.CONNECTIONS) {
+            if (type == BoxCommandType.STATUS) {
+                resetStatusBaseline()
+            } else {
+                speedTracker.reset(clearSpeed = false)
+                synchronized(connectionsLock) { resetClashConnectionBaselineLocked() }
+            }
+            _isConnected.value = true
+            val hubEnded = CompletableDeferred<Unit>()
+            ClashConnectionsHub.subscribe(
+                owner = this,
+                onSnapshot = { snap, elapsedMs ->
+                    if (type == BoxCommandType.STATUS) {
+                        handleClashStatusSnapshot(snap, elapsedMs)
+                    } else {
+                        handleClashConnectionsSnapshot(snap, elapsedMs)
+                    }
+                },
+                onInactive = {
+                    if (type == BoxCommandType.STATUS) {
+                        resetStatusBaseline()
+                    } else {
+                        synchronized(connectionsLock) { resetClashConnectionBaselineLocked() }
+                    }
+                    hubEnded.complete(Unit)
+                },
+            )
+            try {
+                hubEnded.await()
+            } finally {
+                ClashConnectionsHub.unsubscribe(this)
+                _isConnected.value = false
+            }
+            return
+        }
+
+        if (type == BoxCommandType.LOG) {
             clearLogBuffer()
         }
         _isConnected.value = true
         val pollIntervalMs = when (type) {
-            BoxCommandType.STATUS, BoxCommandType.CONNECTIONS, BoxCommandType.LOG -> 1_500L
+            BoxCommandType.LOG -> 1_500L
             BoxCommandType.GROUPS, BoxCommandType.CLASH_MODE -> 2_000L
+            BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> ClashConnectionsHub.BASE_POLL_INTERVAL_MS
         }
         while (currentCoroutineContext().isActive && (ClashApiClient.isActive() || VpnController.isRootSingleCoreActive())) {
             when (type) {
-                BoxCommandType.STATUS -> pollClashStatus()
                 BoxCommandType.GROUPS -> pollClashGroups()
                 BoxCommandType.CLASH_MODE -> pollClashMode()
-                BoxCommandType.CONNECTIONS -> pollClashConnections()
                 BoxCommandType.LOG -> pollSingleCoreLogs()
+                BoxCommandType.STATUS, BoxCommandType.CONNECTIONS -> Unit
             }
             delay(pollIntervalMs)
         }
         _isConnected.value = false
     }
 
-    private suspend fun pollClashStatus() {
-        val snap = ClashApiClient.getConnections() ?: return
-        val now = System.currentTimeMillis()
-        val upRate: Long
-        val downRate: Long
-        if (prevStatusTsMs > 0L && now > prevStatusTsMs) {
-            val dtSec = (now - prevStatusTsMs) / 1000.0
-            upRate = ((snap.uploadTotal - prevStatusUpTotal).coerceAtLeast(0L) / dtSec).toLong()
-            downRate = ((snap.downloadTotal - prevStatusDownTotal).coerceAtLeast(0L) / dtSec).toLong()
-        } else {
-            upRate = 0L
-            downRate = 0L
-        }
-        prevStatusTsMs = now
+    private fun handleClashStatusSnapshot(snap: ClashConnectionsSnapshot, elapsedMs: Long) {
+        val upRate = ClashConnectionsHub.computeRatePerSec(
+            prevTotal = prevStatusUpTotal,
+            currentTotal = snap.uploadTotal,
+            prevElapsedMs = prevStatusTsMs,
+            currentElapsedMs = elapsedMs,
+        )
+        val downRate = ClashConnectionsHub.computeRatePerSec(
+            prevTotal = prevStatusDownTotal,
+            currentTotal = snap.downloadTotal,
+            prevElapsedMs = prevStatusTsMs,
+            currentElapsedMs = elapsedMs,
+        )
+        prevStatusTsMs = elapsedMs
         prevStatusUpTotal = snap.uploadTotal
         prevStatusDownTotal = snap.downloadTotal
         val count = snap.connections.count { !it.outboundType.equals("dns", ignoreCase = true) }
@@ -472,70 +549,105 @@ class BoxCommandClient(
         }
     }
 
-    private suspend fun pollClashConnections() {
-        val snap = ClashApiClient.getConnections() ?: return
-        val now = System.currentTimeMillis()
-        val dtSec = if (prevClashConnTsMs > 0L && now > prevClashConnTsMs) {
-            (now - prevClashConnTsMs) / 1000.0
-        } else {
-            0.0
-        }
-        clashTotalsScratch.clear()
-        val enriched = ArrayList<ConnectionItemModel>(snap.connections.size)
+    private fun handleClashConnectionsSnapshot(snap: ClashConnectionsSnapshot, elapsedMs: Long) {
+        val buildDetail = ClashConnectionsHub.shouldBuildConnectionDetail(connectionsDetailActive.get())
         val samples = ArrayList<ProxyConnectionSample>()
         val dnsItems = if (enableObservedDNS) ArrayList<ObservedDnsInput>() else null
+        val wallNowMs = if (dnsItems != null) System.currentTimeMillis() else 0L
+        val enriched = if (buildDetail) ArrayList<ConnectionItemModel>(snap.connections.size) else null
         var activeNonDns = 0
 
-        for (conn in snap.connections) {
-            val prev = clashTotalsCurrent[conn.id]
-            val upSpeed = if (dtSec > 0.0 && prev != null) {
-                ((conn.uploadTotal - prev.first).coerceAtLeast(0L) / dtSec).toLong()
-            } else {
-                0L
-            }
-            val downSpeed = if (dtSec > 0.0 && prev != null) {
-                ((conn.downloadTotal - prev.second).coerceAtLeast(0L) / dtSec).toLong()
-            } else {
-                0L
-            }
-            clashTotalsScratch[conn.id] = conn.uploadTotal to conn.downloadTotal
-            val updated = conn.copy(uploadSpeed = upSpeed, downloadSpeed = downSpeed)
-            enriched.add(updated)
+        if (buildDetail) {
+            synchronized(connectionsLock) {
+                val prevTs = prevClashConnTsMs
+                clashTotalsScratch.clear()
+                for (conn in snap.connections) {
+                    val prev = clashTotalsCurrent[conn.id]
+                    val upSpeed = if (prev != null) {
+                        ClashConnectionsHub.computeRatePerSec(prev.first, conn.uploadTotal, prevTs, elapsedMs)
+                    } else {
+                        0L
+                    }
+                    val downSpeed = if (prev != null) {
+                        ClashConnectionsHub.computeRatePerSec(prev.second, conn.downloadTotal, prevTs, elapsedMs)
+                    } else {
+                        0L
+                    }
+                    clashTotalsScratch[conn.id] = conn.uploadTotal to conn.downloadTotal
+                    val updated = conn.copy(uploadSpeed = upSpeed, downloadSpeed = downSpeed)
+                    enriched!!.add(updated)
 
-            val outType = updated.outboundType.trim().lowercase()
-            val outName = updated.outbound.trim().lowercase()
-            if (outType != "dns") activeNonDns++
-            if (ProxySpeedTracker.isProxyOutbound(outType, outName)) {
-                samples.add(
-                    ProxyConnectionSample(
-                        id = updated.id,
-                        uplinkTotal = maxOf(0L, updated.uploadTotal),
-                        downlinkTotal = maxOf(0L, updated.downloadTotal),
-                        createdAtMs = updated.createdAtMs,
-                    ),
-                )
+                    val outType = updated.outboundType.trim().lowercase()
+                    val outName = updated.outbound.trim().lowercase()
+                    if (outType != "dns") activeNonDns++
+                    if (ProxySpeedTracker.isProxyOutbound(outType, outName)) {
+                        samples.add(
+                            ProxyConnectionSample(
+                                id = updated.id,
+                                uplinkTotal = maxOf(0L, updated.uploadTotal),
+                                downlinkTotal = maxOf(0L, updated.downloadTotal),
+                                createdAtMs = updated.createdAtMs,
+                            ),
+                        )
+                    }
+                    if (dnsItems != null) {
+                        val domain = updated.domain.trim()
+                        if (domain.isNotEmpty()) {
+                            dnsItems.add(
+                                ObservedDnsInput(
+                                    domain = domain,
+                                    target = ProxySpeedTracker.extractTargetAddress(updated.destination),
+                                    outbound = updated.outbound.ifEmpty { updated.outboundType },
+                                    rule = updated.rule,
+                                    timestampMs = if (updated.createdAtMs > 0L) updated.createdAtMs else wallNowMs,
+                                ),
+                            )
+                        }
+                    }
+                }
+                prevClashConnTsMs = elapsedMs
+                val prevTotals = clashTotalsCurrent
+                clashTotalsCurrent = clashTotalsScratch
+                clashTotalsScratch = prevTotals
+                clashTotalsScratch.clear()
+
+                rawClashConnections = enriched
+                _connections.value = filterClashConnections(enriched!!)
             }
-            if (dnsItems != null) {
-                val domain = updated.domain.trim()
-                if (domain.isNotEmpty()) {
-                    dnsItems.add(
-                        ObservedDnsInput(
-                            domain = domain,
-                            target = ProxySpeedTracker.extractTargetAddress(updated.destination),
-                            outbound = updated.outbound.ifEmpty { updated.outboundType },
-                            rule = updated.rule,
-                            timestampMs = if (updated.createdAtMs > 0L) updated.createdAtMs else now,
+        } else {
+            for (conn in snap.connections) {
+                val outType = conn.outboundType.trim().lowercase()
+                val outName = conn.outbound.trim().lowercase()
+                if (outType != "dns") activeNonDns++
+                if (ProxySpeedTracker.isProxyOutbound(outType, outName)) {
+                    samples.add(
+                        ProxyConnectionSample(
+                            id = conn.id,
+                            uplinkTotal = maxOf(0L, conn.uploadTotal),
+                            downlinkTotal = maxOf(0L, conn.downloadTotal),
+                            createdAtMs = conn.createdAtMs,
                         ),
                     )
                 }
+                if (dnsItems != null) {
+                    val domain = conn.domain.trim()
+                    if (domain.isNotEmpty()) {
+                        dnsItems.add(
+                            ObservedDnsInput(
+                                domain = domain,
+                                target = ProxySpeedTracker.extractTargetAddress(conn.destination),
+                                outbound = conn.outbound.ifEmpty { conn.outboundType },
+                                rule = conn.rule,
+                                timestampMs = if (conn.createdAtMs > 0L) conn.createdAtMs else wallNowMs,
+                            ),
+                        )
+                    }
+                }
+            }
+            synchronized(connectionsLock) {
+                rawClashConnections = snap.connections
             }
         }
-
-        prevClashConnTsMs = now
-        val prevTotals = clashTotalsCurrent
-        clashTotalsCurrent = clashTotalsScratch
-        clashTotalsScratch = prevTotals
-        clashTotalsScratch.clear()
 
         val speeds = speedTracker.update(samples)
         _activeConnectionCount.value = activeNonDns
@@ -543,10 +655,6 @@ class BoxCommandClient(
         _proxyDownlinkSpeed.value = speeds.downlinkSpeed
         if (dnsItems != null && dnsItems.isNotEmpty()) {
             recordObservedDns(dnsItems)
-        }
-        synchronized(connectionsLock) {
-            rawClashConnections = enriched
-            _connections.value = filterClashConnections(enriched)
         }
     }
 
@@ -593,54 +701,89 @@ class BoxCommandClient(
     private fun pollSingleCoreLogs() {
         val file = VpnController.serviceLogFile(context)
         if (!file.exists() || !file.isFile) return
-        val len = file.length()
-        synchronized(logLock) {
-            if (len == lastLogReadOffset) return
-            var truncated = false
-            var jumpedToTail = false
-            if (len < lastLogReadOffset) {
-                lastLogReadOffset = 0L
-                partialLogLine = ""
-                logBuffer.clear()
-                truncated = true
-            }
-            if (lastLogReadOffset == 0L && len > 128L * 1024L) {
-                lastLogReadOffset = len - 128L * 1024L
-                jumpedToTail = true
-            }
-            val start = lastLogReadOffset
-            val toRead = (len - start).coerceAtMost(512L * 1024L).toInt()
-            if (toRead <= 0) {
-                if (truncated) _logList.value = emptyList()
-                return
-            }
-            val bytes = runCatching {
-                RandomAccessFile(file, "r").use { raf ->
-                    raf.seek(start)
-                    val buf = ByteArray(toRead)
-                    raf.readFully(buf)
-                    buf
-                }
-            }.getOrNull() ?: return
-            lastLogReadOffset = start + toRead
 
-            var byteOffset = 0
-            if (jumpedToTail) {
-                while (byteOffset < bytes.size && (bytes[byteOffset].toInt() and 0xC0) == 0x80) {
-                    byteOffset++
+        val snapshotOffset: Long
+        val snapshotPartial: String
+        val snapshotGen: Long
+        synchronized(logLock) {
+            snapshotOffset = lastLogReadOffset
+            snapshotPartial = partialLogLine
+            snapshotGen = logGeneration
+        }
+
+        // Perform all file IO, UTF-8 alignment, line splitting, and ANSI stripping outside logLock.
+        val len = file.length()
+        if (len == snapshotOffset) return
+
+        var effectiveOffset = snapshotOffset
+        var effectivePartial = snapshotPartial
+        var truncated = false
+        var jumpedToTail = false
+        if (len < effectiveOffset) {
+            effectiveOffset = 0L
+            effectivePartial = ""
+            truncated = true
+        }
+        if (effectiveOffset == 0L && len > 128L * 1024L) {
+            effectiveOffset = len - 128L * 1024L
+            jumpedToTail = true
+        }
+
+        val toRead = (len - effectiveOffset).coerceAtMost(512L * 1024L).toInt()
+        if (toRead <= 0) {
+            if (truncated) {
+                synchronized(logLock) {
+                    if (logGeneration != snapshotGen) return
+                    lastLogReadOffset = effectiveOffset
+                    partialLogLine = ""
+                    logBuffer.clear()
+                    _logList.value = emptyList()
                 }
             }
-            val chunk = String(bytes, byteOffset, bytes.size - byteOffset, Charsets.UTF_8)
-            val combined = if (partialLogLine.isEmpty()) chunk else partialLogLine + chunk
-            val endsWithNewline = combined.endsWith('\n')
-            val splitLines = combined.split('\n')
-            partialLogLine = if (endsWithNewline) "" else splitLines.lastOrNull().orEmpty()
-            val completeCount = if (endsWithNewline) splitLines.size else (splitLines.size - 1).coerceAtLeast(0)
+            return
+        }
+
+        val bytes = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(effectiveOffset)
+                val buf = ByteArray(toRead)
+                raf.readFully(buf)
+                buf
+            }
+        }.getOrNull() ?: return
+
+        val newOffset = effectiveOffset + toRead
+        var byteOffset = 0
+        if (jumpedToTail) {
+            while (byteOffset < bytes.size && (bytes[byteOffset].toInt() and 0xC0) == 0x80) {
+                byteOffset++
+            }
+        }
+        val chunk = String(bytes, byteOffset, bytes.size - byteOffset, Charsets.UTF_8)
+        val combined = if (effectivePartial.isEmpty()) chunk else effectivePartial + chunk
+        val endsWithNewline = combined.endsWith('\n')
+        val splitLines = combined.split('\n')
+        val nextPartial = if (endsWithNewline) "" else splitLines.lastOrNull().orEmpty()
+        val completeCount = if (endsWithNewline) splitLines.size else (splitLines.size - 1).coerceAtLeast(0)
+        val cleanedLines = ArrayList<String>(completeCount)
+        for (i in 0 until completeCount) {
+            val cleaned = stripAnsiFast(splitLines[i].trimEnd('\r'))
+            if (cleaned.isNotEmpty()) {
+                cleanedLines.add(cleaned)
+            }
+        }
+
+        synchronized(logLock) {
+            if (logGeneration != snapshotGen) return
+            lastLogReadOffset = newOffset
+            partialLogLine = nextPartial
             var changed = truncated
-            for (i in 0 until completeCount) {
-                val cleaned = stripAnsiFast(splitLines[i].trimEnd('\r'))
-                if (cleaned.isEmpty()) continue
-                if (logBuffer.size >= logMaxLines.coerceAtLeast(1)) {
+            if (truncated) {
+                logBuffer.clear()
+            }
+            val maxCapacity = logMaxLines.coerceAtLeast(1)
+            for (cleaned in cleanedLines) {
+                if (logBuffer.size >= maxCapacity) {
                     logBuffer.removeFirst()
                 }
                 logBuffer.addLast(cleaned)
@@ -657,13 +800,56 @@ class BoxCommandClient(
         private const val LOG_EMIT_THROTTLE_MS = 150L
     }
 
+    private fun buildCoreConnectionModels(message: Connections): List<ConnectionItemModel> {
+        val page = message.query(ConnectionStateAll.toInt(), ConnectionSortByDate.toInt(), "", 0)
+        val allModels = ArrayList<ConnectionItemModel>(page.items.size)
+        val seenIds = HashSet<String>(page.items.size)
+        for (conn in page.items) {
+            val outType = conn.outboundType.trim().lowercase()
+            if (outType == "dns") continue
+            val rawId = conn.id.trim()
+            val stableId = rawId.ifEmpty {
+                "conn:${conn.network}:${conn.source}:${conn.destination}:${conn.createdAt}"
+            }
+            if (!seenIds.add(stableId)) continue
+            allModels.add(
+                ConnectionItemModel(
+                    id = stableId,
+                    inbound = conn.inbound,
+                    inboundType = conn.inboundType,
+                    ipVersion = conn.ipVersion,
+                    network = conn.network,
+                    source = conn.source,
+                    destination = conn.destination,
+                    domain = conn.domain,
+                    displayDestination = conn.displayDestination.ifEmpty { conn.destination },
+                    protocol = conn.protocol,
+                    user = conn.user,
+                    fromOutbound = conn.fromOutbound,
+                    createdAtMs = conn.createdAt,
+                    closedAtMs = if (conn.closedAt > 0L) conn.closedAt else null,
+                    uploadSpeed = conn.uplink,
+                    downloadSpeed = conn.downlink,
+                    uploadTotal = conn.uplinkTotal,
+                    downloadTotal = conn.downlinkTotal,
+                    rule = conn.rule,
+                    outbound = conn.outbound,
+                    outboundType = conn.outboundType,
+                    chain = conn.chain,
+                ),
+            )
+        }
+        return allModels
+    }
+
     private fun processConnections(message: Connections) {
+        val buildDetail = ClashConnectionsHub.shouldBuildConnectionDetail(connectionsDetailActive.get())
         val page = message.query(ConnectionStateAll.toInt(), ConnectionSortByDate.toInt(), "", 0)
         var activeNonDns = 0
         val samples = ArrayList<ProxyConnectionSample>()
         val dnsItems = if (enableObservedDNS) ArrayList<ObservedDnsInput>() else null
-        val allModels = ArrayList<ConnectionItemModel>(page.items.size)
-        val seenIds = HashSet<String>(page.items.size)
+        val allModels = if (buildDetail) ArrayList<ConnectionItemModel>(page.items.size) else null
+        val seenIds = if (buildDetail) HashSet<String>(page.items.size) else null
         val nowMs = System.currentTimeMillis()
 
         for (conn in page.items) {
@@ -696,13 +882,13 @@ class BoxCommandClient(
                     )
                 }
             }
-            if (outType == "dns") continue
+            if (!buildDetail || outType == "dns") continue
             val rawId = conn.id.trim()
             val stableId = rawId.ifEmpty {
                 "conn:${conn.network}:${conn.source}:${conn.destination}:${conn.createdAt}"
             }
-            if (!seenIds.add(stableId)) continue
-            allModels.add(
+            if (!seenIds!!.add(stableId)) continue
+            allModels!!.add(
                 ConnectionItemModel(
                     id = stableId,
                     inbound = conn.inbound,
@@ -738,8 +924,12 @@ class BoxCommandClient(
             recordObservedDns(dnsItems)
         }
         rawConnections = message
-        rawCoreConnections = allModels
-        _connections.value = filterCoreConnections(allModels)
+        if (buildDetail) {
+            rawCoreConnections = allModels
+            _connections.value = filterCoreConnections(allModels!!)
+        } else {
+            rawCoreConnections = null
+        }
     }
 
     private inner class HandlerImpl : CommandClientHandler {
@@ -809,9 +999,11 @@ class BoxCommandClient(
                         logFlushJob = null
                         _logList.value = logBuffer.toList()
                     } else if (logFlushJob?.isActive != true) {
+                        val expectedGen = logGeneration
                         logFlushJob = scope.launch {
                             delay(LOG_EMIT_THROTTLE_MS)
                             synchronized(logLock) {
+                                if (logGeneration != expectedGen) return@synchronized
                                 lastLogEmitMs = SystemClock.elapsedRealtime()
                                 _logList.value = logBuffer.toList()
                             }

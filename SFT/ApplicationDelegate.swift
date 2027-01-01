@@ -7,17 +7,32 @@ import UIKit
 class ApplicationDelegate: NSObject, UIApplicationDelegate {
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         NSLog("Here I stand")
-        let options = LibboxSetupOptions()
-        options.basePath = FilePath.sharedDirectory.relativePath
-        options.workingPath = FilePath.workingDirectory.relativePath
-        options.tempPath = FilePath.cacheDirectory.relativePath
-        options.fixAndroidStack = false
-        options.crashReportSource = "SFT"
-        var error: NSError?
-        LibboxSetup(options, &error)
-        error = nil
-        LibboxSetLocale(Locale.current.identifier, &error)
-        if let error {
+        let options = SetupOptions(
+            basePath: FilePath.sharedDirectory.relativePath,
+            workingPath: FilePath.workingDirectory.relativePath,
+            tempPath: FilePath.cacheDirectory.relativePath,
+            fixAndroidStack: false,
+            commandServerListenPort: 0,
+            commandServerSecret: "",
+            logMaxLines: 0,
+            debug: false,
+            crashReportSource: "SFT",
+            appVersion: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown",
+            appMarketingVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+            oomKillerEnabled: false,
+            oomKillerDisabled: false,
+            oomMemoryLimit: 0,
+            powerReportEnabled: false,
+            platformMetadata: "{}"
+        )
+        do {
+            try Libbox.setup(options)
+        } catch {
+            NSLog("setup service error: \(error.localizedDescription)")
+        }
+        do {
+            try setLocale(Locale.current.identifier)
+        } catch {
             NSLog("set locale error: \(error.localizedDescription)")
         }
         _ = UIProfileUpdateTask.registerTask()

@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -50,6 +51,18 @@ data class ClashConfigSnapshot(
  */
 object ClashApiClient {
     private val activeRef = AtomicReference<ClashApiEndpoint?>(null)
+    private val FRACTIONAL_SECONDS_REGEX = Regex("(\\.\\d{3})\\d+")
+    private val TZ_OFFSET_REGEX = Regex("([+-]\\d{2}):(\\d{2})$")
+    private val ISO_MILLIS_SDF: ThreadLocal<SimpleDateFormat> = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
+    private val ISO_SECONDS_SDF: ThreadLocal<SimpleDateFormat> = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
 
     fun setActiveEndpoint(port: Int, secret: String) {
         if (HotspotInterfaceMatcher.isValidPort(port)) {
@@ -102,7 +115,7 @@ object ClashApiClient {
             }
             out.flush()
 
-            val ins = sock.getInputStream()
+            val ins = BufferedInputStream(sock.getInputStream(), 8192)
             val headerText = readHeaders(ins)
                 ?: return@runCatching ClashApiResult(false, -1, detail = "empty HTTP response")
             val headerLines = headerText.split("\r\n")
@@ -406,18 +419,11 @@ object ClashApiClient {
         return runCatching {
             // Normalize fractional seconds to milliseconds for SimpleDateFormat on older Android APIs.
             val normalized = raw
-                .replace(Regex("(\\.\\d{3})\\d+"), "$1")
+                .replace(FRACTIONAL_SECONDS_REGEX, "$1")
                 .replace("Z", "+0000")
-                .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
-            val pattern = if (normalized.contains('.')) {
-                "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-            } else {
-                "yyyy-MM-dd'T'HH:mm:ssZ"
-            }
-            val sdf = SimpleDateFormat(pattern, Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            sdf.parse(normalized)?.time ?: 0L
+                .replace(TZ_OFFSET_REGEX, "$1$2")
+            val sdf = if (normalized.indexOf('.') >= 0) ISO_MILLIS_SDF.get() else ISO_SECONDS_SDF.get()
+            sdf?.parse(normalized)?.time ?: 0L
         }.getOrDefault(0L)
     }
 

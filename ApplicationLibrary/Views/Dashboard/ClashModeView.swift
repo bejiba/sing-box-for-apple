@@ -51,7 +51,10 @@ public struct ClashModeView: View {
 
     private nonisolated func setClashMode(_ newMode: String) async {
         do {
-            try newStandaloneCommandClient()!.setClashMode(newMode)
+            guard let client = newStandaloneCommandClient() else {
+                return
+            }
+            try client.setClashMode(newMode)
         } catch {
             await MainActor.run {
                 alert = Alert(error)

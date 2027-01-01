@@ -28,9 +28,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,8 +49,8 @@ class NetworkEnvironmentMonitor(
         appContext.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
     private val telephonyManager =
         appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val callbackExecutor = Executors.newSingleThreadExecutor()
+    private var scope: CoroutineScope? = null
+    private var callbackExecutor: ExecutorService? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val startGeneration = AtomicLong(0L)
 
@@ -69,6 +71,9 @@ class NetworkEnvironmentMonitor(
 
     fun start(onUpdate: (NetworkEnvironmentSnapshot) -> Unit) {
         stop()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val executor = Executors.newSingleThreadExecutor()
+        callbackExecutor = executor
         listener = onUpdate
 
         val request = NetworkRequest.Builder()
@@ -150,7 +155,7 @@ class NetworkEnvironmentMonitor(
                 }
                 subscriptionsChangedListener = subListener
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    subscriptionManager?.addOnSubscriptionsChangedListener(callbackExecutor, subListener)
+                    subscriptionManager?.addOnSubscriptionsChangedListener(executor, subListener)
                 } else {
                     @Suppress("DEPRECATION")
                     subscriptionManager?.addOnSubscriptionsChangedListener(subListener)
@@ -167,7 +172,7 @@ class NetworkEnvironmentMonitor(
             }
             telephonyCallback = tCb
             runCatching {
-                telephonyManager?.registerTelephonyCallback(callbackExecutor, tCb)
+                telephonyManager?.registerTelephonyCallback(executor, tCb)
             }
         }
 
@@ -230,11 +235,16 @@ class NetworkEnvironmentMonitor(
         }
         defaultDataObserver = null
         listener = null
+        scope?.cancel()
+        scope = null
+        callbackExecutor?.shutdownNow()
+        callbackExecutor = null
     }
 
     private fun scheduleProbe() {
+        val activeScope = scope ?: return
         debounceJob?.cancel()
-        debounceJob = scope.launch {
+        debounceJob = activeScope.launch {
             delay(debounceMs)
             val snap = probeCurrentSnapshot()
             listener?.invoke(snap)

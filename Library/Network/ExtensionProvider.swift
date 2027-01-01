@@ -16,7 +16,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         FilePath.clearServiceError()
 
         let configuredLogLines = await SharedPreferences.maxLogLines.get()
-        let cappedLogLines = max(1, min(configuredLogLines, 500))
+        #if os(macOS)
+            let cappedLogLines = max(1, min(configuredLogLines, 2000))
+        #else
+            let cappedLogLines = max(1, min(configuredLogLines, 500))
+        #endif
         let ignoreMemoryLimit = await SharedPreferences.ignoreMemoryLimit.get()
 
         #if DEBUG

@@ -197,7 +197,10 @@ public struct GroupView: View {
 
     private nonisolated func doURLTest(tag: String) async {
         do {
-            try newStandaloneCommandClient()!.urlTest(tag)
+            guard let client = newStandaloneCommandClient() else {
+                return
+            }
+            try client.urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = Alert(error)
@@ -207,7 +210,10 @@ public struct GroupView: View {
 
     private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
         do {
-            try newStandaloneCommandClient()!.setGroupExpand(tag, isExpand)
+            guard let client = newStandaloneCommandClient() else {
+                return
+            }
+            try client.setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
                 alert = Alert(error)

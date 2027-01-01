@@ -21,6 +21,12 @@
             ("panic", "Panic"),
         ]
 
+        #if os(macOS)
+            private static let maxAllowedLogLines = 2000
+        #else
+            private static let maxAllowedLogLines = 500
+        #endif
+
         @EnvironmentObject private var environments: ExtensionEnvironments
         @State private var isLoading = true
         @State private var logLevel = "error"
@@ -55,7 +61,7 @@
                                 }
                             }
 
-                        Stepper(value: $maxLogLines, in: 100 ... 2000, step: 100) {
+                        Stepper(value: $maxLogLines, in: 100 ... Self.maxAllowedLogLines, step: 100) {
                             HStack {
                                 Text("Max Log Lines")
                                 Spacer()
@@ -111,7 +117,7 @@
             }
             await MainActor.run {
                 logLevel = Self.logLevels.contains(where: { $0.key == effectiveLevel }) ? effectiveLevel : "error"
-                maxLogLines = lines
+                maxLogLines = max(100, min(lines, Self.maxAllowedLogLines))
                 systemProxyEnabled = proxy
                 isLoading = false
             }

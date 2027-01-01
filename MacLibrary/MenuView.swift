@@ -63,9 +63,13 @@ public struct MenuView: View {
     }
 
     private func loadProfile() async {
-        profile = try? await ExtensionProfile.load()
-        if let profile {
-            profile.register()
+        let loaded = try? await ExtensionProfile.load()
+        if profile !== loaded {
+            profile?.unregister()
+        }
+        profile = loaded
+        if let loaded {
+            loaded.register()
         }
         isLoading = false
     }
@@ -201,7 +205,10 @@ public struct MenuView: View {
         }
 
         private nonisolated func serviceReload() async throws {
-            try newStandaloneCommandClient()!.serviceReload()
+            guard let client = newStandaloneCommandClient() else {
+                throw NSError(domain: "sing-box", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Command server unavailable")])
+            }
+            try client.serviceReload()
         }
     }
 }

@@ -12,7 +12,7 @@ public extension Profile {
             rawJSON: remoteContent,
             profileID: id
         )
-        try checkConfig(extracted.sanitizedJSON)
+        try ConfigEditorStore.validateKernelConfig(extracted.sanitizedJSON, profileID: id)
         try write(extracted.sanitizedJSON)
         lastUpdated = Date()
         try await ProfileManager.update(self)

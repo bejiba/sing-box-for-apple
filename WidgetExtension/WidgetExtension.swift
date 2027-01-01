@@ -13,10 +13,10 @@ struct Provider: AppIntentTimelineProvider {
         var status = ExtensionStatus(date: .now, isConnected: false, profileList: [])
 
         do {
-            status.isConnected = try await ExtensionProfile.load()?.status.isStrictConnected ?? false
+            status.isConnected = try await ExtensionProfile.load()?.status.isConnectedStrict ?? false
 
-            let profileList = try ProfileManager.list()
-            let selectedProfileID = SharedPreferences.selectedProfileID
+            let profileList = try await ProfileManager.list()
+            let selectedProfileID = await SharedPreferences.selectedProfileID.get()
             for profile in profileList {
                 status.profileList.append(ProfileEntry(profile: profile, isSelected: profile.id == selectedProfileID))
             }
@@ -49,7 +49,7 @@ struct WidgetView: View {
     var body: some View {
         VStack {
             LabeledContent {
-                Text(LibboxVersion())
+                Text(Libbox.version())
                     .font(.caption)
             } label: {
                 Text("sing-box")

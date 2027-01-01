@@ -87,7 +87,7 @@ jobs:
           path: |
             android/app/libs/libbox.aar
             android/app/libs/libbox-sources.jar
-          key: libbox-android-${{ env.SING_BOX_REF }}-go1.26.12-ndk28-singffi-slim2-${{ hashFiles('patches/**') }}
+          key: libbox-android-${{ env.SING_BOX_REF }}-go1.26.12-ndk28-singffi-slim3-${{ hashFiles('patches/**') }}
 
       - name: Cache libsingbox_root.so (arm64-v8a helper)
         id: cache-root-bin
@@ -152,7 +152,7 @@ jobs:
                   "with_usbip", "with_openvpn", "with_openconnect",
                   "with_cloudflared", "with_naive_outbound",
                   "with_netbird", "with_ikev2", "with_sstp",
-                  "with_acme", "with_tailscale",
+                  "with_acme", "with_tailscale", "with_gvisor",
               }
               for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
                   if not os.path.isfile(path):
@@ -188,7 +188,7 @@ jobs:
                   print(f"Updated {ffi_path}: kept android-main (arm64, NDK 28)")
             """))'
             echo "Remaining occurrences of excluded tags:"
-            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp|acme|tailscale)" experimental/libbox/ffi.json release/ || echo "None"
+            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp|acme|tailscale|gvisor)" experimental/libbox/ffi.json release/ || echo "None"
             go tool sing-ffi build experimental/libbox/ffi.json \
               --set "VERSION=${SING_BOX_REF}" \
               --set "OUT=/tmp/sb-build/ffi" \

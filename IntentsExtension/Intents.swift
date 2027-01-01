@@ -36,7 +36,13 @@ struct StartServiceIntent: AppIntent {
             if !profileChanged {
                 return .result()
             }
-            try newStandaloneCommandClient()!.serviceReload()
+            if let client = newStandaloneCommandClient() {
+                try client.serviceReload()
+            } else {
+                try await extensionProfile.stop()
+                try await Task.sleep(nanoseconds: UInt64(100 * Double(NSEC_PER_MSEC)))
+                try await extensionProfile.start()
+            }
         } else if extensionProfile.status.isConnected {
             try await extensionProfile.stop()
             try await Task.sleep(nanoseconds: UInt64(100 * Double(NSEC_PER_MSEC)))
@@ -63,7 +69,13 @@ struct RestartServiceIntent: AppIntent {
             return .result()
         }
         if extensionProfile.status == .connected {
-            try newStandaloneCommandClient()!.serviceReload()
+            if let client = newStandaloneCommandClient() {
+                try client.serviceReload()
+            } else {
+                try await extensionProfile.stop()
+                try await Task.sleep(nanoseconds: UInt64(100 * Double(NSEC_PER_MSEC)))
+                try await extensionProfile.start()
+            }
         } else if extensionProfile.status.isConnected {
             try await extensionProfile.stop()
             try await Task.sleep(nanoseconds: UInt64(100 * Double(NSEC_PER_MSEC)))

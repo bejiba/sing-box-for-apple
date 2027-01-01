@@ -35,7 +35,32 @@ public enum DefaultGatewayReader {
         guard targetIndex != 0 else {
             return nil
         }
+        return readGatewayTable(targetIndex: targetIndex)[targetIndex]
+    }
 
+    /// Reads default gateway IP strings for all physical interfaces in a single `sysctl(NET_RT_DUMP)` pass.
+    public static func readAllGateways() -> [String: String] {
+        let byIndex = readGatewayTable(targetIndex: nil)
+        guard !byIndex.isEmpty else {
+            return [:]
+        }
+        var result: [String: String] = [:]
+        result.reserveCapacity(byIndex.count)
+        var nameBuf = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        for (index, gateway) in byIndex {
+            guard if_indextoname(index, &nameBuf) != nil else {
+                continue
+            }
+            let name = String(cString: nameBuf)
+            if name.isEmpty || name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") {
+                continue
+            }
+            result[name] = gateway
+        }
+        return result
+    }
+
+    private static func readGatewayTable(targetIndex: UInt32?) -> [UInt32: String] {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, RouteABI.netRTTempDump, 0]
         var length = 0
         var buffer: [UInt8] = []
@@ -43,7 +68,7 @@ public enum DefaultGatewayReader {
         for _ in 0 ..< 3 {
             length = 0
             guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else {
-                return nil
+                return [:]
             }
             buffer = [UInt8](repeating: 0, count: length)
             let status = buffer.withUnsafeMutableBytes { rawBuf -> Int32 in
@@ -54,15 +79,15 @@ public enum DefaultGatewayReader {
                 break
             }
             if errno != ENOMEM {
-                return nil
+                return [:]
             }
         }
         guard succeeded else {
-            return nil
+            return [:]
         }
 
-        var ipv4Gateway: String?
-        var ipv6Gateway: String?
+        var ipv4Gateways: [UInt32: String] = [:]
+        var ipv6Gateways: [UInt32: String] = [:]
 
         buffer.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else {
@@ -91,7 +116,10 @@ public enum DefaultGatewayReader {
                 let nextOffset = offset + msgLen
                 defer { offset = nextOffset }
 
-                guard rtmIndex == targetIndex else {
+                if let targetIndex, rtmIndex != targetIndex {
+                    continue
+                }
+                guard rtmIndex != 0 else {
                     continue
                 }
                 guard (rtmFlags & RouteABI.rtfGateway) != 0 else {
@@ -141,15 +169,19 @@ public enum DefaultGatewayReader {
 
                 if dstIsDefault && maskIsDefault, let gatewayCandidate, !gatewayCandidate.isEmpty {
                     if dstFamily == sa_family_t(AF_INET) && gatewayFamily == sa_family_t(AF_INET) {
-                        ipv4Gateway = gatewayCandidate
-                    } else if dstFamily == sa_family_t(AF_INET6) && gatewayFamily == sa_family_t(AF_INET6) && ipv6Gateway == nil {
-                        ipv6Gateway = gatewayCandidate
+                        ipv4Gateways[rtmIndex] = gatewayCandidate
+                    } else if dstFamily == sa_family_t(AF_INET6) && gatewayFamily == sa_family_t(AF_INET6) && ipv6Gateways[rtmIndex] == nil {
+                        ipv6Gateways[rtmIndex] = gatewayCandidate
                     }
                 }
             }
         }
 
-        return ipv4Gateway ?? ipv6Gateway
+        var combined = ipv6Gateways
+        for (index, gateway) in ipv4Gateways {
+            combined[index] = gateway
+        }
+        return combined
     }
 
     /// Exact Darwin XNU 4-byte `SA_SIZE` alignment macro:
@@ -249,6 +281,8 @@ public final class NetworkEnvironmentMonitor {
     private weak var externalPathProvider: (any NetworkPathProviding)?
     private var monitor: NWPathMonitor?
     private var pendingWorkItem: DispatchWorkItem?
+    private var evaluationTask: Task<Void, Never>?
+    private var evaluationGeneration: UInt64 = 0
     private var onChange: SnapshotHandler?
     private var lastPath: Network.NWPath?
     private var isStarted = false
@@ -261,6 +295,8 @@ public final class NetworkEnvironmentMonitor {
     deinit {
         pendingWorkItem?.cancel()
         pendingWorkItem = nil
+        evaluationTask?.cancel()
+        evaluationTask = nil
         externalPathProvider?.setPathObserver(nil)
         monitor?.cancel()
         monitor = nil
@@ -306,6 +342,9 @@ public final class NetworkEnvironmentMonitor {
             guard let self else { return }
             self.pendingWorkItem?.cancel()
             self.pendingWorkItem = nil
+            self.evaluationGeneration &+= 1
+            self.evaluationTask?.cancel()
+            self.evaluationTask = nil
             self.externalPathProvider?.setPathObserver(nil)
             self.monitor?.cancel()
             self.monitor = nil
@@ -355,15 +394,23 @@ public final class NetworkEnvironmentMonitor {
 
     private func scheduleEvaluation(for path: Network.NWPath) {
         pendingWorkItem?.cancel()
+        evaluationGeneration &+= 1
+        let expectedGen = evaluationGeneration
+        evaluationTask?.cancel()
+        evaluationTask = nil
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self, self.isStarted else { return }
-            Task {
+            guard let self, self.isStarted, self.evaluationGeneration == expectedGen else { return }
+            let task = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 let snapshot = await self.buildSnapshot(from: path)
+                guard !Task.isCancelled else { return }
                 self.queue.async { [weak self] in
-                    guard let self, self.isStarted else { return }
+                    guard let self, self.isStarted, self.evaluationGeneration == expectedGen else { return }
+                    self.evaluationTask = nil
                     self.onChange?(snapshot)
                 }
             }
+            self.evaluationTask = task
         }
         pendingWorkItem = workItem
         queue.asyncAfter(deadline: .now() + debounceInterval, execute: workItem)
@@ -400,21 +447,37 @@ public final class NetworkEnvironmentMonitor {
             return interface.type == .wifi || interface.type == .wiredEthernet || interface.type == .cellular
         }
 
-        if let wifi = physicalInterfaces.first(where: { $0.type == .wifi }) {
+        if path.usesInterfaceType(.wiredEthernet),
+           let wired = physicalInterfaces.first(where: { $0.type == .wiredEthernet })
+        {
+            return (.wired, wired.name)
+        }
+        if path.usesInterfaceType(.wifi),
+           let wifi = physicalInterfaces.first(where: { $0.type == .wifi })
+        {
             return (.wifi, wifi.name)
         }
+        if path.usesInterfaceType(.cellular),
+           let cellular = physicalInterfaces.first(where: { $0.type == .cellular })
+        {
+            return (.cellular, cellular.name)
+        }
+
         if let wired = physicalInterfaces.first(where: { $0.type == .wiredEthernet }) {
             return (.wired, wired.name)
+        }
+        if let wifi = physicalInterfaces.first(where: { $0.type == .wifi }) {
+            return (.wifi, wifi.name)
         }
         if let cellular = physicalInterfaces.first(where: { $0.type == .cellular }) {
             return (.cellular, cellular.name)
         }
 
-        if path.usesInterfaceType(.wifi) {
-            return (.wifi, nil)
-        }
         if path.usesInterfaceType(.wiredEthernet) {
             return (.wired, nil)
+        }
+        if path.usesInterfaceType(.wifi) {
+            return (.wifi, nil)
         }
         if path.usesInterfaceType(.cellular) {
             return (.cellular, nil)

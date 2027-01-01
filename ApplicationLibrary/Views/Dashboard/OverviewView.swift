@@ -98,12 +98,18 @@ public struct OverviewView: View {
     }
 
     private nonisolated func serviceReload() async throws {
-        try newStandaloneCommandClient()!.serviceReload()
+        guard let client = newStandaloneCommandClient() else {
+            throw NSError(domain: "sing-box", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Command server unavailable")])
+        }
+        try client.serviceReload()
     }
 
     private nonisolated func setSystemProxyEnabled(_ isEnabled: Bool) async {
         do {
-            try newStandaloneCommandClient()!.setSystemProxyEnabled(isEnabled)
+            guard let client = newStandaloneCommandClient() else {
+                return
+            }
+            try client.setSystemProxyEnabled(isEnabled)
             await SharedPreferences.systemProxyEnabled.set(isEnabled)
         } catch {
             await MainActor.run {

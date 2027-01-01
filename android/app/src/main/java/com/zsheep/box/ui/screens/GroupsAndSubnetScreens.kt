@@ -121,6 +121,11 @@ fun GroupsScreen(
     val subnetStore = remember { SubnetPolicyStore.getInstance(context) }
     val colors = SurgeTheme.colors
 
+    DisposableEffect(runtime) {
+        runtime.retainGroups()
+        onDispose { runtime.releaseGroups() }
+    }
+
     val vpnStatus by VpnController.status.collectAsState()
     val groups by runtime.groupsClient.groups.collectAsState()
     val meta by runtime.profileMeta.collectAsState()
@@ -195,7 +200,10 @@ fun GroupsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(currentGroups.chunked(2)) { pair ->
+                items(
+                    items = currentGroups.chunked(2),
+                    key = { pair -> pair.joinToString("|") { it.tag } },
+                ) { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),

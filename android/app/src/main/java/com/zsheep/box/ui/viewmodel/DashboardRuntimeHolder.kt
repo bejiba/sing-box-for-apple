@@ -45,6 +45,11 @@ class DashboardRuntimeHolder(context: Context) {
     @Volatile
     private var isForeground = true
 
+    private val subscriptionLock = Any()
+    private var groupsRefCount: Int = 0
+    private var logsRefCount: Int = 0
+    private var connectionsDetailRefCount: Int = 0
+
     private val keepAlivePredicate: () -> Boolean = {
         isForeground && VpnController.status.value == VpnConnectionState.STARTED
     }
@@ -149,15 +154,101 @@ class DashboardRuntimeHolder(context: Context) {
         }
     }
 
+    fun retainGroups() {
+        val shouldConnect = synchronized(subscriptionLock) {
+            groupsRefCount++
+            groupsRefCount == 1 && isForeground && VpnController.status.value == VpnConnectionState.STARTED
+        }
+        if (shouldConnect) {
+            groupsClient.connect()
+        }
+    }
+
+    fun releaseGroups() {
+        val shouldDisconnect = synchronized(subscriptionLock) {
+            if (groupsRefCount <= 0) {
+                false
+            } else {
+                groupsRefCount--
+                groupsRefCount == 0
+            }
+        }
+        if (shouldDisconnect) {
+            groupsClient.disconnect(clearState = false)
+        }
+    }
+
+    fun retainLogs() {
+        val shouldConnect = synchronized(subscriptionLock) {
+            logsRefCount++
+            logsRefCount == 1 && isForeground && VpnController.status.value == VpnConnectionState.STARTED
+        }
+        if (shouldConnect) {
+            logClient.connect()
+        }
+    }
+
+    fun releaseLogs() {
+        val shouldDisconnect = synchronized(subscriptionLock) {
+            if (logsRefCount <= 0) {
+                false
+            } else {
+                logsRefCount--
+                logsRefCount == 0
+            }
+        }
+        if (shouldDisconnect) {
+            logClient.disconnect(clearState = false)
+        }
+    }
+
+    fun retainConnectionsDetail() {
+        val shouldActivate = synchronized(subscriptionLock) {
+            connectionsDetailRefCount++
+            connectionsDetailRefCount == 1
+        }
+        if (shouldActivate) {
+            connectionsClient.setConnectionsDetailActive(true)
+        }
+    }
+
+    fun releaseConnectionsDetail() {
+        val shouldDeactivate = synchronized(subscriptionLock) {
+            if (connectionsDetailRefCount <= 0) {
+                false
+            } else {
+                connectionsDetailRefCount--
+                connectionsDetailRefCount == 0
+            }
+        }
+        if (shouldDeactivate) {
+            connectionsClient.setConnectionsDetailActive(false)
+        }
+    }
+
     fun connectAll(forceReconnect: Boolean = false) {
+        val connectGroups: Boolean
+        val connectLogs: Boolean
+        val detailActive: Boolean
+        synchronized(subscriptionLock) {
+            connectGroups = groupsRefCount > 0
+            connectLogs = logsRefCount > 0
+            detailActive = connectionsDetailRefCount > 0
+        }
         statusClient.connect(forceReconnect = forceReconnect)
         clashModeClient.connect(forceReconnect = forceReconnect)
+        connectionsClient.setConnectionsDetailActive(detailActive)
         connectionsClient.connect(forceReconnect = forceReconnect)
-        groupsClient.connect(forceReconnect = forceReconnect)
-        logClient.connect(forceReconnect = forceReconnect)
+        if (connectGroups) {
+            groupsClient.connect(forceReconnect = forceReconnect)
+        }
+        if (connectLogs) {
+            logClient.connect(forceReconnect = forceReconnect)
+        }
     }
 
     fun disconnectAll(clearState: Boolean) {
+        // Keep page ref-counts intact so returning to foreground restores active page subscriptions.
         statusClient.disconnect(clearState = clearState)
         clashModeClient.disconnect(clearState = clearState)
         connectionsClient.disconnect(clearState = clearState)

@@ -144,6 +144,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var latestActiveDataSubId: Int = SubscriptionManager.INVALID_SUBSCRIPTION_ID
     private val localDnsExecutor = Dispatchers.IO.asExecutor()
     private val localDnsTransportImpl = AndroidLocalDNSTransport()
+    private val uidPackageCache = object : LinkedHashMap<Int, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, List<String>>?): Boolean = size > 128
+    }
 
     @Volatile
     private var interfaceListener: InterfaceUpdateListenerRef? = null
@@ -495,6 +498,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         tunPfd = null
         runCatching { commandServer?.use { it.goClose() } }
         commandServer = null
+        synchronized(uidPackageCache) { uidPackageCache.clear() }
     }
 
     private fun cleanupSynchronously() {
@@ -519,6 +523,7 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         tunPfd = null
         runCatching { commandServer?.use { it.goClose() } }
         commandServer = null
+        synchronized(uidPackageCache) { uidPackageCache.clear() }
     }
 
     private fun rotateStderrLogIfNeeded() {
@@ -980,8 +985,14 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             connectivityManager.getConnectionOwnerUid(ipProtocol, src, dst)
         }.getOrDefault(Process.INVALID_UID)
         if (uid != Process.INVALID_UID) {
-            val pkgs = runCatching { packageManager.getPackagesForUid(uid)?.toList().orEmpty() }
+            val cached = synchronized(uidPackageCache) { uidPackageCache[uid] }
+            val pkgs = cached ?: runCatching { packageManager.getPackagesForUid(uid)?.toList().orEmpty() }
                 .getOrDefault(emptyList())
+                .also { resolved ->
+                    if (resolved.isNotEmpty()) {
+                        synchronized(uidPackageCache) { uidPackageCache[uid] = resolved }
+                    }
+                }
             val firstPkg = pkgs.firstOrNull().orEmpty()
             return ConnectionOwner(
                 userId = uid,
@@ -1279,7 +1290,9 @@ class BoxVpnService : VpnService(), PlatformInterface, CommandServerHandler {
                 runCatching {
                     commandServer?.writeMessage(LOG_LEVEL_INFO, "(network) upstream changed: $prevUpstream -> $ifaceName; closing stale connections")
                 }
-                runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
+                if (serviceStarted) {
+                    runCatching { newStandaloneCommandClient()?.use { it.closeConnections() } }
+                }
             } else if (prevUpstream.isNullOrEmpty()) {
                 lastUpstreamIface = ifaceName
             }

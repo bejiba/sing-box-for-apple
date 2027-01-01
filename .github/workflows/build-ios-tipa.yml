@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Frameworks/Libbox
-          key: libbox-ios-pkg-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.26.12-singffi-slim2-${{ hashFiles('.swift-version', 'patches/**') }}
+          key: libbox-ios-pkg-${{ env.SING_BOX_REF }}-${{ env.BUILD_CONFIGURATION }}-go1.26.12-singffi-slim3-${{ hashFiles('.swift-version', 'patches/**') }}
 
       - name: Set up Go 1.26.12 (compatible with sing-box v1.15.0-beta.7)
         if: steps.cache-libbox.outputs.cache-hit != 'true' && env.LIBBOX_URL == ''
@@ -147,7 +147,7 @@ jobs:
                   "with_usbip", "with_openvpn", "with_openconnect",
                   "with_cloudflared", "with_naive_outbound",
                   "with_netbird", "with_ikev2", "with_sstp",
-                  "with_acme", "with_tailscale",
+                  "with_acme", "with_tailscale", "with_gvisor",
               }
               for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
                   if not os.path.isfile(path):
@@ -177,7 +177,7 @@ jobs:
                   print(f"Updated {ffi_path}: narrowed apple targets to ios/arm64")
             """))'
             echo "Remaining occurrences of excluded tags:"
-            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp|acme|tailscale)" experimental/libbox/ffi.json release/ || echo "None"
+            grep -rnE "with_(usbip|openvpn|openconnect|cloudflared|naive_outbound|netbird|ikev2|sstp|acme|tailscale|gvisor)" experimental/libbox/ffi.json release/ || echo "None"
             go tool sing-ffi build experimental/libbox/ffi.json \
               --set "VERSION=${SING_BOX_REF}" \
               --set "OUT=/tmp/sing-box-core/build/ffi" \

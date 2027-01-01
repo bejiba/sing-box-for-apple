@@ -45,7 +45,7 @@ DROP_TAGS = {
     "with_usbip", "with_openvpn", "with_openconnect",
     "with_cloudflared", "with_naive_outbound",
     "with_netbird", "with_ikev2", "with_sstp",
-    "with_acme", "with_tailscale",
+    "with_acme", "with_tailscale", "with_gvisor",
 }
 for path in sorted(glob.glob("release/DEFAULT_BUILD_TAGS*")):
     if not os.path.isfile(path):
