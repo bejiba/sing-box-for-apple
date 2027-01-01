@@ -5,7 +5,7 @@ import Libbox
 import Library
 
 open class ApplicationDelegate: NSObject, NSApplicationDelegate {
-    public func applicationDidFinishLaunching(_: Notification) {
+    public func applicationDidFinishLaunching(_: Foundation.Notification) {
         NSLog("Here I stand")
         let options = SetupOptions(
             basePath: FilePath.sharedDirectory.relativePath,
